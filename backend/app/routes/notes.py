@@ -1,19 +1,15 @@
 from __future__ import annotations
 
-import hmac
 import re
 import uuid
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
-from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..config import settings
 from ..db import get_db
 from ..models import Draft, TimelineEvent
-from ..models_ext.transcription import TranscriptionJob
+from ..integrations import medibytes_transcription
 from ..services.identity import acting_name, acting_user, can, require
 from ..services.context import build_context, create_transcript_event
 from ..services.drafts import (
@@ -30,12 +26,9 @@ from ..services.transcription import (
     get_job,
     job_to_dict,
     list_jobs,
-    redeliver_transcription,
     refresh_transcription_status,
-    save_transcript,
     submit_transcription,
 )
-from ..services.medibytes_note import MediBytesNoteError
 from .common import (
     NoteGenerateRequest,
     _patient_encounter,
@@ -44,8 +37,8 @@ from .common import (
 
 router = APIRouter()
 
-MAX_AUDIO_BYTES = 64 * 1024 * 1024
-AUDIO_EXTENSIONS = {"wav", "mp3", "m4a", "mp4", "aac", "flac", "ogg", "webm"}
+MAX_AUDIO_BYTES = medibytes_transcription.MAX_AUDIO_BYTES
+AUDIO_EXTENSIONS = medibytes_transcription.AUDIO_EXTENSIONS
 AUDIO_ID_PATTERN = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 
 
@@ -108,10 +101,10 @@ async def transcribe_consultation(
     if feature not in {"F1", "F2", "F3", "F4", "F9", "F11"}:
         raise HTTPException(422, f"Voice is not available for {feature}")
     if not _looks_like_audio(file.filename, file.content_type):
-        raise HTTPException(415, "Unsupported audio type. Upload wav, mp3, m4a, mp4, aac, flac, ogg or webm.")
+        raise HTTPException(415, "Unsupported audio type. Upload wav, flac, mp3, m4a, ogg or webm.")
     contents = await file.read(MAX_AUDIO_BYTES + 1)
     if len(contents) > MAX_AUDIO_BYTES:
-        raise HTTPException(413, "Audio too large (max 64 MB)")
+        raise HTTPException(413, "Audio too large (max 25 MB)")
     if not contents:
         raise HTTPException(400, "The audio file is empty")
 
@@ -127,45 +120,6 @@ async def transcribe_consultation(
         audio=contents,
         submitted_by=acting_name(),
     )
-
-
-class MediBytesCallback(BaseModel):
-    audio_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9-]+$")
-    company_id: int
-    response: str
-    needs_review: list[dict[str, str]] | None = None
-
-
-@router.post("/transcriptions/callback")
-def receive_transcript(
-    body: MediBytesCallback,
-    authorization: str | None = Header(default=None),
-    db: Session = Depends(get_db),
-):
-    """Receive and validate MediBytes' six-section note with a separately configured HIMS token."""
-    if not settings.medibytes_callback_token:
-        raise HTTPException(503, "MediBytes callback authentication is not configured")
-    scheme, _, token = (authorization or "").partition(" ")
-    if scheme.lower() != "bearer" or not token or not hmac.compare_digest(token, settings.medibytes_callback_token):
-        raise HTTPException(401, "Unauthorized")
-    job = db.get(TranscriptionJob, body.audio_id)
-    if not job:
-        return JSONResponse(status_code=200, content={"status": "Failed", "Message": "Transcription record not found"})
-    if body.company_id != job.company_id:
-        return JSONResponse(
-            status_code=200,
-            content={"status": "Failed", "Message": "company_id does not match the transcription record"},
-        )
-    try:
-        save_transcript(db, job, body.response, needs_review=body.needs_review)
-    except MediBytesNoteError as exc:
-        db.rollback()
-        return JSONResponse(status_code=200, content={"status": "Failed", "Message": str(exc)})
-    except HTTPException as exc:
-        db.rollback()
-        return JSONResponse(status_code=200, content={"status": "Failed", "Message": str(exc.detail)})
-    db.commit()
-    return {"status": "Success"}
 
 
 @router.get("/notes/transcriptions", dependencies=[Depends(require("transcribe_voice"))])
@@ -208,17 +162,6 @@ async def legacy_transcription_status(
     if draft:
         result["draft"] = draft_to_dict(draft)
     return result
-
-
-@router.post("/notes/transcriptions/{audio_id}/redeliver", dependencies=[Depends(require("transcribe_voice"))])
-async def redeliver_consultation_transcript(
-    audio_id: str,
-    encounter_id: str | None = Query(default=None),
-    db: Session = Depends(get_db),
-):
-    patient, encounter = _patient_encounter(db, encounter_id)
-    job = get_job(db, audio_id, patient, encounter)
-    return await redeliver_transcription(db, job)
 
 
 @router.post("/notes/generate", dependencies=[Depends(require("transcribe_voice"))])

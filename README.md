@@ -11,7 +11,7 @@ Synthetic data only. Not for clinical use. No claim is submitted and nothing is 
 - **Model** — OpenAI `gpt-4o` or Hugging Face Inference Providers, with a deterministic cached mode when no model key is present
 - **Transcription** — MediBytes Transcription API, consent-gated and asynchronous
 
-Most screens work without external credentials using deterministic cached drafts. Voice capture requires the server-side MediBytes API key; its six-section note is formatted for each screen using this app's existing LLM layer or cached rules.
+Most screens work without external credentials using deterministic cached drafts. Voice capture needs the MediBytes audio job API (`MEDIBYTES_BASE_URL`); it returns a raw transcript, which this app turns into each screen's draft with its existing LLM layer or cached rules.
 
 ## Quick start
 
@@ -59,15 +59,10 @@ OPENAI_API_KEY=sk-...
 OPENAI_MODEL=gpt-4o
 LLM_MODE=auto
 MEDIBYTES_BASE_URL=https://product-production-b091.up.railway.app
-MEDIBYTES_API_KEY=...
-MEDIBYTES_CALLBACK_TOKEN=...
-MEDIBYTES_COMPANY_ID=1
 MEDIBYTES_TIMEOUT_SECONDS=120
 ```
 
 Keep it at one replica (SQLite). Leave `VITE_DEMO_MODE` unset; it is only for the Netlify preview.
-Set `MEDIBYTES_CALLBACK_TOKEN` to a separate secret and configure MediBytes to POST to
-`https://<your-public-host>/api/transcriptions/callback` with `Authorization: Bearer <token>`.
 
 ## Live GPT-4o and MediBytes transcription
 
@@ -77,31 +72,21 @@ Copy `backend/.env.example` to `backend/.env` and set:
 OPENAI_API_KEY=sk-...
 OPENAI_MODEL=gpt-4o
 LLM_MODE=auto
-MEDIBYTES_API_KEY=...
 MEDIBYTES_BASE_URL=https://product-production-b091.up.railway.app
-MEDIBYTES_COMPANY_ID=1
 MEDIBYTES_TIMEOUT_SECONDS=120
-MEDIBYTES_CALLBACK_TOKEN=...
 ```
 
-`LLM_MODE=auto` uses live GPT-4o when a key is present, otherwise cached drafts. Set `LLM_MODE=cached` to force deterministic drafts even with a key. Audio transcription requires `MEDIBYTES_API_KEY`; its key stays on the backend. MediBytes must be configured out of band with the callback URL above and the separate callback token. The UI polls job status, loads each six-section note into its selected encounter, and offers redelivery after MediBytes reports a delivery failure. MediBytes audio is limited to 64 MB and the documented WAV, MP3, M4A, MP4, AAC, FLAC, OGG and WebM formats.
+`LLM_MODE=auto` uses live GPT-4o when a key is present, otherwise cached drafts. Set `LLM_MODE=cached` to force deterministic drafts even with a key. Audio transcription uses the MediBytes audio job API at `MEDIBYTES_BASE_URL`. The backend uploads one file to `POST /api/audio/jobs`, then polls `GET /api/audio/jobs/{job_id}` until the job is `completed` and reads the raw `transcript`. The service has no API key and no callback, so there is nothing to configure beyond the URL, and nothing is pushed to the app. The server-assigned `job_id` is stored against the app's own `audio_id`.
 
-The HIMS callback validates `response` as a JSON array containing one object with the six string sections: `present_illness`, `examination_findings`, `previous_diagnosis`, `plan_of_management`, `diet_instructions`, and `general_instructions`. Empty strings are preserved as empty sections. It saves the raw response and structured sections on the consultation. The callback replies with `{"status":"Success"}` after a save, or `{"status":"Failed","Message":"..."}` for a rejected note so MediBytes records a failed delivery that can be redelivered.
+MediBytes job states map onto the app's four: `receiving` and `queued` show as queued; `validating`, `diagnosing`, `routing` and `transcribing` show as running; `completed` is succeeded; `failed`, `cancelled` and `discarded` (almost no speech found) are failed, with a plain-language reason from the job's `error_code`.
 
-The app applies the screen's report template to those six sections and `needs_review`, using its existing live or cached LLM path. It does not use an unavailable transcript or extracted entities. Fields the note cannot support, such as an admission ward or a referral unit chief, stay empty for clinician completion. OPD, admission, ward-round, progress-note, referral and intake audio share the same backend API client; the frontend never receives the API key.
+Limits enforced by MediBytes, and checked here before the upload where possible: `.wav .flac .mp3 .m4a .ogg .webm` only (`.mp4` and `.aac` are refused), at most 25 MB, and between 0.25 seconds and 2 minutes of audio. Longer consultations come back as "longer than 2 minutes" and must be recorded in parts. The 2-minute limit cannot be checked locally, so it is reported after the upload.
 
-A raw transcript string or any other response outside that documented shape is rejected. HIMS does not infer or fill the six sections; the MediBytes service must emit the contract response before notes can be saved.
+MediBytes returns plain text only, so the app sorts the transcript into the six sections the hospital-format screens are built from (`present_illness`, `examination_findings`, `previous_diagnosis`, `plan_of_management`, `diet_instructions`, `general_instructions`), once per recording, in `services/note_structure.py`. The sections hold only the speaker's own sentences and a section that was not spoken stays empty. With a language-model key the model sorts the sentences, and its answer is rejected (and the cue-word sorter used instead) if it adds a word that was not spoken or leaves out a sentence; without a key, or on any failure, fixed cue words decide. Cue-word sorting is a demo-level shortcut and can misfile a sentence that mixes topics. Negations, doses and similar phrases are listed in `needs_review` for the clinician to check first.
 
-### Separate MediBytes service deployment
+The raw transcript, the sorted note and `needs_review` are stored with the job and the encounter's transcript event, and each screen's report is built from the note with the same template step as before (live LLM, or cached rules without a key). Fields the note cannot support, such as an admission ward or a referral unit chief, stay empty for clinician completion. OPD, admission, ward-round, progress-note, referral and intake audio share the same backend client. Speech recognition can mishear words that reverse meaning, such as "denies" or drug names, so every draft stays unapproved until a clinician reviews it. For new-patient intake, details the patient states aloud (name, age, allergies) pre-fill the registration form, and the OPD draft is created once the patient is registered.
 
-These variables belong on the MediBytes service, not in the HIMS `.env`:
-
-- `OPENAI_API_KEY` and `HF_TOKEN` — credentials used by the MediBytes transcription pipeline.
-- `MEDIBYTES_API_KEYS` — allowlist containing the key configured as HIMS `MEDIBYTES_API_KEY`.
-- `MEDIBYTES_HIMS_URL` — public HIMS callback URL, `https://<your-public-host>/api/transcriptions/callback`.
-- `MEDIBYTES_HIMS_TOKEN` — Bearer token matching HIMS `MEDIBYTES_CALLBACK_TOKEN`.
-
-HIMS cannot receive callbacks from a local-only URL. The MediBytes service deployment must be configured separately with the public callback URL and matching token; this repository does not provision that service.
+The MediBytes audio job API has no authentication: anyone with its address can upload audio, and anyone with a `job_id` can read that job's transcript. Do not send real patient audio to it until it is protected.
 
 Clinical timestamps use the hospital timezone (`Asia/Kolkata`). API timestamps without an offset are treated as hospital wall-clock times; timestamps with an offset are normalized to that timezone before storage and display. Date-only values stay dates and are not shifted through UTC.
 
@@ -119,8 +104,8 @@ Add a Hugging Face token with Inference Providers permission to `backend/.env` a
 
 | Module | Workspace | What the demo implements |
 |---|---|---|
-| F1 Ambient OPD documentation | Notes → Consultation | Consent-gated MediBytes transcription, callback/status tracking, encounter-scoped note event and evidence-linked draft |
-| F2 AI-assisted admission | Notes → Admission | Six-section voice note mapped to the admission form; unsupported fields stay blank for clinician completion, with an allergy verification gate |
+| F1 Ambient OPD documentation | Notes → Consultation | Consent-gated MediBytes transcription, status polling, encounter-scoped transcript event and evidence-linked draft |
+| F2 AI-assisted admission | Notes → Admission | Voice transcript sorted into six sections and mapped to the admission form; unsupported fields stay blank for clinician completion, with an allergy verification gate |
 | F3 Interdisciplinary handover | Notes → Round | Patient-specific dictation, round report, editable role-based task proposals with urgency, nursing-chart entries, doctor-approved assignment to staff queues |
 | F4 Daily progress notes | Notes → Progress | Voice note is mapped to a progress draft, reviewed, and signed by a clinician |
 | F5 Clinical Guardrail | Safety → Alerts | Rules R1–R6 over drugs, labs, contradicting notes and unresolved actions, with evidence |
@@ -236,9 +221,7 @@ frontend/
 - `GET/POST /api/patients/{id}/consents` — F1 consent
 - `POST /api/notes/transcribe` — consent-gated MediBytes multipart upload
 - `GET /api/notes/transcriptions?encounter_id=...` — local job list for the selected consultation
-- `GET /api/notes/transcriptions/{audio_id}?encounter_id=...` — MediBytes status and saved transcript
-- `POST /api/notes/transcriptions/{audio_id}/redeliver?encounter_id=...` — retry failed transcript delivery
-- `POST /api/transcriptions/callback` — authenticated MediBytes transcript receiver
+- `GET /api/notes/transcriptions/{audio_id}?encounter_id=...` — polls MediBytes, saves the transcript and note, and returns the draft
 - `POST /api/notes/generate` — F1–F4 drafts
 - `POST /api/drafts/{id}/approve|reject|accept-tasks|verify-allergy` — human writes
 - `GET/POST /api/alerts...` — F5 queue, evaluate, dismiss with reason
@@ -273,7 +256,7 @@ The check is offline and prints `CONTRACT CHECK PASSED: 16 modules, N mounted pa
 - Timeline and current-state projection
 - Rule engine (R1–R6)
 - Draft generation, evidence guard, edit, reject, approve
-- Consent capture and asynchronous MediBytes transcription, status, callback, and delivery retry
+- Consent capture and asynchronous MediBytes transcription with status polling
 - F2 allergy verification
 - F3 proposed tasks, nursing-chart entries and acceptance
 - F4 clinician-authored exam/plan editor with human attribution

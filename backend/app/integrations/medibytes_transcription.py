@@ -1,10 +1,38 @@
-"""Server-side client for the MediBytes Transcription API."""
+"""Server-side client for the MediBytes audio job API (POST/GET /api/audio/jobs).
+
+The service has no authentication and no callbacks: upload one file, poll the job it
+assigns, read the raw transcript.
+"""
 
 from __future__ import annotations
 
 import httpx
 
 from ..config import settings
+
+AUDIO_EXTENSIONS = {"wav", "flac", "mp3", "m4a", "ogg", "webm"}
+MAX_AUDIO_BYTES = 25 * 1024 * 1024
+MAX_AUDIO_SECONDS = 120
+# MediaRecorder and file pickers type audio unevenly; the service decides by file extension.
+_EXTENSION_BY_TYPE = {
+    "audio/wav": "wav", "audio/x-wav": "wav", "audio/wave": "wav",
+    "audio/flac": "flac", "audio/x-flac": "flac",
+    "audio/mpeg": "mp3", "audio/mp3": "mp3",
+    "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/m4a": "m4a",
+    "audio/ogg": "ogg", "application/ogg": "ogg",
+    "audio/webm": "webm", "video/webm": "webm",
+}
+# Job states MediBytes reports; the app keeps its own four (queued, running, succeeded, failed).
+RUNNING_STATES = {"validating", "diagnosing", "routing", "transcribing"}
+ERROR_MESSAGES = {
+    "decode_failed": "The recording is damaged or is not audio. Record or export it again.",
+    "duration_too_short": "The recording is shorter than 0.25 seconds.",
+    "duration_exceeded": "The recording is longer than 2 minutes. Record it in parts under 2 minutes.",
+    "model_unavailable": "MediBytes could not transcribe this recording. Try again.",
+    "resource_unavailable": "MediBytes was too busy to finish this recording. Try again shortly.",
+    "processing_timeout": "MediBytes took over 3 minutes and stopped. Try a shorter recording.",
+    "worker_restarted": "MediBytes restarted while processing this recording. Upload it again.",
+}
 
 
 class MediBytesRequestError(Exception):
@@ -13,24 +41,36 @@ class MediBytesRequestError(Exception):
         self.status_code = status_code
 
 
-def _headers() -> dict[str, str]:
-    if not settings.medibytes_api_key:
-        raise MediBytesRequestError(503, "MediBytes transcription is not configured (MEDIBYTES_API_KEY is missing).")
-    return {"Authorization": f"Bearer {settings.medibytes_api_key}"}
+def upload_filename(filename: str | None, content_type: str | None) -> str | None:
+    """A file name whose extension MediBytes accepts, or None when the file is not a supported audio type."""
+    name = (filename or "").rsplit("/", 1)[-1]
+    if "." in name:
+        return name if name.rsplit(".", 1)[-1].lower() in AUDIO_EXTENSIONS else None
+    extension = _EXTENSION_BY_TYPE.get((content_type or "").split(";")[0].strip().lower())
+    return f"{name or 'recording'}.{extension}" if extension else None
 
 
-async def _request(method: str, path: str, *, files=None, data=None, timeout_seconds: float | None = None) -> tuple[int, dict]:
-    headers = _headers()
+def _detail(response: httpx.Response) -> str:
+    try:
+        detail = response.json().get("detail")
+    except (ValueError, AttributeError):
+        return ""
+    return f" ({detail})" if isinstance(detail, str) else ""
+
+
+async def _request(method: str, path: str, *, files=None, timeout_seconds: float | None = None) -> tuple[int, dict]:
     try:
         async with httpx.AsyncClient(
             base_url=settings.medibytes_base_url.rstrip("/"),
             timeout=timeout_seconds or settings.medibytes_timeout_seconds,
         ) as client:
-            response = await client.request(method, path, headers=headers, files=files, data=data)
+            response = await client.request(method, path, files=files)
     except httpx.TimeoutException as exc:
         raise MediBytesRequestError(504, "MediBytes transcription request timed out; check its status before retrying.") from exc
     except httpx.RequestError as exc:
-        raise MediBytesRequestError(502, "Could not reach the MediBytes Transcription API.") from exc
+        raise MediBytesRequestError(
+            502, f"Could not reach the MediBytes Transcription API at {settings.medibytes_base_url} ({type(exc).__name__})."
+        ) from exc
 
     try:
         body = response.json()
@@ -39,52 +79,38 @@ async def _request(method: str, path: str, *, files=None, data=None, timeout_sec
     if not isinstance(body, dict):
         body = {}
     if not response.is_success:
-        if response.status_code == 409:
-            message = "MediBytes accepted this request only when its delivery is failed."
-        elif response.status_code in {401, 403}:
-            message = "MediBytes rejected the server API key; check MEDIBYTES_API_KEY."
-        elif response.status_code == 404:
-            message = "MediBytes has no transcription job for this audio_id."
-        elif response.status_code in {400, 413, 415, 422}:
-            message = f"MediBytes rejected the audio request (HTTP {response.status_code})."
-        elif response.status_code == 503:
-            message = "MediBytes transcription is temporarily unavailable or not configured."
+        status = response.status_code
+        if status == 404 and method == "GET":
+            message = "MediBytes has no transcription job with this id."
+        elif status == 404:
+            message = f"MediBytes has no {path} endpoint; check MEDIBYTES_BASE_URL."
+        elif status == 413:
+            message = "MediBytes rejected the recording: it is larger than 25 MB."
+        elif status == 415:
+            message = f"MediBytes rejected the recording's file type{_detail(response)}. Use wav, flac, mp3, m4a, ogg or webm."
+        elif status == 429:
+            message = "MediBytes is busy with other recordings (4 at once). Try again in a couple of minutes."
+        elif status == 503:
+            message = "MediBytes transcription is switched off or temporarily unavailable."
+        elif status == 400:
+            message = f"MediBytes could not read the upload{_detail(response)}."
         else:
-            message = f"MediBytes transcription request failed (HTTP {response.status_code})."
-        public_status = 502 if response.status_code in {401, 403} else response.status_code
-        raise MediBytesRequestError(public_status, message)
+            message = f"MediBytes transcription request failed (HTTP {status})."
+        raise MediBytesRequestError(status, message)
     return response.status_code, body
 
 
-async def upload_audio(audio_id: str, company_id: int, filename: str, content_type: str, audio: bytes) -> dict:
-    status, body = await _request(
-        "POST",
-        "/api/v1/transcriptions",
-        data={"audio_id": audio_id, "company_id": str(company_id)},
-        files={"file": (filename, audio, content_type)},
-    )
-    if status != 202 or body.get("audio_id") != audio_id or not body.get("job_id"):
+async def upload_audio(filename: str, content_type: str, audio: bytes) -> dict:
+    status, body = await _request("POST", "/api/audio/jobs", files={"file": (filename, audio, content_type)})
+    if status != 202 or not body.get("job_id"):
         raise MediBytesRequestError(502, "MediBytes returned an invalid upload acknowledgement.")
     return body
 
 
-async def get_audio_status(audio_id: str) -> dict:
+async def get_job(job_id: str) -> dict:
     _, body = await _request(
-        "GET",
-        f"/api/v1/transcriptions/{audio_id}",
-        timeout_seconds=min(30.0, settings.medibytes_timeout_seconds),
+        "GET", f"/api/audio/jobs/{job_id}", timeout_seconds=min(30.0, settings.medibytes_timeout_seconds)
     )
-    if body.get("audio_id") != audio_id:
-        raise MediBytesRequestError(502, "MediBytes returned status for a different audio_id.")
-    return body
-
-
-async def redeliver_transcript(audio_id: str) -> dict:
-    status, body = await _request(
-        "POST",
-        f"/api/v1/transcriptions/{audio_id}/redeliver",
-        timeout_seconds=min(30.0, settings.medibytes_timeout_seconds),
-    )
-    if status != 202 or body.get("audio_id") != audio_id:
-        raise MediBytesRequestError(502, "MediBytes returned an invalid redelivery acknowledgement.")
+    if body.get("job_id") != job_id:
+        raise MediBytesRequestError(502, "MediBytes returned status for a different job.")
     return body

@@ -1,4 +1,4 @@
-"""Referral dictation uses only the MediBytes six-section note."""
+"""Referral dictation is sorted into the six sections; fields it cannot supply stay empty."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from .helpers import FakeMediBytesHTTP
 SENIOR = {"X-User-Id": "u_arjun"}
 
 
-def _dictate(client, monkeypatch, headers=SENIOR, note=None):
+def _dictate(client, monkeypatch, headers=SENIOR, speech=None):
     fake = FakeMediBytesHTTP().install(monkeypatch)
     consent = client.post(
         "/api/patients/pat_ravi/consents",
@@ -16,14 +16,7 @@ def _dictate(client, monkeypatch, headers=SENIOR, note=None):
     )
     assert consent.status_code == 200, consent.text
     meta = client.get("/api/meta", headers=headers).json()
-    note = note or {
-        "present_illness": "New atrial fibrillation.",
-        "examination_findings": "",
-        "previous_diagnosis": "",
-        "plan_of_management": "Urgent referral to Cardiology; please advise on rate control.",
-        "diet_instructions": "",
-        "general_instructions": "",
-    }
+    speech = speech or "New atrial fibrillation. Urgent referral to Cardiology; please advise on rate control."
     sent = client.post(
         f"/api/notes/transcribe?encounter_id={meta['encounter']['id']}",
         files={"file": ("r.webm", b"abc", "audio/webm")},
@@ -31,7 +24,7 @@ def _dictate(client, monkeypatch, headers=SENIOR, note=None):
         headers=headers,
     )
     assert sent.status_code == 200, sent.text
-    fake.set_success(sent.json()["audio_id"], note)
+    fake.set_success(sent.json()["job_id"], speech)
     done = client.get(
         f"/api/notes/transcriptions/{sent.json()['audio_id']}?encounter_id={meta['encounter']['id']}", headers=headers
     )
@@ -70,9 +63,7 @@ def test_approving_after_clinician_fills_the_missing_name_stores_and_queues_refe
 
 
 def test_a_form_with_gaps_cannot_be_approved_until_edited(client, monkeypatch):
-    note = {"present_illness": "Chest pain.", "examination_findings": "", "previous_diagnosis": "",
-            "plan_of_management": "", "diet_instructions": "", "general_instructions": ""}
-    draft = _dictate(client, monkeypatch, note=note)
+    draft = _dictate(client, monkeypatch, speech="Chest pain.")
     assert "Referral type" in draft["content"]["not_documented"]
     refused = client.post(f"/api/referrals/form/{draft['id']}/approve", headers=SENIOR)
     assert refused.status_code == 400 and "Referral type" in refused.text

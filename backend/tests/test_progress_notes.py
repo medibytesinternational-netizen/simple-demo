@@ -18,14 +18,7 @@ def _record(client, fake, role="", headers=None, texts=("Afebrile since morning"
     headers = headers or {"X-User-Id": "u_meera"}
     _consent(client, headers)
     meta = client.get("/api/meta", headers=headers).json()
-    note = {
-        "present_illness": ". ".join(texts) + ".",
-        "examination_findings": "",
-        "previous_diagnosis": "",
-        "plan_of_management": "",
-        "diet_instructions": "",
-        "general_instructions": "",
-    }
+    transcript = ". ".join(texts) + "."
     form = {"feature": "F4"}
     if role:
         form["role"] = role
@@ -37,7 +30,7 @@ def _record(client, fake, role="", headers=None, texts=("Afebrile since morning"
     )
     assert sent.status_code == 200, sent.text
     audio_id = sent.json()["audio_id"]
-    fake.set_success(audio_id, note)
+    fake.set_success(sent.json()["job_id"], transcript)
     checked = client.get(
         f"/api/notes/transcriptions/{audio_id}?encounter_id={meta['encounter']['id']}", headers=headers
     )
@@ -56,7 +49,8 @@ def test_a_doctor_recording_becomes_a_reviewable_draft_then_a_signed_row(client,
     fake = FakeMediBytesHTTP().install(monkeypatch)
     row = _record(client, fake)
     assert row["role"] == "doctor" and row["signed_by"] == "Dr. Meera Shah"
-    assert row["notes"] == "Afebrile since morning.\nTolerating oral feeds."
+    # Sentences follow the six-section order, and "afebrile" is an examination finding.
+    assert row["notes"] == "Tolerating oral feeds.\nAfebrile since morning."
     events = client.get("/api/patients/pat_ravi/timeline?limit=200").json()["events"]
     assert any(e["id"] == row["event_id"] and e["type"] == "progress_note" for e in events)
 

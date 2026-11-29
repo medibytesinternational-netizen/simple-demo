@@ -22,7 +22,13 @@ from ..services.identity import DIRECTORY, PERMISSIONS, USERS, acting_name, acti
 from ..services.timeline import add_audit, add_event, new_id
 from ..services.medibytes_note import format_note_sections, note_segments
 from ..services.report_templates import generate_report_template
-from ..services.transcription import get_intake_job, refresh_transcription_status, safe_audio_id, submit_transcription
+from ..integrations.medibytes_transcription import MAX_AUDIO_BYTES
+from ..services.transcription import (
+    get_intake_job,
+    refresh_transcription_status,
+    safe_audio_id,
+    submit_transcription,
+)
 
 router = APIRouter()
 
@@ -165,7 +171,7 @@ def register_patient(body: PatientCreate, db: Session = Depends(get_db)):
 # Intake: read details from the recording or an old prescription before registering
 # --------------------------------------------------------------------------
 INTAKE_DOC_BYTES = 12 * 1024 * 1024
-INTAKE_AUDIO_BYTES = 64 * 1024 * 1024
+INTAKE_AUDIO_BYTES = MAX_AUDIO_BYTES
 
 
 def _intake_out(meta: dict) -> dict:
@@ -230,10 +236,10 @@ async def intake_audio(file: UploadFile = File(...), consent: bool = Form(False)
     if not consent:
         raise HTTPException(403, "Record the patient's consent before capturing audio")
     if not _looks_like_audio(file.filename, file.content_type):
-        raise HTTPException(415, "That file is not audio. Upload mp3, wav, m4a, webm or ogg.")
+        raise HTTPException(415, "That file is not audio. Upload wav, flac, mp3, m4a, ogg or webm.")
     contents = await file.read(INTAKE_AUDIO_BYTES + 1)
     if len(contents) > INTAKE_AUDIO_BYTES:
-        raise HTTPException(413, "Audio too large (max 64 MB)")
+        raise HTTPException(413, "Audio too large (max 25 MB)")
     if not contents:
         raise HTTPException(400, "The audio file is empty")
     meta = intake.create(
@@ -282,12 +288,14 @@ async def intake_status(intake_id: str, db: Session = Depends(get_db)):
             result = job_to_dict(db, job)
             note = result.get("note_content") or {}
             content, _ = generate_report_template(db, "F1", note, result.get("needs_review") or [], "")
+            # Details the patient stated aloud (name, age, allergies) pre-fill the registration form.
+            fields, method = intake.extract("audio", job.raw_response or "")
             meta.update(
                 status="ready",
                 note_content=note,
                 needs_review=result.get("needs_review") or [],
-                fields={},
-                method="MediBytes six-section note",
+                fields=fields,
+                method=method,
                 preview=content,
             )
         intake.save(meta)

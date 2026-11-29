@@ -142,7 +142,7 @@ def test_nothing_is_written_when_nothing_was_said():
     assert all(not v for k, v in content.items() if k != "format")
 
 
-def test_admission_voice_uses_only_the_six_api_sections(client, monkeypatch):
+def test_admission_voice_is_sorted_into_the_six_sections_and_nothing_else_is_filled(client, monkeypatch):
     from .helpers import FakeMediBytesHTTP
 
     fake = FakeMediBytesHTTP().install(monkeypatch)
@@ -151,17 +151,10 @@ def test_admission_voice_uses_only_the_six_api_sections(client, monkeypatch):
     consent = client.post("/api/patients/" + pid + "/consents", json={"consent_type": "consultation_capture", "granted": True}, headers=h)
     assert consent.status_code == 200, consent.text
     meta = client.get("/api/meta", headers=h).json()
-    note = {
-        "present_illness": "",
-        "examination_findings": "",
-        "previous_diagnosis": "",
-        "plan_of_management": "Get a chest x-ray.",
-        "diet_instructions": "",
-        "general_instructions": "",
-    }
+    speech = "Get a chest x-ray."
     sent = client.post(f"/api/notes/transcribe?encounter_id={meta['encounter']['id']}", files={"file": ("admit.webm", b"abc", "audio/webm")}, data={"feature": "F2"}, headers=h)
     assert sent.status_code == 200, sent.text
-    fake.set_success(sent.json()["audio_id"], note)
+    fake.set_success(sent.json()["job_id"], speech)
     done = client.get(f"/api/notes/transcriptions/{sent.json()['audio_id']}?encounter_id={meta['encounter']['id']}", headers=h).json()
     c = done["draft"]["content"]
     assert done["draft"]["feature"] == "F2" and c["format"] == "admit_v2"

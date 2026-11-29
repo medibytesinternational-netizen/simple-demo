@@ -183,12 +183,6 @@ export type TranscriptionJob = {
   filename: string;
   job_status: "queued" | "running" | "succeeded" | "failed";
   job_error?: string | null;
-  delivery: {
-    state: "pending" | "delivered" | "failed" | "job_failed";
-    attempts: number;
-    last_error?: string | null;
-    next_attempt_at?: string | null;
-  };
   transcript?: string | null;
   note_content?: MediBytesNote | null;
   needs_review?: NeedsReview[];
@@ -196,7 +190,6 @@ export type TranscriptionJob = {
   transcript_event_id?: string | null;
   draft_id?: string | null;
   draft?: Draft | null;
-  can_redeliver?: boolean;
   can_retry_upload?: boolean;
   status_check_error?: string | null;
 };
@@ -208,8 +201,8 @@ export async function intakeDocument(file: File, docType: string) {
   return api<Intake>("/intake/document", { method: "POST", body: form });
 }
 
-const TRANSCRIPTION_POLL_MS = 15_000;
-const TRANSCRIPTION_MAX_POLLS = 180;
+const TRANSCRIPTION_POLL_MS = 5_000;
+const TRANSCRIPTION_MAX_POLLS = 60;
 
 /** Sends the consented intake recording through the same backend MediBytes client. */
 export async function intakeAudio(blob: Blob, filename = "consultation.webm") {

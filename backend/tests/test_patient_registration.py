@@ -238,7 +238,7 @@ def test_the_document_type_is_worked_out_when_not_given(client):
     assert client.post("/api/patients", json={**NEW, "intake_ids": ["itk_000000000000"]}).status_code == 404
 
 
-def test_intake_recording_uses_api_sections_and_becomes_an_opd_draft_after_registration(client, monkeypatch):
+def test_intake_recording_is_sorted_into_sections_and_becomes_an_opd_draft_after_registration(client, monkeypatch):
     fake = FakeMediBytesHTTP().install(monkeypatch)
     refused = client.post("/api/intake/audio", files={"file": ("visit.webm", b"abc", "audio/webm")})
     assert refused.status_code == 403  # consent first
@@ -248,22 +248,14 @@ def test_intake_recording_uses_api_sections_and_becomes_an_opd_draft_after_regis
     # Registering before the recording is read is refused.
     assert client.post("/api/patients", json={**NEW, "intake_ids": [intake_id]}).status_code == 409
 
-    from app.services.transcription import safe_audio_id
-
-    fake.set_success(safe_audio_id(intake_id), {
-        "present_illness": "Cough for two weeks.",
-        "examination_findings": "Chest clear.",
-        "previous_diagnosis": "",
-        "plan_of_management": "Review in four weeks.",
-        "diet_instructions": "",
-        "general_instructions": "",
-    }, needs_review=[{"section": "examination_findings", "text": "Check the finding."}])
+    fake.set_success(next(iter(fake.jobs)), "My name is Arjun Menon. I am 45 years old. Cough for two weeks. Denies fever. Chest clear. Review in four weeks.")
     status = client.get(f"/api/intake/{intake_id}").json()
     assert status["status"] == "ready"
-    assert status["fields"] == {}  # the API returns no demographic entities
+    # What the patient said about themselves pre-fills the form; the rest is sorted into the OPD sections.
+    assert status["fields"]["name"]["value"] == "Arjun Menon" and status["fields"]["age"]["value"] == 45
     assert status["preview"]["format"] == "opd_v2"
-    assert status["preview"]["chief_complaints"][0]["text"] == "Cough for two weeks."
-    assert status["needs_review"] == [{"section": "examination_findings", "text": "Check the finding."}]
+    assert any("Cough for two weeks." in item["text"] for item in status["preview"]["chief_complaints"])
+    assert status["needs_review"] == [{"section": "present_illness", "text": "Denies fever."}]
 
     reg = client.post("/api/patients", json={
         "name": "Arjun Menon", "age": 45, "sex": "Male", "allergies": ["penicillin"], "intake_ids": [intake_id],

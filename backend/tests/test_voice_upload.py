@@ -1,9 +1,8 @@
-"""Consent-gated MediBytes uploads, callbacks, status recovery and the Labs-tab upload."""
+"""Consent-gated MediBytes uploads, job polling and the Labs-tab upload."""
 
 from __future__ import annotations
 
 import io
-import json
 import re
 import wave
 from pathlib import Path
@@ -12,8 +11,7 @@ import pytest
 from sqlalchemy import select
 
 from app.db import SessionLocal
-from app.models import AuditEntry, Encounter, Patient, TimelineEvent
-from app.models_ext.transcription import TranscriptionJob
+from app.models import AuditEntry, Encounter, Patient
 from app.services.medibytes_note import format_note_sections
 
 from .helpers import FakeMediBytesHTTP, discharge, text_pdf
@@ -21,17 +19,21 @@ from .helpers import FakeMediBytesHTTP, discharge, text_pdf
 DOCTOR = {"X-User-Id": "u_meera"}
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend" / "src"
 MB = 1024 * 1024
-CALLBACK_TOKEN = "callback-test-token"
-NOTE_CONTENT = {
-    "present_illness": "Test symptom reported for two days.",
-    "examination_findings": "Test finding documented.",
+TRANSCRIPT = FakeMediBytesHTTP.TRANSCRIPT
+# What the cue-word sorter makes of TRANSCRIPT (the test environment has no language-model key).
+NOTE = {
+    "present_illness": "Fifty two year old male, three days of fever and cough. Denies vomiting.",
+    "examination_findings": "",
     "previous_diagnosis": "",
-    "plan_of_management": "Review at follow-up.",
+    "plan_of_management": "",
     "diet_instructions": "",
-    "general_instructions": "Return for the scheduled review.",
+    "general_instructions": "No known drug allergy.",
 }
-NOTE_RESPONSE = json.dumps([NOTE_CONTENT], ensure_ascii=False, separators=(",", ":"))
-SENTENCE = format_note_sections(NOTE_CONTENT)
+REVIEW = [
+    {"section": "present_illness", "text": "Denies vomiting."},
+    {"section": "general_instructions", "text": "No known drug allergy."},
+]
+SENTENCE = format_note_sections(NOTE)
 LAB = [
     "CITY LAB REPORT",
     "Collected: 03 Sep 2026 07:40",
@@ -63,14 +65,21 @@ def _consent(client):
     assert response.status_code == 200, response.text
 
 
-def _post(client, filename="visit.wav", content=None, content_type="audio/wav", *, audio_id=None, encounter_id=None):
+def _post(client, filename="visit.wav", content=None, content_type="audio/wav", *, audio_id=None, encounter_id=None, feature="F1"):
     query = f"?encounter_id={encounter_id or _encounter_id(client)}"
     if audio_id:
         query += f"&audio_id={audio_id}"
     return client.post(
         f"/api/notes/transcribe{query}",
         files={"file": (filename, content if content is not None else _wav(), content_type)},
+        data={"feature": feature},
         headers=DOCTOR,
+    )
+
+
+def _poll(client, audio_id, encounter_id=None):
+    return client.get(
+        f"/api/notes/transcriptions/{audio_id}?encounter_id={encounter_id or _encounter_id(client)}", headers=DOCTOR
     )
 
 
@@ -92,15 +101,7 @@ def _audit(action):
 
 @pytest.fixture()
 def medibytes(monkeypatch):
-    return FakeMediBytesHTTP(callback_token=CALLBACK_TOKEN).install(monkeypatch)
-
-
-def _callback(client, audio_id, response=NOTE_RESPONSE, *, token=CALLBACK_TOKEN, company_id=7, needs_review=None):
-    return client.post(
-        "/api/transcriptions/callback",
-        json={"audio_id": audio_id, "company_id": company_id, "response": response, **({"needs_review": needs_review} if needs_review is not None else {})},
-        headers={"Authorization": f"Bearer {token}"},
-    )
+    return FakeMediBytesHTTP().install(monkeypatch)
 
 
 def _jobs(client, encounter_id=None):
@@ -122,29 +123,24 @@ def test_upload_requires_consent_and_does_not_spend_credits(fresh, medibytes):
     assert _balance(fresh) == before
 
 
-def test_upload_requires_medybytes_credentials(fresh, medibytes, monkeypatch):
-    _consent(fresh)
-    medibytes.settings.medibytes_api_key = ""
-    response = _post(fresh)
-    assert response.status_code == 503
-    assert "MEDIBYTES_API_KEY" in response.json()["detail"]
-    assert medibytes.calls == []
-
-
-@pytest.mark.parametrize("filename,content_type", [("visit.pdf", "audio/wav"), ("scan", "application/pdf")])
-def test_non_audio_uploads_are_refused(fresh, medibytes, filename, content_type):
+@pytest.mark.parametrize(
+    "filename,content_type",
+    [("visit.pdf", "audio/wav"), ("scan", "application/pdf"), ("visit.mp4", "audio/mp4"), ("clip.aac", "audio/aac")],
+)
+def test_non_audio_and_unsupported_audio_uploads_are_refused(fresh, medibytes, filename, content_type):
     _consent(fresh)
     response = _post(fresh, filename, b"not-audio", content_type)
     assert response.status_code == 415
+    assert "mp4" not in response.json()["detail"] and "aac" not in response.json()["detail"]
     assert medibytes.calls == []
 
 
-def test_empty_and_over_64mb_audio_are_refused(fresh, medibytes):
+def test_empty_and_over_25mb_audio_are_refused(fresh, medibytes):
     _consent(fresh)
     assert _post(fresh, "empty.wav", b"").status_code == 400
-    response = _post(fresh, "large.wav", b"0" * (64 * MB + 1))
+    response = _post(fresh, "large.wav", b"0" * (25 * MB + 1))
     assert response.status_code == 413
-    assert "64 MB" in response.json()["detail"]
+    assert "25 MB" in response.json()["detail"]
     assert medibytes.calls == []
 
 
@@ -155,9 +151,8 @@ def test_audio_upload_is_multipart_associated_and_charged_once(fresh, medibytes)
     response = _post(fresh, "consult.webm", audio, "video/webm", audio_id="consult-1")
     assert response.status_code == 200, response.text
     body = response.json()
-    assert (body["audio_id"], body["job_status"], body["transcript"]) == ("consult-1", "queued", None)
-    call = medibytes.calls[0]
-    assert call == ("consult-1", 7, "consult.webm", "video/webm", audio)
+    assert (body["audio_id"], body["job_status"], body["transcript"], body["job_id"]) == ("consult-1", "queued", None, "job-1")
+    assert medibytes.calls[0] == ("consult.webm", "video/webm", audio)
     assert before - _balance(fresh) == 2
 
     # Repeating a request with the same id returns the existing queued job without another upload.
@@ -165,6 +160,12 @@ def test_audio_upload_is_multipart_associated_and_charged_once(fresh, medibytes)
     assert repeated.status_code == 200
     assert len(medibytes.calls) == 1
     assert before - _balance(fresh) == 2
+
+
+def test_a_recording_without_an_extension_is_named_from_its_type(fresh, medibytes):
+    _consent(fresh)
+    assert _post(fresh, "consultation", _wav(), "audio/webm;codecs=opus").status_code == 200
+    assert medibytes.calls[0][0] == "consultation.webm"
 
 
 def test_server_generates_unique_audio_ids(fresh, medibytes):
@@ -175,160 +176,177 @@ def test_server_generates_unique_audio_ids(fresh, medibytes):
     assert re.fullmatch(r"[A-Za-z0-9-]{1,64}", first)
 
 
-def test_callback_parses_and_saves_all_six_note_sections_idempotently(fresh, medibytes):
+def test_there_is_no_callback_or_redelivery_route(fresh, medibytes):
+    _consent(fresh)
+    _post(fresh, audio_id="gone-1")
+    assert fresh.post("/api/transcriptions/callback", json={}).status_code in {404, 405}
+    path = f"/api/notes/transcriptions/gone-1/redeliver?encounter_id={_encounter_id(fresh)}"
+    assert fresh.post(path, headers=DOCTOR).status_code in {404, 405}
+
+
+@pytest.mark.parametrize("remote", ["receiving", "queued"])
+def test_waiting_states_stay_queued(fresh, medibytes, remote):
+    _consent(fresh)
+    _post(fresh, audio_id="wait-1")
+    medibytes.set_status("job-1", remote)
+    assert _poll(fresh, "wait-1").json()["job_status"] == "queued"
+
+
+@pytest.mark.parametrize("remote", ["validating", "diagnosing", "routing", "transcribing"])
+def test_processing_states_show_as_running(fresh, medibytes, remote):
+    _consent(fresh)
+    _post(fresh, audio_id="run-1")
+    medibytes.set_status("job-1", remote)
+    assert _poll(fresh, "run-1").json()["job_status"] == "running"
+
+
+def test_completed_job_sorts_the_transcript_into_six_sections_once_and_creates_a_draft(fresh, medibytes):
     _consent(fresh)
     encounter_id = _encounter_id(fresh)
-    submitted = _post(fresh, audio_id="visit-1")
-    assert submitted.status_code == 200
+    assert _post(fresh, audio_id="visit-1").status_code == 200
     before_events = len(_event_types(fresh, encounter_id))
-    callback = _callback(fresh, "visit-1", NOTE_RESPONSE)
-    assert callback.status_code == 200 and callback.json() == {"status": "Success"}
-    duplicate_body = json.dumps([NOTE_CONTENT], ensure_ascii=False, indent=2)
-    duplicate = _callback(fresh, "visit-1", duplicate_body)
-    assert duplicate.status_code == 200 and duplicate.json() == {"status": "Success"}
+    medibytes.set_success("job-1")
 
-    rows = _jobs(fresh, encounter_id)
-    assert rows[0]["transcript"] == SENTENCE
-    assert rows[0]["note_content"] == NOTE_CONTENT
-    assert rows[0]["response"] == NOTE_RESPONSE
-    assert rows[0]["job_status"] == "succeeded"
-    assert rows[0]["transcript_event_id"]
+    done = _poll(fresh, "visit-1")
+    assert done.status_code == 200, done.text
+    body = done.json()
+    assert body["job_status"] == "succeeded" and body["response"] == TRANSCRIPT
+    assert body["transcript"] == SENTENCE and body["note_content"] == NOTE and body["needs_review"] == REVIEW
+    assert body["transcript_event_id"] and body["draft"]["feature"] == "F1"
+    assert body["draft"]["created_from_event_ids"] == [body["transcript_event_id"]]
+    assert body["draft"]["content"]["format"] == "opd_v2"
+    assert body["draft"]["content"]["needs_review"] == REVIEW
+    assert "delivery" not in body and "can_redeliver" not in body
+
+    again = _poll(fresh, "visit-1").json()
+    assert again["draft"]["id"] == body["draft"]["id"]
     assert len(_event_types(fresh, encounter_id)) == before_events + 1
     assert len(_audit("consultation_transcribed")) == 1
-    assert before_events - len(_event_types(fresh, encounter_id)) == -1
-    event = fresh.get(f"/api/events/{rows[0]['transcript_event_id']}", headers=DOCTOR).json()
-    assert event["source"] == "medibytes"
-    assert event["author_name"] == "MediBytes Transcription API"
-    assert event["payload"]["note_content"] == NOTE_CONTENT
+    event = fresh.get(f"/api/events/{body['transcript_event_id']}", headers=DOCTOR).json()
+    assert event["source"] == "medibytes" and event["author_name"] == "MediBytes Transcription API"
+    assert event["body_text"] == SENTENCE and event["payload"]["raw_response"] == TRANSCRIPT
+    assert event["payload"]["note_content"] == NOTE
 
 
-def test_review_warnings_are_saved_for_the_screen_draft(fresh, medibytes):
+def test_a_completed_job_is_not_overwritten_by_a_later_status(fresh, medibytes):
     _consent(fresh)
-    _post(fresh, audio_id="review-1")
-    warnings = [{"section": "plan_of_management", "text": "Check the dose in this instruction."}]
-    assert _callback(fresh, "review-1", needs_review=warnings).json() == {"status": "Success"}
-    job = _jobs(fresh)[0]
-    status = fresh.get(f"/api/notes/transcriptions/review-1?encounter_id={job['encounter_id']}", headers=DOCTOR).json()
-    assert status["draft"]["content"]["needs_review"] == warnings
+    _post(fresh, audio_id="final-1")
+    medibytes.set_success("job-1")
+    assert _poll(fresh, "final-1").json()["job_status"] == "succeeded"
+    medibytes.set_status("job-1", "failed", error_code="model_unavailable")
+    assert _poll(fresh, "final-1").json()["response"] == TRANSCRIPT
 
 
-def test_callback_authentication_unknown_id_and_company_scope(fresh, medibytes):
-    assert _callback(fresh, "unknown", token="wrong").status_code == 401
-    unknown = _callback(fresh, "unknown")
-    assert unknown.status_code == 200 and unknown.json()["status"] == "Failed"
+@pytest.mark.parametrize("feature", ["F2", "F3", "F4", "F9", "F11"])
+def test_every_voice_feature_gets_its_own_draft_from_the_transcript(fresh, medibytes, feature):
     _consent(fresh)
-    assert _post(fresh, audio_id="visit-2").status_code == 200
-    mismatch = _callback(fresh, "visit-2", company_id=8)
-    assert mismatch.status_code == 200 and mismatch.json()["status"] == "Failed"
-    assert _jobs(fresh)[0]["transcript"] is None
+    sent = _post(fresh, audio_id=f"feat-{feature.lower()}", feature=feature)
+    assert sent.status_code == 200, sent.text
+    medibytes.set_success("job-1")
+    done = _poll(fresh, f"feat-{feature.lower()}")
+    assert done.status_code == 200, done.text
+    assert done.json()["draft"]["feature"] == feature
+
+
+def test_discarded_recording_fails_with_a_clear_message_and_can_be_retried(fresh, medibytes):
+    _consent(fresh)
+    _post(fresh, audio_id="quiet-1")
+    medibytes.set_status("job-1", "discarded")
+    result = _poll(fresh, "quiet-1").json()
+    assert result["job_status"] == "failed" and "No speech" in result["job_error"]
+    assert result["transcript"] is None and result["can_retry_upload"] is True
+    assert _post(fresh, audio_id="quiet-1").status_code == 200
+    assert len(medibytes.calls) == 2
 
 
 @pytest.mark.parametrize(
-    "response",
-    [
-        "not json",
-        "[]",
-        "[{}]",
-        json.dumps([{**NOTE_CONTENT, "examination_findings": 12}]),
-        json.dumps([NOTE_CONTENT, NOTE_CONTENT]),
-    ],
+    "code,expected",
+    [("duration_exceeded", "longer than 2 minutes"), ("decode_failed", "damaged"), ("processing_timeout", "3 minutes")],
 )
-def test_invalid_note_payload_is_rejected_in_medybytes_failure_body(fresh, medibytes, response):
+def test_failed_job_reports_the_reason_in_plain_words(fresh, medibytes, code, expected):
     _consent(fresh)
-    _post(fresh, audio_id="bad-note-1")
-    result = _callback(fresh, "bad-note-1", response)
-    assert result.status_code == 200
-    assert result.json()["status"] == "Failed"
-    assert result.json()["Message"]
-    row = _jobs(fresh)[0]
-    assert row["note_content"] is None and row["transcript_event_id"] is None
+    _post(fresh, audio_id="bad-1")
+    medibytes.set_status("job-1", "failed", error_code=code, error_detail="raw detail")
+    result = _poll(fresh, "bad-1").json()
+    assert result["job_status"] == "failed" and expected in result["job_error"]
 
 
-def test_all_empty_note_sections_are_saved_without_filling_missing_information(fresh, medibytes):
+def test_failed_job_with_an_unknown_code_falls_back_to_the_detail(fresh, medibytes):
     _consent(fresh)
-    _post(fresh, audio_id="empty-note-1")
-    empty_note = {field: "" for field in NOTE_CONTENT}
-    result = _callback(fresh, "empty-note-1", json.dumps([empty_note]))
-    assert result.status_code == 200 and result.json() == {"status": "Success"}
-    row = _jobs(fresh)[0]
-    assert row["note_content"] == empty_note
-    assert row["transcript_event_id"]
+    _post(fresh, audio_id="odd-1")
+    medibytes.set_status("job-1", "failed", error_code="something_new", error_detail="Disk full upstream")
+    assert _poll(fresh, "odd-1").json()["job_error"] == "Disk full upstream"
 
 
-def test_status_check_tracks_running_and_saves_transcript_from_status_if_callback_is_missing(fresh, medibytes):
+def test_cancelled_job_fails_locally(fresh, medibytes):
     _consent(fresh)
-    uploaded = _post(fresh, audio_id="status-1").json()
-    running = medibytes.statuses["status-1"]
-    running["job_status"] = "running"
-    checked = fresh.get(f"/api/notes/transcriptions/status-1?encounter_id={uploaded['encounter_id']}", headers=DOCTOR)
-    assert checked.status_code == 200 and checked.json()["job_status"] == "running"
-
-    running["job_status"] = "succeeded"
-    running["response"] = NOTE_RESPONSE
-    running["delivery"] = {"state": "delivered", "attempts": 1, "last_http_status": 200, "last_error": None, "hims_reply": '{"status":"Success"}', "delivered_at": "2026-11-23T10:00:00Z", "next_attempt_at": None}
-    checked = fresh.get(f"/api/notes/transcriptions/status-1?encounter_id={uploaded['encounter_id']}", headers=DOCTOR)
-    assert checked.status_code == 200
-    assert checked.json()["transcript"] == SENTENCE
-    assert checked.json()["note_content"] == NOTE_CONTENT
-    assert checked.json()["delivery"]["state"] == "delivered"
-    assert checked.json()["delivery"]["attempts"] == 1
-    assert len(_audit("consultation_transcribed")) == 1
+    _post(fresh, audio_id="cancel-1")
+    medibytes.set_status("job-1", "cancelled")
+    assert _poll(fresh, "cancel-1").json()["job_status"] == "failed"
 
 
-@pytest.mark.parametrize(
-    "response,expected_error",
-    [
-        (None, "has not returned a transcript yet"),
-        ("plain speech transcript", "not valid JSON"),
-    ],
-)
-def test_status_succeeded_without_documented_note_shape_is_reported_not_fabricated(
-    fresh, medibytes, response, expected_error
-):
+def test_completed_with_no_text_is_reported_as_no_speech_not_saved(fresh, medibytes):
     _consent(fresh)
-    uploaded = _post(fresh, audio_id="missing-note-1").json()
-    payload = medibytes.statuses["missing-note-1"]
-    payload["job_status"] = "succeeded"
-    payload["response"] = response
-    checked = fresh.get(
-        f"/api/notes/transcriptions/missing-note-1?encounter_id={uploaded['encounter_id']}",
-        headers=DOCTOR,
-    )
-    assert checked.status_code == 200, checked.text
-    result = checked.json()
-    assert result["job_status"] == "succeeded"
-    assert expected_error in result["job_error"]
-    assert result["note_content"] is None
+    _post(fresh, audio_id="blank-1")
+    medibytes.set_status("job-1", "completed", transcript="  ")
+    result = _poll(fresh, "blank-1").json()
+    assert result["job_status"] == "failed" and "No speech" in result["job_error"]
     assert result["transcript_event_id"] is None
 
 
-def test_status_timeout_is_reported_without_losing_local_job(fresh, medibytes, monkeypatch):
+def test_status_timeout_is_reported_without_losing_local_job(fresh, medibytes):
     _consent(fresh)
-    uploaded = _post(fresh, audio_id="timeout-1").json()
-
+    _post(fresh, audio_id="timeout-1")
     medibytes.failure_status = 504
-    response = fresh.get(f"/api/notes/transcriptions/timeout-1?encounter_id={uploaded['encounter_id']}", headers=DOCTOR)
+    response = _poll(fresh, "timeout-1")
     assert response.status_code == 200
     assert "HTTP 504" in response.json()["status_check_error"]
-    assert response.json()["audio_id"] == "timeout-1"
+    assert response.json()["audio_id"] == "timeout-1" and response.json()["job_status"] == "queued"
 
 
-def test_redelivery_only_runs_after_medybytes_marks_delivery_failed(fresh, medibytes):
+def test_audio_retry_reuses_id_after_a_missing_remote_job(fresh, medibytes):
     _consent(fresh)
-    uploaded = _post(fresh, audio_id="redeliver-1").json()
-    path = f"/api/notes/transcriptions/redeliver-1/redeliver?encounter_id={uploaded['encounter_id']}"
-    assert fresh.post(path, headers=DOCTOR).status_code == 409
+    _post(fresh, audio_id="retry-1")
+    del medibytes.jobs["job-1"]
+    missing = _poll(fresh, "retry-1").json()
+    assert missing["job_status"] == "failed" and missing["can_retry_upload"]
+    retried = _post(fresh, audio_id="retry-1")
+    assert retried.status_code == 200 and retried.json()["job_id"] == "job-2"
+    assert len(medibytes.calls) == 2
+    assert _balance(fresh) == 4998
 
-    payload = medibytes.statuses["redeliver-1"]
-    payload["job_status"] = "succeeded"
-    payload["response"] = NOTE_RESPONSE
-    payload["delivery"] = {"state": "failed", "attempts": 1, "last_http_status": 403, "last_error": "Unauthorized", "hims_reply": None, "delivered_at": None, "next_attempt_at": "2026-11-23T10:00:00Z"}
-    response = fresh.post(path, headers=DOCTOR)
-    assert response.status_code == 200, response.text
-    assert response.json()["delivery"]["state"] == "pending"
-    assert response.json()["transcript"] == SENTENCE
-    assert response.json()["note_content"] == NOTE_CONTENT
-    assert response.json()["delivery"]["next_attempt_at"] is None
+
+def test_an_upload_that_could_not_reach_mediybytes_is_uploaded_again_on_retry(fresh, medibytes):
+    _consent(fresh)
+    medibytes.network_error = True
+    failed = _post(fresh, audio_id="net-1")
+    assert failed.status_code == 502 and "ConnectError" in failed.json()["detail"]
+    row = _jobs(fresh)[0]
+    assert row["job_id"] is None and row["job_status"] == "queued"
+    medibytes.network_error = False
+    retried = _post(fresh, audio_id="net-1")
+    assert retried.status_code == 200 and retried.json()["job_id"] == "job-1"
+    assert len(medibytes.calls) == 1
+    assert _balance(fresh) == 4998  # charged only for the accepted upload
+
+
+def test_polling_a_never_accepted_upload_marks_it_failed_for_retry(fresh, medibytes):
+    _consent(fresh)
+    medibytes.network_error = True
+    _post(fresh, audio_id="net-2")
+    medibytes.network_error = False
+    result = _poll(fresh, "net-2").json()
+    assert result["job_status"] == "failed" and result["can_retry_upload"]
+
+
+def test_upload_rejected_by_mediybytes_is_failed_and_reported(fresh, medibytes):
+    _consent(fresh)
+    before = _balance(fresh)
+    medibytes.failure_status = 429
+    response = _post(fresh, audio_id="busy-1")
+    assert response.status_code == 429 and "busy" in response.json()["detail"]
+    assert _jobs(fresh)[0]["job_status"] == "failed"
+    assert _balance(fresh) == before
 
 
 def test_cross_consultation_transcripts_are_not_loaded_or_generated(fresh, medibytes):
@@ -348,25 +366,12 @@ def test_cross_consultation_transcripts_are_not_loaded_or_generated(fresh, medib
     assert fresh.get("/api/notes/transcriptions?encounter_id=enc_other_test", headers=DOCTOR).status_code == 404
 
 
-def test_audio_retry_reuses_id_after_a_missing_remote_job(fresh, medibytes, monkeypatch):
-    _consent(fresh)
-    uploaded = _post(fresh, audio_id="retry-1").json()
-    status_path = f"/api/notes/transcriptions/retry-1?encounter_id={uploaded['encounter_id']}"
-    del medibytes.statuses["retry-1"]
-    missing = fresh.get(status_path, headers=DOCTOR).json()
-    assert missing["job_status"] == "failed" and missing["can_retry_upload"]
-    retried = _post(fresh, audio_id="retry-1")
-    assert retried.status_code == 200
-    assert len([call for call in medibytes.calls if call[0] == "retry-1"]) == 2
-    assert _balance(fresh) == 4998
-
-
 def test_draft_reuses_saved_transcript_event_without_duplicate(fresh, medibytes):
     _consent(fresh)
     encounter_id = _encounter_id(fresh)
     assert _post(fresh, audio_id="draft-1").status_code == 200
-    assert _callback(fresh, "draft-1", NOTE_RESPONSE).status_code == 200
-    transcript = _jobs(fresh, encounter_id)[0]
+    medibytes.set_success("job-1")
+    transcript = _poll(fresh, "draft-1").json()
     response = fresh.post(
         f"/api/notes/generate?encounter_id={encounter_id}",
         json={"feature": "F1", "transcript": SENTENCE, "transcript_event_id": transcript["transcript_event_id"]},
@@ -442,7 +447,7 @@ def test_voice_screens_share_the_api_upload_path_and_keep_their_feature():
 
 def test_intake_and_encounter_flows_poll_for_reviewable_templates():
     api_source = _source("api.ts")
-    assert "TRANSCRIPTION_POLL_MS = 15_000" in api_source
+    assert "TRANSCRIPTION_POLL_MS = 5_000" in api_source
     assert "status.draft" in api_source
     assert "generateVoiceDraft" in _source("features/f04/ProgressNotes.tsx")
     assert "generateVoiceDraft" in _source("features/f11/ReferralForm.tsx")
