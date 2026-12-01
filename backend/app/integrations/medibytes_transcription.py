@@ -1,7 +1,8 @@
-"""Server-side client for the MediBytes audio job API (POST/GET /api/audio/jobs).
+"""Server-side client for the MediBytes transcription API (POST/GET /api/v1/transcriptions).
 
-The service has no authentication and no callbacks: upload one file, poll the job it
-assigns, read the raw transcript.
+Upload one recording, poll the job it assigns, read the raw transcript. Every call except
+/api/health carries ``Authorization: Bearer <MEDIBYTES_API_KEY>``. The key is read from the
+backend environment only; it is never sent to the browser, logged or put in an error message.
 """
 
 from __future__ import annotations
@@ -10,29 +11,27 @@ import httpx
 
 from ..config import settings
 
-AUDIO_EXTENSIONS = {"wav", "flac", "mp3", "m4a", "ogg", "webm"}
-MAX_AUDIO_BYTES = 25 * 1024 * 1024
-MAX_AUDIO_SECONDS = 120
+UPLOAD_PATH = "/api/v1/transcriptions"
+AUDIO_EXTENSIONS = {"wav", "mp3", "m4a", "mp4", "aac", "flac", "ogg", "webm"}
+MAX_AUDIO_BYTES = 64 * 1024 * 1024
+MAX_AUDIO_SECONDS = 30 * 60
 # MediaRecorder and file pickers type audio unevenly; the service decides by file extension.
 _EXTENSION_BY_TYPE = {
     "audio/wav": "wav", "audio/x-wav": "wav", "audio/wave": "wav",
     "audio/flac": "flac", "audio/x-flac": "flac",
     "audio/mpeg": "mp3", "audio/mp3": "mp3",
-    "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/m4a": "m4a",
+    "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/m4a": "m4a", "video/mp4": "mp4",
+    "audio/aac": "aac", "audio/x-aac": "aac", "audio/aacp": "aac",
     "audio/ogg": "ogg", "application/ogg": "ogg",
     "audio/webm": "webm", "video/webm": "webm",
 }
-# Job states MediBytes reports; the app keeps its own four (queued, running, succeeded, failed).
-RUNNING_STATES = {"validating", "diagnosing", "routing", "transcribing"}
-ERROR_MESSAGES = {
-    "decode_failed": "The recording is damaged or is not audio. Record or export it again.",
-    "duration_too_short": "The recording is shorter than 0.25 seconds.",
-    "duration_exceeded": "The recording is longer than 2 minutes. Record it in parts under 2 minutes.",
-    "model_unavailable": "MediBytes could not transcribe this recording. Try again.",
-    "resource_unavailable": "MediBytes was too busy to finish this recording. Try again shortly.",
-    "processing_timeout": "MediBytes took over 3 minutes and stopped. Try a shorter recording.",
-    "worker_restarted": "MediBytes restarted while processing this recording. Upload it again.",
-}
+# Job states MediBytes reports: queued, running, succeeded, failed (the app uses the same four).
+WAITING_STATES = {"queued"}
+RUNNING_STATES = {"running"}
+MISSING_KEY_MESSAGE = (
+    "The MediBytes API key is not configured. Set MEDIBYTES_API_KEY in backend/.env "
+    "(ask your team lead for the key) and restart the backend."
+)
 
 
 class MediBytesRequestError(Exception):
@@ -50,21 +49,39 @@ def upload_filename(filename: str | None, content_type: str | None) -> str | Non
     return f"{name or 'recording'}.{extension}" if extension else None
 
 
+def failure_message(error: str | None) -> str:
+    """Plain words for a failed job's ``error`` (e.g. "AudioRejected: 422 NO_SPEECH: MedASR recognised no words")."""
+    text = (error or "").strip()
+    if "NO_SPEECH" in text:
+        return "No speech was found in the recording."
+    if text:
+        return f"MediBytes could not transcribe this recording: {text}"
+    return "MediBytes could not transcribe this recording."
+
+
+def _headers() -> dict[str, str]:
+    key = (settings.medibytes_api_key or "").strip()
+    if not key:
+        raise MediBytesRequestError(503, MISSING_KEY_MESSAGE)
+    return {"Authorization": f"Bearer {key}"}
+
+
 def _detail(response: httpx.Response) -> str:
     try:
         detail = response.json().get("detail")
     except (ValueError, AttributeError):
         return ""
-    return f" ({detail})" if isinstance(detail, str) else ""
+    return f" ({detail})" if isinstance(detail, str) and detail else ""
 
 
 async def _request(method: str, path: str, *, files=None, timeout_seconds: float | None = None) -> tuple[int, dict]:
+    headers = _headers()
     try:
         async with httpx.AsyncClient(
             base_url=settings.medibytes_base_url.rstrip("/"),
             timeout=timeout_seconds or settings.medibytes_timeout_seconds,
         ) as client:
-            response = await client.request(method, path, files=files)
+            response = await client.request(method, path, files=files, headers=headers)
     except httpx.TimeoutException as exc:
         raise MediBytesRequestError(504, "MediBytes transcription request timed out; check its status before retrying.") from exc
     except httpx.RequestError as exc:
@@ -80,36 +97,49 @@ async def _request(method: str, path: str, *, files=None, timeout_seconds: float
         body = {}
     if not response.is_success:
         status = response.status_code
-        if status == 404 and method == "GET":
+        public_status = status
+        if status == 401:
+            # Our key was refused: a server-side configuration problem, not the user's session.
+            message = "MediBytes rejected the API key (missing or wrong). Check MEDIBYTES_API_KEY in backend/.env."
+            public_status = 502
+        elif status == 404 and method == "GET":
             message = "MediBytes has no transcription job with this id."
         elif status == 404:
             message = f"MediBytes has no {path} endpoint; check MEDIBYTES_BASE_URL."
         elif status == 413:
-            message = "MediBytes rejected the recording: it is larger than 25 MB."
+            message = "MediBytes rejected the recording: it is larger than 64 MB."
         elif status == 415:
-            message = f"MediBytes rejected the recording's file type{_detail(response)}. Use wav, flac, mp3, m4a, ogg or webm."
+            message = (
+                f"MediBytes rejected the recording's file type{_detail(response)}. "
+                "Use wav, mp3, m4a, mp4, aac, flac, ogg or webm."
+            )
+        elif status == 422:
+            message = f"MediBytes did not receive the audio file{_detail(response)}."
         elif status == 429:
-            message = "MediBytes is busy with other recordings (4 at once). Try again in a couple of minutes."
+            retry_after = response.headers.get("Retry-After") or "60"
+            message = f"MediBytes' transcription queue is full. Try again in {retry_after} seconds."
         elif status == 503:
-            message = "MediBytes transcription is switched off or temporarily unavailable."
+            message = "MediBytes transcription is not configured on its server or is temporarily unavailable."
         elif status == 400:
             message = f"MediBytes could not read the upload{_detail(response)}."
         else:
             message = f"MediBytes transcription request failed (HTTP {status})."
-        raise MediBytesRequestError(status, message)
+        raise MediBytesRequestError(public_status, message)
     return response.status_code, body
 
 
 async def upload_audio(filename: str, content_type: str, audio: bytes) -> dict:
-    status, body = await _request("POST", "/api/audio/jobs", files={"file": (filename, audio, content_type)})
+    """POST /api/v1/transcriptions with one multipart field, ``file``; MediBytes answers 202 with a job_id."""
+    status, body = await _request("POST", UPLOAD_PATH, files={"file": (filename, audio, content_type)})
     if status != 202 or not body.get("job_id"):
         raise MediBytesRequestError(502, "MediBytes returned an invalid upload acknowledgement.")
     return body
 
 
 async def get_job(job_id: str) -> dict:
+    """GET /api/v1/transcriptions/{job_id}: status, queue position and, once succeeded, the transcript."""
     _, body = await _request(
-        "GET", f"/api/audio/jobs/{job_id}", timeout_seconds=min(30.0, settings.medibytes_timeout_seconds)
+        "GET", f"{UPLOAD_PATH}/{job_id}", timeout_seconds=min(30.0, settings.medibytes_timeout_seconds)
     )
     if body.get("job_id") != job_id:
         raise MediBytesRequestError(502, "MediBytes returned status for a different job.")

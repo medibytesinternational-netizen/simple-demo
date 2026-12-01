@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { activeEncounterId, ApiError, getTranscription, transcribeAudio, type MediBytesNote, type TranscriptionJob } from "../api";
 import type { Draft } from "../types";
 
-const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
-const AUDIO_EXTENSIONS = ["mp3", "wav", "m4a", "flac", "ogg", "webm"];
+const MAX_AUDIO_BYTES = 64 * 1024 * 1024;
+const AUDIO_EXTENSIONS = ["mp3", "wav", "m4a", "mp4", "aac", "flac", "ogg", "webm"];
 const POLL_INTERVAL_MS = 5_000;
 const MAX_POLL_ATTEMPTS = 60;
 export const CONSENT_MESSAGE = "Record patient consent before capturing audio.";
@@ -188,11 +188,11 @@ export function VoiceInput({
     if (!file) return;
     setError("");
     if (!looksLikeAudio(file)) {
-      setError("Choose wav, flac, mp3, m4a, ogg or webm audio.");
+      setError("Choose wav, mp3, m4a, mp4, aac, flac, ogg or webm audio.");
       return;
     }
     if (file.size > MAX_AUDIO_BYTES) {
-      setError("Audio too large (max 25 MB).");
+      setError("Audio too large (max 64 MB).");
       return;
     }
     void transcribe(file, file.name, "upload");
@@ -228,7 +228,7 @@ export function VoiceInput({
         <input
           ref={fileRef}
           type="file"
-          accept="audio/*,.mp3,.wav,.m4a,.flac,.ogg,.webm"
+          accept="audio/*,.mp3,.wav,.m4a,.mp4,.aac,.flac,.ogg,.webm"
           style={{ display: "none" }}
           onChange={(event) => {
             onFile(event.target.files?.[0]);

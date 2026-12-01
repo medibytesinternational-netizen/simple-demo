@@ -236,10 +236,10 @@ async def intake_audio(file: UploadFile = File(...), consent: bool = Form(False)
     if not consent:
         raise HTTPException(403, "Record the patient's consent before capturing audio")
     if not _looks_like_audio(file.filename, file.content_type):
-        raise HTTPException(415, "That file is not audio. Upload wav, flac, mp3, m4a, ogg or webm.")
+        raise HTTPException(415, "That file is not audio. Upload wav, mp3, m4a, mp4, aac, flac, ogg or webm.")
     contents = await file.read(INTAKE_AUDIO_BYTES + 1)
     if len(contents) > INTAKE_AUDIO_BYTES:
-        raise HTTPException(413, "Audio too large (max 25 MB)")
+        raise HTTPException(413, "Audio too large (max 64 MB)")
     if not contents:
         raise HTTPException(400, "The audio file is empty")
     meta = intake.create(

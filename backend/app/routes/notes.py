@@ -101,10 +101,10 @@ async def transcribe_consultation(
     if feature not in {"F1", "F2", "F3", "F4", "F9", "F11"}:
         raise HTTPException(422, f"Voice is not available for {feature}")
     if not _looks_like_audio(file.filename, file.content_type):
-        raise HTTPException(415, "Unsupported audio type. Upload wav, flac, mp3, m4a, ogg or webm.")
+        raise HTTPException(415, "Unsupported audio type. Upload wav, mp3, m4a, mp4, aac, flac, ogg or webm.")
     contents = await file.read(MAX_AUDIO_BYTES + 1)
     if len(contents) > MAX_AUDIO_BYTES:
-        raise HTTPException(413, "Audio too large (max 25 MB)")
+        raise HTTPException(413, "Audio too large (max 64 MB)")
     if not contents:
         raise HTTPException(400, "The audio file is empty")
 

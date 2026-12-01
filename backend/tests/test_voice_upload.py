@@ -125,22 +125,61 @@ def test_upload_requires_consent_and_does_not_spend_credits(fresh, medibytes):
 
 @pytest.mark.parametrize(
     "filename,content_type",
-    [("visit.pdf", "audio/wav"), ("scan", "application/pdf"), ("visit.mp4", "audio/mp4"), ("clip.aac", "audio/aac")],
+    [("visit.pdf", "audio/wav"), ("scan", "application/pdf"), ("notes.txt", "text/plain")],
 )
-def test_non_audio_and_unsupported_audio_uploads_are_refused(fresh, medibytes, filename, content_type):
+def test_non_audio_uploads_are_refused(fresh, medibytes, filename, content_type):
     _consent(fresh)
     response = _post(fresh, filename, b"not-audio", content_type)
     assert response.status_code == 415
-    assert "mp4" not in response.json()["detail"] and "aac" not in response.json()["detail"]
     assert medibytes.calls == []
 
 
-def test_empty_and_over_25mb_audio_are_refused(fresh, medibytes):
+@pytest.mark.parametrize("filename,content_type", [("visit.mp4", "audio/mp4"), ("clip.aac", "audio/aac")])
+def test_mp4_and_aac_are_accepted_as_documented(fresh, medibytes, filename, content_type):
+    _consent(fresh)
+    response = _post(fresh, filename, _wav(), content_type)
+    assert response.status_code == 200, response.text
+    assert medibytes.calls[0][0] == filename
+
+
+def test_empty_and_over_64mb_audio_are_refused(fresh, medibytes):
     _consent(fresh)
     assert _post(fresh, "empty.wav", b"").status_code == 400
-    response = _post(fresh, "large.wav", b"0" * (25 * MB + 1))
+    response = _post(fresh, "large.wav", b"0" * (64 * MB + 1))
     assert response.status_code == 413
-    assert "25 MB" in response.json()["detail"]
+    assert "64 MB" in response.json()["detail"]
+    assert medibytes.calls == []
+
+
+def test_every_mediybytes_request_carries_the_bearer_key(fresh, medibytes):
+    _consent(fresh)
+    _post(fresh, audio_id="auth-1")
+    _poll(fresh, "auth-1")
+    assert medibytes.auth_headers == [f"Bearer {medibytes.API_KEY}"] * 2
+
+
+def test_a_missing_api_key_asks_for_it_and_charges_nothing(fresh, medibytes):
+    _consent(fresh)
+    before = _balance(fresh)
+    medibytes.settings.medibytes_api_key = ""
+    response = _post(fresh, audio_id="nokey-1")
+    assert response.status_code == 503
+    assert "MEDIBYTES_API_KEY" in response.json()["detail"]
+    assert medibytes.auth_headers == [] and medibytes.calls == []
+    assert _balance(fresh) == before
+    # Once the key is configured the same recording uploads normally.
+    medibytes.settings.medibytes_api_key = medibytes.API_KEY
+    retried = _post(fresh, audio_id="nokey-1")
+    assert retried.status_code == 200 and retried.json()["job_id"] == "job-1"
+
+
+def test_a_wrong_api_key_is_reported_without_revealing_it(fresh, medibytes):
+    _consent(fresh)
+    medibytes.settings.medibytes_api_key = "wrong-key-value"
+    response = _post(fresh, audio_id="badkey-1")
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert "MEDIBYTES_API_KEY" in detail and "wrong-key-value" not in detail
     assert medibytes.calls == []
 
 
@@ -184,20 +223,25 @@ def test_there_is_no_callback_or_redelivery_route(fresh, medibytes):
     assert fresh.post(path, headers=DOCTOR).status_code in {404, 405}
 
 
-@pytest.mark.parametrize("remote", ["receiving", "queued"])
-def test_waiting_states_stay_queued(fresh, medibytes, remote):
+def test_queued_job_stays_queued(fresh, medibytes):
     _consent(fresh)
     _post(fresh, audio_id="wait-1")
-    medibytes.set_status("job-1", remote)
+    medibytes.set_status("job-1", "queued", jobs_ahead=3)
     assert _poll(fresh, "wait-1").json()["job_status"] == "queued"
 
 
-@pytest.mark.parametrize("remote", ["validating", "diagnosing", "routing", "transcribing"])
-def test_processing_states_show_as_running(fresh, medibytes, remote):
+def test_running_job_shows_as_running(fresh, medibytes):
     _consent(fresh)
     _post(fresh, audio_id="run-1")
-    medibytes.set_status("job-1", remote)
+    medibytes.set_status("job-1", "running", jobs_ahead=0)
     assert _poll(fresh, "run-1").json()["job_status"] == "running"
+
+
+def test_an_unknown_remote_state_leaves_the_job_waiting(fresh, medibytes):
+    _consent(fresh)
+    _post(fresh, audio_id="odd-state-1")
+    medibytes.set_status("job-1", "something_new")
+    assert _poll(fresh, "odd-state-1").json()["job_status"] == "queued"
 
 
 def test_completed_job_sorts_the_transcript_into_six_sections_once_and_creates_a_draft(fresh, medibytes):
@@ -233,7 +277,7 @@ def test_a_completed_job_is_not_overwritten_by_a_later_status(fresh, medibytes):
     _post(fresh, audio_id="final-1")
     medibytes.set_success("job-1")
     assert _poll(fresh, "final-1").json()["job_status"] == "succeeded"
-    medibytes.set_status("job-1", "failed", error_code="model_unavailable")
+    medibytes.set_status("job-1", "failed", error="Decoder crashed")
     assert _poll(fresh, "final-1").json()["response"] == TRANSCRIPT
 
 
@@ -248,10 +292,10 @@ def test_every_voice_feature_gets_its_own_draft_from_the_transcript(fresh, medib
     assert done.json()["draft"]["feature"] == feature
 
 
-def test_discarded_recording_fails_with_a_clear_message_and_can_be_retried(fresh, medibytes):
+def test_no_speech_rejection_fails_with_a_clear_message_and_can_be_retried(fresh, medibytes):
     _consent(fresh)
     _post(fresh, audio_id="quiet-1")
-    medibytes.set_status("job-1", "discarded")
+    medibytes.set_status("job-1", "failed", error="AudioRejected: 422 NO_SPEECH: MedASR recognised no words")
     result = _poll(fresh, "quiet-1").json()
     assert result["job_status"] == "failed" and "No speech" in result["job_error"]
     assert result["transcript"] is None and result["can_retry_upload"] is True
@@ -259,36 +303,29 @@ def test_discarded_recording_fails_with_a_clear_message_and_can_be_retried(fresh
     assert len(medibytes.calls) == 2
 
 
-@pytest.mark.parametrize(
-    "code,expected",
-    [("duration_exceeded", "longer than 2 minutes"), ("decode_failed", "damaged"), ("processing_timeout", "3 minutes")],
-)
-def test_failed_job_reports_the_reason_in_plain_words(fresh, medibytes, code, expected):
+def test_failed_job_reports_mediybytes_error_and_creates_nothing(fresh, medibytes):
     _consent(fresh)
+    before = _balance(fresh)
     _post(fresh, audio_id="bad-1")
-    medibytes.set_status("job-1", "failed", error_code=code, error_detail="raw detail")
+    medibytes.set_status("job-1", "failed", jobs_ahead=None, error="Disk full upstream")
     result = _poll(fresh, "bad-1").json()
-    assert result["job_status"] == "failed" and expected in result["job_error"]
+    assert result["job_status"] == "failed" and "Disk full upstream" in result["job_error"]
+    assert result["transcript_event_id"] is None and "draft" not in result
+    assert result["can_retry_upload"] is True
+    assert before - _balance(fresh) == 2  # the accepted upload was charged once
 
 
-def test_failed_job_with_an_unknown_code_falls_back_to_the_detail(fresh, medibytes):
+def test_failed_job_without_an_error_still_fails_clearly(fresh, medibytes):
     _consent(fresh)
     _post(fresh, audio_id="odd-1")
-    medibytes.set_status("job-1", "failed", error_code="something_new", error_detail="Disk full upstream")
-    assert _poll(fresh, "odd-1").json()["job_error"] == "Disk full upstream"
+    medibytes.set_status("job-1", "failed", error=None)
+    assert _poll(fresh, "odd-1").json()["job_error"] == "MediBytes could not transcribe this recording."
 
 
-def test_cancelled_job_fails_locally(fresh, medibytes):
-    _consent(fresh)
-    _post(fresh, audio_id="cancel-1")
-    medibytes.set_status("job-1", "cancelled")
-    assert _poll(fresh, "cancel-1").json()["job_status"] == "failed"
-
-
-def test_completed_with_no_text_is_reported_as_no_speech_not_saved(fresh, medibytes):
+def test_succeeded_with_no_text_is_reported_as_no_speech_not_saved(fresh, medibytes):
     _consent(fresh)
     _post(fresh, audio_id="blank-1")
-    medibytes.set_status("job-1", "completed", transcript="  ")
+    medibytes.set_status("job-1", "succeeded", transcript="  ")
     result = _poll(fresh, "blank-1").json()
     assert result["job_status"] == "failed" and "No speech" in result["job_error"]
     assert result["transcript_event_id"] is None
@@ -344,7 +381,7 @@ def test_upload_rejected_by_mediybytes_is_failed_and_reported(fresh, medibytes):
     before = _balance(fresh)
     medibytes.failure_status = 429
     response = _post(fresh, audio_id="busy-1")
-    assert response.status_code == 429 and "busy" in response.json()["detail"]
+    assert response.status_code == 429 and "queue is full" in response.json()["detail"]
     assert _jobs(fresh)[0]["job_status"] == "failed"
     assert _balance(fresh) == before
 

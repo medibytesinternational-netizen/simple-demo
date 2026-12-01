@@ -131,9 +131,12 @@ def as_patient(patient_id: str):
 
 
 class FakeMediBytesHTTP:
-    """Fake the MediBytes audio job API while exercising the real client adapter and routes."""
+    """Fake the MediBytes transcription API (/api/v1/transcriptions, Bearer key) while exercising
+    the real client adapter and routes."""
 
     BASE = "https://product-production-b091.up.railway.app"
+    API_KEY = "test-medibytes-key"
+    PATH = "/api/v1/transcriptions"
     TRANSCRIPT = "Fifty two year old male, three days of fever and cough. Denies vomiting. No known drug allergy."
 
     def __init__(self):
@@ -141,10 +144,13 @@ class FakeMediBytesHTTP:
         self.jobs: dict[str, dict[str, Any]] = {}
         self.failure_status: int | None = None
         self.network_error = False
-        self.settings = SimpleNamespace(medibytes_base_url=self.BASE, medibytes_timeout_seconds=90)
+        self.auth_headers: list[str | None] = []
+        self.settings = SimpleNamespace(
+            medibytes_base_url=self.BASE, medibytes_timeout_seconds=90, medibytes_api_key=self.API_KEY
+        )
 
     def set_success(self, job_id: str, transcript: str | None = None) -> None:
-        self.jobs[job_id].update(status="completed", transcript=transcript or self.TRANSCRIPT)
+        self.jobs[job_id].update(status="succeeded", jobs_ahead=None, transcript=transcript or self.TRANSCRIPT)
 
     def set_status(self, job_id: str, status: str, **fields: Any) -> None:
         self.jobs[job_id].update(status=status, **fields)
@@ -162,20 +168,27 @@ class FakeMediBytesHTTP:
     def _handle(self, request: httpx.Request) -> httpx.Response:
         if self.network_error:
             raise httpx.ConnectError("simulated connection failure", request=request)
+        self.auth_headers.append(request.headers.get("authorization"))
+        if request.headers.get("authorization") != f"Bearer {self.API_KEY}":
+            return httpx.Response(401, json={"detail": "Missing or invalid API key"}, request=request)
         if self.failure_status:
             return httpx.Response(self.failure_status, json={"detail": "simulated"}, request=request)
         path = request.url.path
-        if path == "/api/audio/jobs" and request.method == "POST":
+        if path == self.PATH and request.method == "POST":
             filename, content_type, audio = self._multipart(request)["file"]
             self.calls.append((filename or "", content_type, audio))
             job_id = f"job-{len(self.calls)}"
-            self.jobs[job_id] = {"job_id": job_id, "status": "queued", "transcript": None, "error_code": None, "error_detail": None}
-            return httpx.Response(202, json={"job_id": job_id, "status": "queued", "status_url": f"/api/audio/jobs/{job_id}"}, request=request)
-        if path.startswith("/api/audio/jobs/") and request.method == "GET":
-            payload = self.jobs.get(path.removeprefix("/api/audio/jobs/"))
+            self.jobs[job_id] = {"job_id": job_id, "status": "queued", "jobs_ahead": 0, "error": None, "transcript": None}
+            return httpx.Response(
+                202,
+                json={"job_id": job_id, "status": "queued", "jobs_ahead": 0, "status_url": f"{self.PATH}/{job_id}"},
+                request=request,
+            )
+        if path.startswith(f"{self.PATH}/") and request.method == "GET":
+            payload = self.jobs.get(path.removeprefix(f"{self.PATH}/"))
             if payload is not None:
                 return httpx.Response(200, json=payload, request=request)
-            return httpx.Response(404, json={"detail": "job not found"}, request=request)
+            return httpx.Response(404, json={"detail": "Unknown job_id"}, request=request)
         return httpx.Response(404, json={"detail": "Not Found"}, request=request)
 
     def install(self, monkeypatch):
