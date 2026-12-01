@@ -46,6 +46,8 @@ class Settings:
     medibytes_base_url: str = os.getenv(
         "MEDIBYTES_BASE_URL", "https://product-production-b091.up.railway.app"
     )
+    # Bearer key for the MediBytes transcription API. Server-side only: never sent to the browser.
+    medibytes_api_key: str = os.getenv("MEDIBYTES_API_KEY", "").strip()
     medibytes_timeout_seconds: float = _positive_float(os.getenv("MEDIBYTES_TIMEOUT_SECONDS"), 120.0)
     demo_user: str = "Dr. Meera Shah"
     demo_role: str = "Attending physician"

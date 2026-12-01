@@ -152,24 +152,19 @@ def save_transcript(db: Session, job: TranscriptionJob, transcript: str | None) 
 
 
 def apply_api_status(db: Session, job: TranscriptionJob, payload: dict[str, Any]) -> None:
-    """Fold one GET /api/audio/jobs/{id} reply into the local record."""
+    """Fold one GET /api/v1/transcriptions/{job_id} reply into the local record.
+
+    MediBytes reports queued, running, succeeded or failed; the transcript is set once succeeded
+    and ``error`` explains a failure."""
     state = payload.get("status")
     if job.job_status != "succeeded":
-        if state == "completed":
+        if state == "succeeded":
             save_transcript(db, job, payload.get("transcript"))
-        elif state == "discarded":
-            _fail(job, "No speech was found in the recording.")
-        elif state in {"failed", "cancelled"}:
-            code = payload.get("error_code")
-            _fail(
-                job,
-                medibytes_transcription.ERROR_MESSAGES.get(code)
-                or payload.get("error_detail")
-                or f"MediBytes could not process this recording ({code or state}).",
-            )
+        elif state == "failed":
+            _fail(job, medibytes_transcription.failure_message(payload.get("error")))
         elif state in medibytes_transcription.RUNNING_STATES:
             job.job_status = "running"
-        elif state in {"receiving", "queued"}:
+        elif state in medibytes_transcription.WAITING_STATES:
             job.job_status = "queued"
     job.last_status_checked_at = clock.now()
 
@@ -277,9 +272,9 @@ async def submit_transcription(
         raise HTTPException(422, f"Voice is not available for {feature}")
     upload_name = medibytes_transcription.upload_filename(filename, content_type)
     if not upload_name:
-        raise HTTPException(415, "Unsupported audio type. Upload wav, flac, mp3, m4a, ogg or webm.")
+        raise HTTPException(415, "Unsupported audio type. Upload wav, mp3, m4a, mp4, aac, flac, ogg or webm.")
     if len(audio) > medibytes_transcription.MAX_AUDIO_BYTES:
-        raise HTTPException(413, "Audio too large (max 25 MB)")
+        raise HTTPException(413, "Audio too large (max 64 MB)")
     audio_id = safe_audio_id(audio_id)
     existing = db.get(TranscriptionJob, audio_id)
     if existing:

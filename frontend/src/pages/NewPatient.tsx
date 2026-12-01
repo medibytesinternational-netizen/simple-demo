@@ -84,7 +84,12 @@ export function NewPatientPage() {
   const live = useRef({ details: EMPTY, sources: {} as Record<string, string>, typed: new Set<string>() });
 
   const added = (item: Intake) => {
-    setIntakes((list) => [...list.filter((x) => x.intake_id !== item.intake_id), item]);
+    // One consultation, one OPD report: a new recording replaces the earlier one, so Sign and save
+    // signs only the report shown on screen. Documents still add up.
+    setIntakes((list) => [
+      ...list.filter((x) => x.intake_id !== item.intake_id && !(item.kind === "audio" && x.kind === "audio")),
+      item,
+    ]);
     const { next, from } = merge(live.current.details, live.current.sources, live.current.typed, item);
     live.current.details = next;
     live.current.sources = from;

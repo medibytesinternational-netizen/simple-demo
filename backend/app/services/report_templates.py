@@ -52,11 +52,13 @@ TEMPLATES: dict[str, dict[str, Any]] = {
         "sections": [
             ("admission_type", "Whether admission is Elective or Emergency, exactly as stated.", (), "", "", False),
             ("ward", "The ward or unit the patient is admitted to, as named.", (), "", "", False),
-            ("speciality", "The speciality or department taking the patient, as stated.", ("general_instructions", "plan_of_management"), "She will be under general medicine.", "General medicine", False),
-            ("provisional_diagnosis", "The working diagnosis for this admission, one per item.", ("plan_of_management",), "The provisional diagnosis is pneumonia.", "Pneumonia", True),
-            ("proposed_treatment", "Treatment planned in hospital: medicines with dose, procedures and therapy.", ("plan_of_management",), "Start IV ceftriaxone 1 g twice daily.", "IV ceftriaxone 1 g twice daily", True),
-            ("expected_outcome", "Expected outcome: Improved, Unchanged or Worsened, only if stated.", ("plan_of_management",), "I expect him to improve within a few days.", "Improve within a few days", False),
-            ("possible_complications", "Complications the doctor says may happen.", ("plan_of_management",), "There is a risk of sepsis.", "Risk of sepsis", True),
+            # An admission dictation often states diagnosis, outcome and complications in sentences the
+            # six-section sorter files as present illness, so those fields also read that section.
+            ("speciality", "The speciality or department taking the patient, as stated.", ("general_instructions", "plan_of_management", "present_illness"), "She will be under general medicine.", "General medicine", False),
+            ("provisional_diagnosis", "The working diagnosis for this admission, one per item.", ("plan_of_management", "present_illness"), "The provisional diagnosis is pneumonia.", "Pneumonia", True),
+            ("proposed_treatment", "Treatment planned in hospital: medicines with dose, procedures and therapy.", ("plan_of_management", "present_illness"), "Start IV ceftriaxone 1 g twice daily.", "IV ceftriaxone 1 g twice daily", True),
+            ("expected_outcome", "Expected outcome: Improved, Unchanged or Worsened, only if stated.", ("plan_of_management", "present_illness"), "I expect him to improve within a few days.", "Improve within a few days", False),
+            ("possible_complications", "Complications the doctor says may happen.", ("plan_of_management", "present_illness"), "There is a risk of sepsis.", "Risk of sepsis", True),
             ("allergies", "Each allergy with reaction, or no known allergies only when stated.", ("general_instructions",), "He is allergic to penicillin; it gives a rash.", "Drug: penicillin - rash", True),
             ("cost_category", "Approximate cost or payment category, only when stated.", (), "", "", False),
             ("admission_labs", "Blood or lab tests ordered on admission.", ("plan_of_management",), "Send a CBC and renal function.", "CBC; renal function", True),
@@ -177,6 +179,22 @@ def _validated_sections(feature: str, note: dict[str, str], raw: dict[str, Any])
     return result
 
 
+# Words that only identify the patient. A sentence made of nothing else ("Patient name is Priya.",
+# "Age 32 female.") belongs to registration, not to the complaints; "A 45-year-old male has fever" stays.
+_IDENTITY_PHRASES = re.compile(r"\b(?:my|his|her|the|patient'?s?)?\s*name\s+is\b[^,.;]*|\b\d+\s*-?\s*(?:years?|yrs?)(?:\s*-?\s*old)?\b", re.I)
+_IDENTITY_WORDS = {
+    "patient", "name", "is", "am", "i", "he", "she", "his", "her", "my", "the", "a", "an", "and", "of",
+    "age", "aged", "years", "year", "yrs", "old", "male", "female", "man", "woman", "boy", "girl",
+    "gender", "sex", "uh", "um", "er", "ah", "so", "okay", "ok",
+}
+
+
+def _identity_only(sentence: str) -> bool:
+    rest = _IDENTITY_PHRASES.sub(" ", sentence.lower())
+    words = [w for w in re.findall(r"[a-z]+|\d+", rest) if not w.isdigit()]
+    return bool(re.search(r"[a-z]", sentence, re.I)) and all(w in _IDENTITY_WORDS for w in words)
+
+
 def _cached_sections(feature: str, note: dict[str, str]) -> dict[str, list[dict[str, Any]]]:
     """Conservative cached template: retain source phrases and leave uncertain fields empty."""
     result: dict[str, list[dict[str, Any]]] = {}
@@ -186,15 +204,26 @@ def _cached_sections(feature: str, note: dict[str, str]) -> dict[str, list[dict[
 
     admission_filters = {
         "speciality": r"\b(?:under|service|speciality|specialty|department)\b",
-        "provisional_diagnosis": r"\b(?:diagnos(?:is|ed)|provisional|working diagnosis)\b",
-        "proposed_treatment": r"\b(?:start|give|administer|treat|begin|continue|increase|decrease|stop|prescribe|therapy|procedure|surgery|\d+\s*mg|intravenous|\bIV\b)\b",
-        "expected_outcome": r"\b(?:expect|improv\w*|unchanged|worsen\w*|prognos\w*|recover\w*)\b",
-        "possible_complications": r"\b(?:risk|complication|may develop|could develop)\b",
+        "provisional_diagnosis": r"\b(?:diagnos(?:is|ed)|provisional|working diagnosis|impression)\b",
+        "proposed_treatment": r"\b(?:start|give|administer|treat|treatment|begin|continue|increase|decrease|stop|prescribe|therapy|procedure|surgery|\d+\s*mg|intravenous|IV)\b",
+        "expected_outcome": r"\b(?:expect\w*|outcome|improv\w*|unchanged|worsen\w*|prognos\w*|recover\w*)\b",
+        "possible_complications": r"\b(?:risks?|complications?|may develop|could develop)\b",
         "allergies": r"\b(?:allerg\w*|no known (?:drug )?allergies)\b",
-        "admission_labs": r"\b(?:CBC|complete blood count|renal function|electrolyte|laboratory|lab(?:s)?|urine|culture|hemoglobin|haemoglobin)\b",
+        "admission_labs": r"\b(?:CBC|complete blood count|blood counts?|renal function|liver function|electrolytes?|laboratory|lab(?:s)?|urine|culture|hemoglobin|haemoglobin|blood sugar|creatinine)\b",
         "imaging_studies": r"\b(?:x[ -]?ray|CT|MRI|ultrasound|USG|echocardiogram|echo|scan)\b",
         "consultations_required": r"\b(?:consult\w*|specialist|opinion|refer\w*)\b",
     }
+    # A past diagnosis ("previously diagnosed with...") is not this admission's working diagnosis.
+    admission_skip_sources = {"provisional_diagnosis": {"previous_diagnosis"}}
+    # Test lists are split so "chest X-ray and complete blood count" gives the X-ray to imaging
+    # and the blood count to labs; each part is still the doctor's own words.
+    admission_split_keys = {"admission_labs", "imaging_studies"}
+
+    def clauses(sentence: str) -> list[str]:
+        """The tests in a list sentence; a sentence naming a single test is kept exactly as spoken."""
+        body = sentence.split(":", 1)[1] if re.match(r"^\s*[A-Za-z ]{3,30}:", sentence) else sentence
+        parts = [part.strip(" .;,") for part in re.split(r",|;|\band\b|\bplus\b", body, flags=re.IGNORECASE) if part.strip(" .;,")]
+        return parts if len(parts) > 1 else [sentence]
     specialty_names = re.compile(
         r"\b(cardiology|neurology|nephrology|oncology|orthop(?:aedics|edics)|gastroenterology|"
         r"pulmonology|respiratory medicine|general medicine|general surgery|urology|dermatology|"
@@ -209,13 +238,39 @@ def _cached_sections(feature: str, note: dict[str, str]) -> dict[str, list[dict[
             continue
         for source_section in sources:
             value = str(note.get(source_section) or "").strip()
-            if not value:
+            if not value or (feature == "F2" and source_section in admission_skip_sources.get(key, ())):
                 continue
             candidates = sentences(value)
             filtered = False
+            if feature == "F2" and key == "speciality":
+                # "Admit to general medicine" names the speciality without a cue word.
+                for sentence in candidates:
+                    match = specialty_names.search(sentence)
+                    if match or re.search(admission_filters[key], sentence, re.IGNORECASE):
+                        text = match.group(0) if match else sentence
+                        found.append({"text": text, "source_sentence": sentence, "source_section": source_section, "confidence": 0.9})
+                        break
+                if found:
+                    break
+                continue
+            if feature == "F2" and key in admission_split_keys:
+                for sentence in candidates:
+                    for part in clauses(sentence):
+                        if re.search(admission_filters[key], part, re.IGNORECASE) and not any(item["text"] == part for item in found):
+                            found.append({"text": part, "source_sentence": sentence, "source_section": source_section, "confidence": 0.9})
+                continue
             if feature == "F2" and key in admission_filters:
                 candidates = [sentence for sentence in candidates if re.search(admission_filters[key], sentence, re.IGNORECASE)]
                 filtered = True
+            if feature == "F1" and key in ("chief_complaints", "history_of_present_illness", "pain"):
+                candidates = [sentence for sentence in candidates if not _identity_only(sentence)]
+                if not candidates:
+                    continue
+                if not many and key == "history_of_present_illness":
+                    # The history is one paragraph: the spoken sentences without the identity ones.
+                    sentence = " ".join(candidates)
+                    found.append({"text": sentence, "source_sentence": sentence, "source_section": source_section, "confidence": 0.9})
+                    break
             if feature == "F1" and key == "allergies":
                 candidates = [sentence for sentence in candidates if re.search(r"\b(?:allerg\w*|no known (?:drug )?allergies)\b", sentence, re.IGNORECASE)]
                 filtered = True
@@ -279,6 +334,33 @@ def _joined(items: list[dict[str, Any]]) -> dict[str, Any] | None:
     }
 
 
+def _round_tasks(note: dict[str, str], segment_ids: dict[str, str]) -> list[dict[str, Any]]:
+    """One proposed task per spoken plan sentence, as the typed ward round does.
+
+    Tasks are only proposals: none reaches a staff queue until the doctor approves the round note
+    and then selects the tasks to assign. Urgency and the assignee use the typed round's rules.
+    """
+    from .cached.f03_round import explicit_urgency, infer_assignee_role
+
+    plan = str(note.get("plan_of_management") or "")
+    sources = [segment_ids["plan_of_management"]] if "plan_of_management" in segment_ids else []
+    tasks = []
+    for sentence in (part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+", plan)):
+        if not sentence:
+            continue
+        urgency = explicit_urgency(sentence)
+        tasks.append({
+            "title": sentence.rstrip(".")[:110],
+            "detail": f'Said on the round: "{sentence}"',
+            "priority": urgency,
+            "assignee_role": infer_assignee_role(sentence),
+            "due_in_hours": 1 if urgency == "critical" else 4 if urgency == "urgent" else 24,
+            "source_segment_ids": sources,
+            "confidence": 0.6,
+        })
+    return tasks
+
+
 def _review(value: Any) -> list[dict[str, str]]:
     if not isinstance(value, list):
         return []
@@ -310,7 +392,7 @@ def _content(feature: str, sections: dict[str, list[dict[str, Any]]], note: dict
         return {
             "note_claims": note_claims,
             "nursing_entries": [],
-            "proposed_tasks": [],
+            "proposed_tasks": _round_tasks(note, segment_ids),
             "not_documented": [] if note_claims else ["Round note"],
             "needs_review": review,
         }

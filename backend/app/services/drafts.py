@@ -59,6 +59,10 @@ SUPERSEDING_TYPES = {
 }
 
 
+# "allergic to penicillin", "allergy to sulfa drugs", "an allergy of penicillin rash" -> the substance.
+_ALLERGIC_TO = re.compile(r"\ballerg(?:ic|y|ies)\s+(?:to|of)\s+(.+?)(?:\s*[.;,]|\s+(?:and|which|that|it|giv\w*|caus\w*)\b|$)", re.I)
+
+
 def _collect_evidence(content: Any) -> list[str]:
     found: list[str] = []
 
@@ -173,7 +177,14 @@ def _admission_content(
                 continue
             parts = re.split(r"\s+[—-]\s+", text, maxsplit=1)
             substance, reaction = parts[0].strip(), (parts[1].strip() if len(parts) > 1 else "")
-            if substance.lower() in seen:
+            # A spoken sentence ("He is allergic to penicillin.") names the substance inside it;
+            # the same allergy already listed from registration is not asked for twice.
+            spoken = _ALLERGIC_TO.search(substance)
+            if spoken:
+                substance = spoken.group(1).strip()
+            # Whole words only, so "nut" never hides "peanut".
+            words = set(re.findall(r"[a-z0-9]+", substance.lower()))
+            if any(set(re.findall(r"[a-z0-9]+", known)) <= words for known in seen):
                 continue
             seen.add(substance.lower())
             items.append({"substance": substance, "reaction": reaction,

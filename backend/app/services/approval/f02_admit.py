@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from sqlalchemy.orm.attributes import flag_modified
+
 from ...db import utcnow
 from ...models import Encounter
 from ..admission import admission_header
@@ -27,6 +29,10 @@ def stamp_admission_header(ctx: ApprovalContext, event_payload: dict[str, Any]) 
     header = admission_header(ctx.patient, ctx.encounter, ctx.approver, utcnow().strftime("%d %b %Y, %H:%M"))
     event_payload["header"] = header
     ctx.payload["header"] = header
+    # ctx.payload is the draft's own content; an in-place change is not saved unless it is flagged,
+    # and without this the signed draft kept showing the admission date as not recorded.
+    if ctx.draft is not None and ctx.draft.content is ctx.payload:
+        flag_modified(ctx.draft, "content")
 
 
 @after_commit("F2")

@@ -33,6 +33,14 @@ export function ProgressNotes() {
   const [saved, setSaved] = useState("");
   const [error, setError] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
+  // Re-read the draft after any change (approve, edit, reject) so the box shows its current state
+  // instead of the copy made when it was drafted; an approved draft then shows as approved.
+  const latestDraft = useQuery({
+    queryKey: ["draft", draft?.id],
+    queryFn: () => get<Draft>(`/drafts/${draft!.id}`),
+    enabled: Boolean(draft?.id),
+  });
+  const shownDraft = latestDraft.data ?? draft;
 
   const recordConsent = useMutation({
     mutationFn: () => post(`/patients/${meta.data!.patient.id}/consents?encounter_id=${encodeURIComponent(meta.data!.encounter.id)}`, {
@@ -88,7 +96,7 @@ export function ProgressNotes() {
           )}
         </div>
       </div>
-      {draft ? <DraftReview draft={draft} /> : null}
+      {shownDraft ? <DraftReview draft={shownDraft} /> : null}
       <div className="card">
         <div className="card-header">
           <h2>Progress notes</h2>
