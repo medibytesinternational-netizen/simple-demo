@@ -737,7 +737,7 @@ function DraftContent({
             <Section title="Patient record" sub="From registration">
               <dl className="opd-record">
                 {ADMIT_HEADER_FIELDS.map(([key, label]) => (
-                  <div key={key}><dt>{label}</dt><dd>{content.header?.[key] || <Blank />}</dd></div>
+                  <div key={key}><dt>{label}</dt><dd>{content.header?.[key] || <Blank label={key === "date_of_admission" && draft.status !== "approved" ? "Set when the note is signed" : undefined} />}</dd></div>
                 ))}
               </dl>
             </Section>

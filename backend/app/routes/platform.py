@@ -97,6 +97,7 @@ def register_patient(body: PatientCreate, db: Session = Depends(get_db)):
     """Register a patient and open an OPD visit, so recordings and documents have a home."""
     name = " ".join(body.name.split())
     allergies = [a.strip() for a in body.allergies if a.strip()]
+    recordings = 0
     for intake_id in dict.fromkeys(body.intake_ids):
         try:
             meta = intake.load(intake_id)
@@ -106,6 +107,10 @@ def register_patient(body: PatientCreate, db: Session = Depends(get_db)):
             raise HTTPException(409, "That recording or document is already attached to a patient")
         if meta["status"] != "ready":
             raise HTTPException(409, "Wait until the recording or document has been read")
+        recordings += meta["kind"] == "audio"
+    # Each recording becomes a signed OPD report, so a visit takes exactly one.
+    if recordings > 1:
+        raise HTTPException(422, "Attach one consultation recording; a new recording replaces the earlier one")
     if allergies and body.no_known_allergies:
         raise HTTPException(422, "Choose either the listed allergies or no known drug allergies, not both")
     if not allergies and not body.no_known_allergies:

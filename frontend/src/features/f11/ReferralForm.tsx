@@ -4,7 +4,8 @@ import { generateVoiceDraft, get, openStoredFile, patch, post } from "../../api"
 import { VoiceInput } from "../../components/VoiceInput";
 import { currentRole } from "../../components/roles";
 import type { Draft } from "../../types";
-import { referralStatusLabel } from "./rules";
+import { canAcknowledge, referralStatusLabel } from "./rules";
+import { useCan } from "../../session";
 
 const TYPES: [string, string][] = [
   ["immediate", "Immediate (within one hour)"],
@@ -24,6 +25,53 @@ const when = (iso?: string) => {
 /** Dictate a referral, check the filled form (part one), approve it to sign and store it on the timeline. */
 async function dictate(audio: Blob, filename?: string): Promise<Draft> {
   return generateVoiceDraft(audio, filename || "referral.webm", "F11");
+}
+
+/** Track the specialist's reply: acknowledge the referral, then record their response. */
+function ReferralReply({ referral }: { referral: { id: string; status: string; response_summary?: string | null } }) {
+  const queryClient = useQueryClient();
+  const canReply = useCan("send_request");
+  const [summary, setSummary] = useState("");
+  const [writing, setWriting] = useState(false);
+  const [error, setError] = useState("");
+  const done = () => {
+    setError("");
+    setWriting(false);
+    setSummary("");
+    queryClient.invalidateQueries();
+  };
+  const fail = (err: any) => setError(String(err?.message || err));
+  const acknowledge = useMutation({ mutationFn: () => post(`/referrals/${referral.id}/acknowledge`, {}), onSuccess: done, onError: fail });
+  const complete = useMutation({
+    mutationFn: () => post(`/referrals/${referral.id}/complete`, { response_summary: summary.trim() }),
+    onSuccess: done,
+    onError: fail,
+  });
+
+  if (referral.response_summary) return <span className="small">{referral.response_summary}</span>;
+  if (!canReply) return <span className="small muted">Awaiting reply</span>;
+  return (
+    <div className="stack">
+      {writing ? (
+        <div className="button-row">
+          <label className="sr-only" htmlFor={`reply-${referral.id}`}>Specialist response</label>
+          <input id={`reply-${referral.id}`} className="input" value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="Specialist's response" />
+          <button className="btn btn-sm btn-primary" onClick={() => complete.mutate()} disabled={!summary.trim() || complete.isPending}>Save</button>
+          <button className="btn btn-sm" onClick={() => setWriting(false)}>Cancel</button>
+        </div>
+      ) : (
+        <div className="button-row">
+          {canAcknowledge(referral.status) ? (
+            <button className="btn btn-sm" onClick={() => acknowledge.mutate()} disabled={acknowledge.isPending}>Mark acknowledged</button>
+          ) : null}
+          {["queued", "sent", "acknowledged"].includes(referral.status) ? (
+            <button className="btn btn-sm" onClick={() => setWriting(true)}>Record response</button>
+          ) : null}
+        </div>
+      )}
+      {error ? <div className="error-box" role="alert">{error}</div> : null}
+    </div>
+  );
 }
 
 export function ReferralForm() {
@@ -88,7 +136,7 @@ export function ReferralForm() {
         <div className="card-header"><h2>Referrals</h2></div>
         <div className="table-wrap">
           <table className="table progress-table">
-            <thead><tr><th>Date and time</th><th>Department / unit chief</th><th>Type</th><th>Status</th></tr></thead>
+            <thead><tr><th>Date and time</th><th>Department / unit chief</th><th>Type</th><th>Status</th><th>Reply</th></tr></thead>
             <tbody>
               {(referrals.data?.referrals || []).map((r) => (
                 <tr key={r.id}>
@@ -96,9 +144,10 @@ export function ReferralForm() {
                   <td>{r.specialty}{r.specialist ? <div className="small muted">{r.specialist}</div> : null}</td>
                   <td>{r.urgency === "emergency" ? "Immediate" : r.urgency === "urgent" ? "Urgent" : "Routine"}</td>
                   <td>{referralStatusLabel(r.status)}</td>
+                  <td><ReferralReply referral={r} /></td>
                 </tr>
               ))}
-              {!referrals.data?.referrals?.length ? <tr><td colSpan={4} className="muted small">No referrals yet.</td></tr> : null}
+              {!referrals.data?.referrals?.length ? <tr><td colSpan={5} className="muted small">No referrals yet.</td></tr> : null}
             </tbody>
           </table>
         </div>

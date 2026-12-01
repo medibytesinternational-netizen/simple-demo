@@ -26,7 +26,8 @@ from .medibytes_note import NOTE_FIELDS
 _CUES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     (field, re.compile(pattern, re.I))
     for field, pattern in (
-        ("diet_instructions", r"\b(diet|eat|eating|food|foods|fluids?|salt|spicy|oily|sugar|sweets?|drink|drinking|meals?)\b"),
+        # A sentence about IV or intravenous treatment ("IV antibiotics and fluids") is not diet advice.
+        ("diet_instructions", r"^(?!.*\b(?:iv|intravenous)\b).*\b(diet|eat|eating|food|foods|fluids?|salt|spicy|oily|sugar|sweets?|drink|drinking|meals?)\b"),
         (
             "plan_of_management",
             r"\b(plan|advise[ds]?|start(?:ed)?|prescribe[ds]?|continue[ds]?|stop(?:ped)?|review|follow[- ]?up|refer(?:red)?|"

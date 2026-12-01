@@ -182,3 +182,30 @@ def test_the_signed_admission_note_is_stored_and_opens_from_the_timeline(client)
     # Still on the timeline after admission (the note is on the closed OPD visit).
     timeline = client.get(f"/api/patients/{pid}/timeline?limit=100", headers=h).json()["events"]
     assert any(e["id"] == event["id"] and e["document_id"] for e in timeline)
+
+
+def test_signed_admission_draft_shows_the_admission_date(client):
+    """The date is stamped on signing and must be saved on the draft too, not only on the timeline event."""
+    pid = _new_patient_with_opd(client, name="Date Check")
+    h = {"X-Patient-Id": pid}
+    draft = _admit(client, pid)
+    assert not draft["content"]["header"]["date_of_admission"]  # unknown until signed
+    client.post(f"/api/drafts/{draft['id']}/verify-allergy", json={"substance": "Sulfa drugs"}, headers=h)
+    assert client.post(f"/api/drafts/{draft['id']}/approve", json={}, headers=h).status_code == 200
+    saved = client.get(f"/api/drafts/{draft['id']}", headers=h).json()
+    assert saved["status"] == "approved" and saved["content"]["header"]["date_of_admission"]
+
+
+def test_an_allergy_from_registration_is_not_asked_twice_when_it_is_also_spoken(client):
+    r = client.post("/api/patients", json={**NEW, "name": "Allergy Once", "allergies": ["penicillin"]})
+    assert r.status_code == 200, r.text
+    pid = r.json()["patient"]["id"]
+    draft = _admit(client, pid, "Doctor: He is allergic to penicillin.\nDoctor: Admit to the medical ward.")
+    substances = [item["substance"].lower() for item in draft["content"]["allergies_to_verify"]]
+    assert substances == ["penicillin"]
+
+
+def test_different_allergies_are_all_listed():
+    from app.services.drafts import _ALLERGIC_TO
+
+    assert _ALLERGIC_TO.search("He is allergic to sulfa drugs.").group(1) == "sulfa drugs"

@@ -395,3 +395,29 @@ def test_purge_keeps_ravi_and_removes_everyone_else_with_their_files(client):
     finally:
         db.close()
     assert [e for e in client.get("/api/patients/pat_ravi/timeline?limit=10").json()["events"]]
+
+
+def test_only_one_consultation_recording_can_be_attached_at_registration(client, monkeypatch):
+    """Each recording becomes a signed OPD report, so two recordings would sign two reports."""
+    fake = FakeMediBytesHTTP().install(monkeypatch)
+    ids = []
+    for audio in (b"first take", b"second take"):
+        sent = client.post("/api/intake/audio", files={"file": ("visit.webm", audio, "audio/webm")}, data={"consent": "true"})
+        assert sent.status_code == 200, sent.text
+        ids.append(sent.json()["intake_id"])
+    for job_id in list(fake.jobs):
+        fake.set_success(job_id, "Cough for two weeks.")
+    assert all(client.get(f"/api/intake/{intake_id}").json()["status"] == "ready" for intake_id in ids)
+
+    both = client.post("/api/patients", json={**NEW, "intake_ids": ids})
+    assert both.status_code == 422 and "one consultation recording" in both.json()["detail"]
+    one = client.post("/api/patients", json={**NEW, "intake_ids": [ids[-1]]})
+    assert one.status_code == 200, one.text
+    assert [item["kind"] for item in one.json()["attached"]] == ["audio"]
+
+
+def test_the_new_patient_page_keeps_only_the_latest_recording():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "pages" / "NewPatient.tsx").read_text(encoding="utf-8")
+    assert '!(item.kind === "audio" && x.kind === "audio")' in source

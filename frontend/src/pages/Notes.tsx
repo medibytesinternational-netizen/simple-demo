@@ -97,7 +97,8 @@ export function NotesPage() {
   const tabKey = params.get("tab") || "consult";
   const tab = TABS.find((item) => item.key === tabKey) || TABS[0];
   const queryClient = useQueryClient();
-  const [transcript, setTranscript] = useState<string>(tab.transcript);
+  // The box opens empty for every patient; the demo text loads only from the "Load … example" button.
+  const [transcript, setTranscript] = useState<string>("");
   const [error, setError] = useState("");
   const [consultResult, setConsultResult] = useState<ConsultGenerateResult | null>(null);
   const [transcribing, setTranscribing] = useState(false);
@@ -108,7 +109,7 @@ export function NotesPage() {
   const canUpload = useCan("upload_document");
 
   useEffect(() => {
-    setTranscript(tab.transcript);
+    setTranscript("");
     setError("");
     setConsultResult(null);
     setPendingDraft(null);

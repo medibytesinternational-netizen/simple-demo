@@ -163,6 +163,10 @@ export function EventBody({ event }: { event: TimelineEventF16 }) {
   else if (event.type === "document_review") body = <DocumentReview p={p} />;
   else if (event.type === "registration") body = <Registration p={p} />;
   else if ((event.type === "progress_note" || event.type === "nurse_progress_note") && p.format === "progress_v2") body = <ProgressEntry p={p} />;
+  // A round note made from voice keeps its items in note_claims and has no plain-text body.
+  else if (event.type === "round_note" && Array.isArray(p.note_claims) && p.note_claims.some((c: any) => text(c))) {
+    body = <Row label="Round notes"><ul>{p.note_claims.map((c: any, i: number) => text(c) ? <li key={i}>{text(c)}</li> : null)}</ul></Row>;
+  }
   else if (event.body_text) body = <span className="tl-preview">{event.body_text}</span>;
 
   // Signed OPD reports and admission notes are stored as documents to view and print.

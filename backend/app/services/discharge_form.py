@@ -15,6 +15,7 @@ for the doctor to complete by hand on the printed copy.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from html import escape as esc
 from typing import Any
@@ -30,8 +31,19 @@ REPORT_TYPE = "discharge_report"
 TITLE = "Discharge summary"
 ND = "Not documented"
 HEADER_FIELDS: list[tuple[str, str]] = [("name", "Name"), ("sex", "Sex"), ("ward", "Ward"), ("hid", "HID number")]
-DIETS = ["Liquid", "Soft solids", "Normal", "Hypertensive", "Diabetic", "High protein", "Other"]
-NOTE_TYPES = ("consult_note", "admission_note", "round_note", "progress_note", "nurse_progress_note", "nursing_note")
+# (printed label, words in the recorded diet that tick its box)
+DIETS = [("Liquid", ("liquid",)), ("Soft solids", ("soft solid",)), ("Normal", ("normal",)),
+         ("Low salt (hypertensive)", ("hypertensive", "low salt", "low-salt")), ("Diabetic", ("diabetic",)),
+         ("High protein", ("high protein",)), ("Other", ("other",))]
+NOTE_TYPES = ("consult_note", "admission_note", "round_note", "progress_note", "nurse_progress_note", "nursing_note", "referral")
+# Hospital-format notes (OPD "opd_v2", admission "admit_v2", referral "referral_v2") keep their content
+# under these headings; each is printed with its label, and a line repeating an earlier one is skipped.
+OPD_LINES = (("chief_complaints", "Complaints"), ("history_of_present_illness", "History"),
+             ("previous_diagnosis", "Previous diagnosis"), ("allergies", "Allergies"), ("pain", "Pain"))
+ADMIT_LINES = (("provisional_diagnosis", "Diagnosis"), ("proposed_treatment", "Treatment"),
+               ("expected_outcome", "Expected outcome"), ("possible_complications", "Possible complications"),
+               ("allergies", "Allergies"), ("admission_labs", "Labs"), ("imaging_studies", "Imaging"),
+               ("consultations_required", "Consultations"))
 # High-risk medicines and narcotics, flagged in the handoff (by name match, lower case).
 NARCOTICS = ("morphine", "fentanyl", "tramadol", "oxycodone", "pethidine", "codeine", "buprenorphine", "tapentadol")
 HIGH_RISK = ("insulin", "heparin", "enoxaparin", "warfarin", "apixaban", "rivaroxaban", "potassium chloride",
@@ -62,11 +74,48 @@ def _items(value: Any) -> list[str]:
     return [text] if text else []
 
 
+def _sentence_keys(text: str) -> set[str]:
+    return {" ".join(re.findall(r"[a-z0-9%]+", part.lower())) for part in re.split(r"(?<=[.!?;])\s+", text) if part.strip()}
+
+
+def _labelled(p: dict[str, Any], fields: tuple[tuple[str, str], ...]) -> list[str]:
+    """Labelled lines; a value whose every sentence was already printed (complaints repeated in history) is skipped."""
+    lines: list[str] = []
+    seen: set[str] = set()
+    for key, label in fields:
+        values = []
+        for value in _items(p.get(key)):
+            keys = _sentence_keys(value)
+            if keys and not keys <= seen:
+                values.append(value)
+            seen |= keys
+        if values:
+            lines.append(f"{label}: " + "; ".join(values))
+    return lines
+
+
 def _note_lines(event: TimelineEvent) -> list[str]:
     """What a note on record said, in plain lines."""
     p = event.payload or {}
-    if p.get("format") == PROGRESS_FORMAT:
+    fmt = p.get("format")
+    if fmt == PROGRESS_FORMAT:
         return [line for line in notes_text(p).splitlines() if line.strip()]
+    if fmt == "opd_v2":
+        return _labelled(p, OPD_LINES) or ([event.body_text.strip()] if event.body_text else [])
+    if fmt == "admit_v2":
+        where = " ".join(_items(p.get("ward")))
+        kind = " ".join(_items(p.get("admission_type")))
+        head = [f"Admitted to: {where}" + (f" ({kind})" if kind else "")] if where else []
+        return head + _labelled(p, ADMIT_LINES) or ([event.body_text.strip()] if event.body_text else [])
+    if fmt == "referral_v2":
+        department = " ".join(_items(p.get("department")))
+        kind = str(p.get("referral_type") or "")
+        chief = " ".join(_items(p.get("unit_chief")))
+        lines = [f"Referral to: {department or ND}" + (f" ({kind})" if kind else "") + (f", {chief}" if chief else "")]
+        details = _items(p.get("salient_details"))
+        if details:
+            lines.append("Reason: " + "; ".join(details))
+        return lines
     lines: list[str] = []
     for key, label in (("chief_complaint", "Complaint"), ("subjective", "Subjective"), ("examination", "Examination"),
                        ("objective", "Objective"), ("assessment", "Assessment"), ("plan", "Plan"),
@@ -150,12 +199,18 @@ def build(db: Session, patient: Patient, encounter: Encounter, state: dict[str, 
             rows.append({"time": event.occurred_at.isoformat() if event.occurred_at else "", "title": event.title or "",
                          "lines": lines, "signed_by": _signed_by(event)})
 
-    progress = [e for e in notes if e.type in ("progress_note", "nurse_progress_note", "round_note")]
-    current = _latest(progress, "subjective", "notes", "note_claims")
-    reason = _latest([e for e in events if e.type in ("admission_note", "consult_note")], "chief_complaint")
+    # The doctor's latest note describes the patient's current state; a nurse's note is the fallback.
+    doctor_progress = [e for e in notes if e.type in ("progress_note", "round_note")]
+    nurse_progress = [e for e in notes if e.type == "nurse_progress_note"]
+    current = (_latest(doctor_progress, "subjective", "notes", "note_claims")
+               or _latest(nurse_progress, "subjective", "notes", "note_claims"))
+    admissions = [e for e in events if e.type == "admission_note"]
+    reason = (_latest(admissions, "provisional_diagnosis")
+              or _latest([e for e in events if e.type in ("admission_note", "consult_note")], "chief_complaint", "chief_complaints"))
     reason = reason or list(patient.problems or [])[:1]
     exam = _latest(notes, "examination", "objective", "local_examination")
-    plan = _latest([e for e in notes if e.type != "nursing_note"], "plan")
+    plan = (_latest([e for e in notes if e.type not in ("nursing_note", "referral")], "plan")
+            or _latest(admissions, "proposed_treatment"))
     diet = _latest(events, "diet")
     pain = _pain([e for e in events if e.type in ("device_reading", "vitals", "nursing_note", "nurse_progress_note")])
     vitals = _vitals(state.get("vitals"))
@@ -277,7 +332,8 @@ def render_html(form: dict[str, Any], made_at: datetime) -> str:
 </dl>"""
     complaints = ("Yes: " + "; ".join(esc(c) for c in h["complaints"])) if h["complaints"] else "No"
     diets = " &nbsp; ".join(
-        f"<span class='box'>{'&#9745;' if any(d.lower() in x.lower() for x in h['diet']) else '&#9744;'}</span> {d}" for d in DIETS
+        f"<span class='box'>{'&#9745;' if any(word in x.lower() for x in h['diet'] for word in words) else '&#9744;'}</span> {esc(label)}"
+        for label, words in DIETS
     )
     diet_text = f"<br>{_or_nd(h['diet'])}" if h["diet"] else f" <span class='nd'>({ND})</span>"
     made = esc(when(made_at))

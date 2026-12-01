@@ -63,3 +63,71 @@ def test_progress_note_uses_all_six_source_sections_without_rewriting_them():
     assert content["format"] == "progress_v2"
     assert [item["text"] for item in content["notes"]] == ["Afebrile today.", "Chest clear.", "Review tomorrow."]
     assert all(item["source_event_ids"] == ["evt-source"] for item in content["notes"])
+
+
+def test_admission_dictation_fills_diagnosis_treatment_outcome_and_complications():
+    """The admission wording used in manual testing: each spoken field lands in its own heading."""
+    from app.services.note_structure import transcript_to_note
+
+    text = (
+        "Admit to general medicine. Diagnosis is community acquired pneumonia. Proposed treatment: IV antibiotics and fluids. "
+        "Expected outcome: recovery in five days. Possible complication: sepsis. He is allergic to penicillin. "
+        "Investigations: chest X-ray and complete blood count."
+    )
+    note, review = transcript_to_note(text)
+    content, _ = _generate("F2", note, review)
+    assert content["speciality"]["text"] == "general medicine"
+    assert [c["text"] for c in content["provisional_diagnosis"]] == ["Diagnosis is community acquired pneumonia."]
+    assert [c["text"] for c in content["proposed_treatment"]] == ["Proposed treatment: IV antibiotics and fluids."]
+    assert content["expected_outcome"]["text"] == "Expected outcome: recovery in five days."
+    assert [c["text"] for c in content["possible_complications"]] == ["Possible complication: sepsis."]
+    # One test list is split: the X-ray is imaging and the blood count is a lab, each in the doctor's words.
+    assert [c["text"] for c in content["admission_labs"]] == ["complete blood count"]
+    assert [c["text"] for c in content["imaging_studies"]] == ["chest X-ray"]
+    # Fields the voice cannot supply stay for the clinician.
+    assert content["ward"] is None and content["admission_type"] is None and content["cost_category"] is None
+
+
+def test_a_past_diagnosis_is_not_the_admission_diagnosis():
+    note = _note(previous_diagnosis="Previously diagnosed with diabetes.", present_illness="Diagnosis is cellulitis.")
+    content, _ = _generate("F2", note)
+    assert [c["text"] for c in content["provisional_diagnosis"]] == ["Diagnosis is cellulitis."]
+
+
+def test_iv_fluids_are_treatment_but_drinking_fluids_is_diet_advice():
+    from app.services.note_structure import transcript_to_note
+
+    note, _ = transcript_to_note("Drink plenty of fluids. Start IV fluids.")
+    assert note["diet_instructions"] == "Drink plenty of fluids."
+    assert note["plan_of_management"] == "Start IV fluids."
+
+
+def test_identity_sentences_are_not_chief_complaints():
+    """Name and age said aloud fill the registration form; they are not complaints."""
+    from app.services.note_structure import transcript_to_note
+
+    note, review = transcript_to_note("Patient name is Priya. Age 32 female. She has headache and vomiting for two days.")
+    content, _ = _generate("F1", note, review)
+    assert [c["text"] for c in content["chief_complaints"]] == ["She has headache and vomiting for two days."]
+    assert content["history_of_present_illness"]["text"] == "She has headache and vomiting for two days."
+
+
+def test_a_complaint_that_mentions_age_is_kept():
+    from app.services.report_templates import _identity_only
+
+    assert _identity_only("Age uh patient age is 45 and he is a male.")
+    assert not _identity_only("A 45-year-old male is having fever and cough.")
+
+
+def test_voice_ward_round_proposes_a_task_for_each_spoken_plan_sentence():
+    note = _note(present_illness="Patient better.", plan_of_management="Repeat electrolytes tomorrow. Continue IV fluids urgently.")
+    content, _ = _generate("F3", note)
+    tasks = content["proposed_tasks"]
+    assert [t["title"] for t in tasks] == ["Repeat electrolytes tomorrow", "Continue IV fluids urgently"]
+    assert tasks[0]["priority"] == "routine" and tasks[1]["priority"] == "urgent"
+    assert all(t["detail"].startswith("Said on the round:") for t in tasks)
+
+
+def test_voice_ward_round_without_a_plan_proposes_no_task():
+    content, _ = _generate("F3", _note(present_illness="Patient comfortable."))
+    assert content["proposed_tasks"] == []
