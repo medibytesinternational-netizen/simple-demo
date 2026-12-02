@@ -21,6 +21,16 @@ type Details = { name: string; age: string; sex: string; phone: string; allergie
 const EMPTY: Details = { name: "", age: "", sex: "", phone: "", allergies: "", nkda: false, problems: "" };
 
 const listOf = (value: string) => value.split(/[,;\n]/).map((x) => x.trim()).filter(Boolean);
+
+/** Words showing the recording mentions a detail ("Mobile number ...", "Patient name is ..."), even when
+ *  speech recognition lost the value itself. Used only to suggest typing it; never to fill a field. */
+const MENTIONED: Partial<Record<keyof Details, (heard: string) => boolean>> = {
+  name: (t) => /\b(?:(?:the\s+)?patient(?:'s|’s|s)?\s+name|my\s+name|name\s*(?:is\b|:))/i.test(t),
+  age: (t) => /\b(?:age|aged)\b|\bage\d|\by(?:ea|a|e)rs?\s*-?\s*old\b/i.test(t),
+  // "no phone" / "without mobile" is not a number that went unheard.
+  phone: (t) => Array.from(t.matchAll(/\b(?:(no|not|without)\s+)?(?:phone|mobile|contact)\b/gi)).some((m) => !m[1]),
+};
+const UNHEARD_HINT = "Mentioned in the recording but not heard clearly. Please type it.";
 const text = (v: any): string => (v && typeof v === "object" ? String(v.text ?? "") : String(v ?? "")).trim();
 
 /** Merge what one recording or document found into the details. Values typed by hand stay. */
@@ -207,6 +217,12 @@ export function NewPatientPage() {
   const recording = intakes.find((x) => x.kind === "audio");
   const docs = intakes.filter((x) => x.kind === "document");
   const report = recording?.preview;
+  // The recording's own sentences (every sentence is kept in one of the six sections).
+  const heard = recording?.status === "ready" && recording.note_content ? Object.values(recording.note_content).join(" ") : "";
+  const unheard = (key: keyof Details) =>
+    heard && !recording?.fields?.[key] && !String(details[key]).trim() && MENTIONED[key]?.(heard)
+      ? <span className="field-hint" role="status">{UNHEARD_HINT}</span>
+      : null;
   const today = new Date().toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
   const me = meta.data?.user?.name || "";
 
@@ -261,14 +277,14 @@ export function NewPatientPage() {
         <div className="npf-body">
           <div className="npf-capture-title">Patient record {Object.keys(sources).length ? <span className="muted small">(yellow = filled automatically; check it)</span> : null}</div>
           <div className="npf-details-grid">
-            <label>Patient name *<input className={cls("name")} value={details.name} onChange={(e) => edit("name", e.target.value)} />{show("name") ? <span className="field-error">{show("name")}</span> : hint("name")}</label>
-            <label>Age (years) *<input className={cls("age")} inputMode="numeric" value={details.age} onChange={(e) => edit("age", e.target.value.replace(/[^0-9]/g, ""))} />{show("age") ? <span className="field-error">{show("age")}</span> : hint("age")}</label>
+            <label>Patient name *<input className={cls("name")} value={details.name} onChange={(e) => edit("name", e.target.value)} />{show("name") ? <span className="field-error">{show("name")}</span> : hint("name") || unheard("name")}</label>
+            <label>Age (years) *<input className={cls("age")} inputMode="numeric" value={details.age} onChange={(e) => edit("age", e.target.value.replace(/[^0-9]/g, ""))} />{show("age") ? <span className="field-error">{show("age")}</span> : hint("age") || unheard("age")}</label>
             <label>Sex *
               <select className={`select${sources.sex ? " npf-auto" : ""}`} value={details.sex} onChange={(e) => edit("sex", e.target.value)}>
                 <option value="">Select...</option><option>Female</option><option>Male</option><option>Other</option>
               </select>{show("sex") ? <span className="field-error">{show("sex")}</span> : hint("sex")}
             </label>
-            <label>Phone<input className={cls("phone")} value={details.phone} onChange={(e) => edit("phone", e.target.value)} />{show("phone") ? <span className="field-error">{show("phone")}</span> : hint("phone")}</label>
+            <label>Phone<input className={cls("phone")} value={details.phone} onChange={(e) => edit("phone", e.target.value)} />{show("phone") ? <span className="field-error">{show("phone")}</span> : hint("phone") || unheard("phone")}</label>
             <label className="npf-wide">Allergies *
               <input className={cls("allergies")} value={details.nkda ? "" : details.allergies} disabled={details.nkda} onChange={(e) => edit("allergies", e.target.value)} placeholder="Substance: reaction, separated by commas" />
               <span className="check-inline"><input type="checkbox" className="checkbox" checked={details.nkda} onChange={(e) => edit("nkda", e.target.checked)} /> No known drug allergies</span>
