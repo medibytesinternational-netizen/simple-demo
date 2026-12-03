@@ -206,12 +206,63 @@ _PHONE = re.compile(r"\b(?:phone|mobile|cell|contact|number)\b[^0-9+]{0,20}(\+?\
 # --- allergies
 _NKDA = re.compile(
     r"\bno\s+(?:known\s+)?(?:drug\s+)?allerg(?:y|ies)\b(?!\s+(?:to|of|with|for)\b)|\bnot\s+allergic\b(?!\s+to\s+(?!any(?:thing)?\b))"
-    r"|\bnkda\b|\bdenie[sd]\s+(?:any\s+)?(?:known\s+)?(?:drug\s+)?allerg(?:y|ies)\b",
+    r"|\bnkda\b|\bdenie[sd]\s+(?:any\s+)?(?:known\s+)?(?:drug\s+)?allerg(?:y|ies)\b(?!\s+(?:to|of|with|for)\b)",
     re.I,
 )
 _ALLERGY = re.compile(r"\b(?:allergic\s+to|allerg(?:y|ies)\s+(?:to|of|with|for)|allerg(?:y|ies)\s*[:\-])\s*([a-zA-Z][a-zA-Z ,/-]*)", re.I)
 _ALLERGY_END = re.compile(r"\s+(?:since|for|from|but|which|that|who|when|so|because|and\s+(?:he|she|is|was|has|had|developed|gets))\b.*$", re.I)
 _NEGATED_BEFORE = re.compile(r"\b(?:no|not|denies|denied|without|negative\s+for|family)\s+(?:[a-z']+\s+)?$", re.I)
+# "No known drug allergies except penicillin": the exception is a named allergy, not "none known".
+# It counts only directly after the "none known" statement (optionally after a comma), so
+# "No known allergies, takes all medicines except aspirin" stays "none known".
+_EXCEPTION = r"(?:except(?:\s+for)?|other\s+than|apart\s+from)\s+(?:to\s+)?"
+_NKDA_EXCEPT = re.compile(r"\s*,?\s*" + _EXCEPTION + r"([a-zA-Z][a-zA-Z ,/-]*)", re.I)
+# "Except for penicillin, no known drug allergies": the exception comes first.
+_EXCEPT_FIRST = re.compile(r"\s*" + _EXCEPTION + r"(.+)$", re.I)
+# "NKDA. Except penicillin.": an exception sentence of its own, right after a "none known" sentence.
+_SPLIT_EXCEPTION = re.compile(r"\s*" + _EXCEPTION + r"([a-zA-Z][a-zA-Z ,/-]*?)\s*[.!?]?\s*$", re.I)
+# "No known drug allergy to penicillin" denies that one allergy (the general negation rule above
+# allows only one word between "no" and the allergy, so "known drug" needs its own pattern).
+_NEGATED_ALLERGY_BEFORE = re.compile(
+    r"\b(?:no|not|denies|denied|without|negative\s+for)\s+(?:any\s+)?(?:known\s+)?(?:drug\s+|medication\s+|food\s+)?$",
+    re.I,
+)
+# "Allergies: none except penicillin" / "Allergies: nil, except penicillin".
+_NONE_EXCEPT = re.compile(r"(?:nil|none|no|nkda|nka|no known(?: drug)? allerg(?:y|ies))\b\s*,?\s*" + _EXCEPTION + r"(.+)$", re.I)
+# "...except as noted below", "...other than that": the exception names no allergy here.
+_EXCEPT_FILLER = re.compile(
+    r"(?:as|that|this|these|those|what|which|the\s+(?:above|below|following|ones?|same)|ones?|mentioned|noted|stated|"
+    r"listed|documented|discussed|previously|earlier|before|above|below|said)\b",
+    re.I,
+)
+# An exception ends at the next clause: "penicillin, she has diabetes" is only "penicillin".
+_CLAUSE_BREAK = re.compile(
+    r"(?:^|[,;]|\s)\s*(?:she|he|they|it|the\s+patient|patient|who|which|but|so|because|since|has|have|had|is|was|"
+    r"are|were|will|otherwise)\b.*$",
+    re.I,
+)
+_ALLERGY_PREFIX = re.compile(r"^(?:an?\s+)?(?:allerg(?:y|ies)|allergic)\s+(?:to|of)\s+", re.I)
+# "His mother is allergic to penicillin" is somebody else's allergy.
+_RELATIVE_ALLERGY = re.compile(
+    r"\b(?:mother|father|wife|husband|son|daughter|brother|sister|sibling|grandmother|grandfather|uncle|aunt|"
+    r"cousin|relative|friend|attendant|neighbou?r)(?:'s|’s)?\s+(?:(?:is|was|has|had|also)\s+)*(?:an?\s+|known\s+)?$"
+    r"|\bfamily\s+(?:history\s+)?(?:of\s+)?$",  # "Family history of allergy to penicillin"
+    re.I,
+)
+
+
+def _exception_allergies(text: str) -> list[str]:
+    """The allergies named in an exception ("except penicillin and sulfa drugs"), cut at the next clause.
+    Filler ("as noted below", "the ones mentioned earlier") names none, so it gives an empty list."""
+    text = _CLAUSE_BREAK.sub("", _ALLERGY_END.sub("", text)).strip(" ,;")
+    if not text or _EXCEPT_FILLER.match(text):
+        return []
+    items = []
+    for item in _split(text):
+        item = _ALLERGY_PREFIX.sub("", item).strip()  # "allergy to penicillin" is "penicillin"
+        if item and not _EXCEPT_FILLER.match(item) and len(item.split()) <= 5:
+            items.append(item)
+    return items
 
 # --- known problems: only these conditions are read, and only after a history phrase.
 _PROBLEM_TRIGGER = re.compile(
@@ -310,6 +361,11 @@ def parse_transcript(text: str) -> dict[str, Any]:
 
     Only details stated in the transcript are returned; anything unclear is left out for the form."""
     fields: dict[str, Any] = {}
+    # Allergies are read from every sentence: a named allergy anywhere outranks "no known allergies".
+    named_allergies: list[str] = []
+    allergy_source = nkda_source = ""
+    previous_was_nkda = False  # the sentence before said "no known allergies" with no exception
+    nkda_cancelled = False  # a later "Except as noted below." means exceptions exist: never "none known"
     # A title's full stop ("Mr. Rahul") does not end the sentence.
     for sentence in re.split(r"(?<![Mm]r\.)(?<![Mm]rs\.)(?<![Mm]s\.)(?<![Dd]r\.)(?<=[.?!])\s+|\n", text or ""):
         s = sentence.strip()
@@ -329,20 +385,59 @@ def parse_transcript(text: str) -> dict[str, Any]:
                 if 7 <= len(re.sub(r"\D", "", m.group(1))) <= 15:
                     fields["phone"] = _field(_clean(m.group(1)), 0.6, s)
                     break
-        if "allergies" not in fields:
-            if _NKDA.search(s):
-                _allergies("none", s, fields)
-            else:
-                for m in _ALLERGY.finditer(s):
-                    if _NEGATED_BEFORE.search(s[: m.start()]):
-                        continue
-                    _allergies(_ALLERGY_END.sub("", m.group(1)), s, fields)
-                    break
+        found: list[str] = []
+        sentence_was_nkda = False
+        if nkda := _NKDA.search(s):
+            before = _EXCEPT_FIRST.match(s[: nkda.start()])  # "Except for penicillin, no known ..."
+            after = _NKDA_EXCEPT.match(s, nkda.end())  # "No known ... except penicillin"
+            if not (before or after):
+                nkda_source = nkda_source or s
+                sentence_was_nkda = True
+            for exception in (before, after):
+                if exception:
+                    found += _exception_allergies(exception.group(1))
+            # An exception names allergies, so the sentence never records "none known". A filler
+            # exception ("except as noted below") names none: nothing is recorded, left for staff.
+        elif previous_was_nkda and (split := _SPLIT_EXCEPTION.match(s)):
+            # "NKDA. Except penicillin." Only a sentence that is nothing but the exception list counts:
+            # "Other than that, he is fine" or "Apart from fever, no complaints" name no allergy.
+            listed = split.group(1)
+            if not _CLAUSE_BREAK.search(listed) and not re.search(r"\b(?:no|not|none|nil)\b", listed, re.I):
+                named = _exception_allergies(listed)
+                found += named
+                if not named:  # "NKDA. Except as noted below.": exceptions exist but are not named here,
+                    nkda_source = ""  # so "none known" is not recorded either; left for staff
+                    nkda_cancelled = True
+        for m in _ALLERGY.finditer(s):
+            if (
+                _NEGATED_BEFORE.search(s[: m.start()])
+                or _NEGATED_ALLERGY_BEFORE.search(s[: m.start()])  # "No known drug allergy to penicillin"
+                or _RELATIVE_ALLERGY.search(s[: m.start()])
+            ):
+                continue
+            raw = _clean(_ALLERGY_END.sub("", m.group(1)))
+            if none_except := _NONE_EXCEPT.match(raw):  # "Allergies: none except penicillin"
+                found += _exception_allergies(none_except.group(1))
+            elif _NONE.match(raw):  # "Allergies: none"
+                nkda_source = nkda_source or s
+                sentence_was_nkda = True
+            elif raw:
+                found += _split(raw)
+            break
+        previous_was_nkda = sentence_was_nkda
+        for allergy in found:
+            if allergy.lower() not in {a.lower() for a in named_allergies}:
+                named_allergies.append(allergy)
+                allergy_source = allergy_source or s
         if problems := _spoken_problems(s):
             current = fields.get("problems", {}).get("value", [])
             added = [p for p in problems if p not in current]
             if added:
                 fields["problems"] = _field(current + added, 0.6, s)
+    if named_allergies:
+        fields["allergies"] = _field(named_allergies, 0.8, allergy_source)
+    elif nkda_source and not nkda_cancelled:
+        _allergies("none", nkda_source, fields)
     return fields
 
 
@@ -450,13 +545,123 @@ _NORMALISERS = {
 }
 
 
+# Digit groups joined by spaces, hyphens, or a dot written between digits ("98765.43210"). Commas,
+# slashes and words always separate numbers, so "BP 110/70, pulse 98" stays three numbers.
+_NUMBER_SPAN = re.compile(r"\+?\d+(?:(?:[ \-]+|\.(?=\d))\d+)*")
+# Words that make a sex word describe somebody else: "female doctor", "gentleman friend".
+_OTHER_PERSON_AFTER = re.compile(
+    r"\s+(?:doctor|nurse|attendant|relative|companion|staff|visitor|consultant|resident|colleague|friend|"
+    r"physician|surgeon|therapist|technician)s?\b",
+    re.I,
+)
+# ...or that introduce somebody else: "with a man", "seen by a female", "her husband, a man".
+_OTHER_PERSON_BEFORE = re.compile(
+    r"\b(?:with|by|his|her|their|wife|husband|mother|father|son|daughter|brother|sister|relative|friend)"
+    r",?\s+(?:[\w'-]+\s+){0,2}$",
+    re.I,
+)
+# "45-year-old lady", "50 year old gentleman": a clear description of the patient, not "lady doctor".
+_SEX_DESCRIPTION = re.compile(r"\b\d{1,3}\s*-?\s*(?:years?|yrs?|yr)\s*-?\s*(?:old\s+)?(lady|gentleman)\b", re.I)
+_SEX_DESCRIPTION_WORDS = {"lady": "Female", "gentleman": "Male"}
+# Clinical age/sex shorthand: "45/F", "Age/sex 45/M". A reading such as "120/80" has no letter.
+_AGE_SEX_SHORTHAND = re.compile(r"(?<![\d/])(\d{1,3})\s*(?:y(?:rs?|ears?)?)?\s*/\s*([mf])\b(?![/\w])", re.I)
+# The shorthand must end its phrase ("45/F with cough", "45/M."), so "1/m dose" is not a sex.
+_SHORTHAND_END = re.compile(
+    r"\s*(?:$|[,.;:)\-]|(?:with|c/o|complaining|complains|presents?|presenting|known|k/c/o|came|admitted|"
+    r"brought|having|has|for|and)\b)",
+    re.I,
+)
+# ...and must not be part of an address or a place ("Flat 3/F", "Ward 2/M").
+_SHORTHAND_PLACE_BEFORE = re.compile(r"\b(?:flat|floor|house|door|block|plot|room|ward|bed|apt|apartment|no)\.?\s*$", re.I)
+# "45 yo", "45 y/o": an age abbreviation the age rules do not read.
+_AGE_YO = re.compile(r"\b(\d{1,3})\s*(?:yo|y/o|y\.o\.?)(?![\w/])", re.I)
+
+
+def _age_sex_shorthand(text: str) -> list[tuple[int, str]]:
+    """(age, sex) pairs from clinical shorthand that clearly describes a person's age and sex."""
+    pairs = []
+    for m in _AGE_SEX_SHORTHAND.finditer(text):
+        before = text[: m.start()]
+        if (
+            int(m.group(1)) <= 130
+            and _SHORTHAND_END.match(text, m.end())
+            and not _SHORTHAND_PLACE_BEFORE.search(before)
+            and not _OTHER_PERSON_BEFORE.search(before)
+        ):
+            pairs.append((int(m.group(1)), _SEX_SPOKEN[m.group(2).lower()]))
+    return pairs
+
+
+def _stated_ages(text: str) -> set[int]:
+    """Ages said in a clear age context ("45 years old", "age 45", "45-year-old", "45/F"), never a
+    reading (BP, pulse, temperature) or a duration ("fever for 3 days")."""
+    ages = set()
+    for pattern in (*_AGE_PATTERNS, _AGE_YO):
+        for m in pattern.finditer(text):
+            if not _VITAL_BEFORE.search(text[: m.start(1)]):
+                ages.add(int(m.group(1)))
+    ages |= {age for age, _ in _age_sex_shorthand(text)}
+    return {age for age in ages if 0 <= age <= 130}
+
+
+def _stated_sexes(text: str) -> set[str]:
+    """Sexes said explicitly about the patient: a sex word, a sex/gender label, "45-year-old lady", or
+    "45/F". Never from a name, pronoun or title, and never a word describing somebody else."""
+    lowered = text.lower()
+    stated = set()
+    for m in re.finditer(r"[a-z-]+", lowered):
+        word = m.group(0)
+        if (
+            len(word) > 1 and word != "other" and word in _SEX_SPOKEN
+            and not _OTHER_PERSON_AFTER.match(lowered, m.end())
+            and not _OTHER_PERSON_BEFORE.search(lowered[: m.start()])
+        ):
+            stated.add(_SEX_SPOKEN[word])
+    for m in _SEX_LABEL.finditer(text):
+        if not text[m.end(): m.end() + 1] == "/":  # "Sex: M/F not recorded" states neither
+            stated.add(_SEX_SPOKEN[m.group(1).lower()])
+    for m in _SEX_DESCRIPTION.finditer(text):
+        if not _OTHER_PERSON_AFTER.match(text, m.end()) and not _OTHER_PERSON_BEFORE.search(text[: m.start()]):
+            stated.add(_SEX_DESCRIPTION_WORDS[m.group(1).lower()])
+    stated |= {sex for _, sex in _age_sex_shorthand(text)}
+    return stated
+
+
+def _phone_in_text(digits: str, text: str) -> bool:
+    """True when the phone's digits are exactly one spoken number: whole consecutive digit groups of
+    one number span (so a following "45 years" does not block it), optionally with a 91 or 0 prefix.
+    A span right after a reading's name (BP, pulse...) is never a phone number."""
+    for m in _NUMBER_SPAN.finditer(text):
+        if _VITAL_BEFORE.search(text[: m.start()]):
+            continue
+        groups = [g for g in re.split(r"[ \-.+]+", m.group(0)) if g]
+        for i in range(len(groups)):
+            for j in range(i + 1, len(groups) + 1):
+                run = "".join(groups[i:j])
+                if digits in (run, "91" + run, "0" + run) or run in ("91" + digits, "0" + digits):
+                    return True
+    return False
+
+
 def _grounded(key: str, value: Any, text: str) -> bool:
-    """A name or phone number the model gives must be in the text it read (a guard against invented values)."""
+    """A name, phone number, age or sex the model gives must be stated in the text it read (a guard
+    against invented values). Matching is whole-word / whole-number, so "Ram" is not found in
+    "program" and digits from separate readings ("BP 110/70, pulse 98") never join into a phone."""
+    lowered = text.lower()
     if key == "name":
-        lowered = text.lower()
-        return all(word.lower().strip(".") in lowered for word in value.split())
+        return all(
+            re.search(r"(?<!\w)" + re.escape(word.lower().strip(".")) + r"(?!\w)", lowered)
+            for word in value.split()
+        )
     if key == "phone":
-        return re.sub(r"\D", "", value) in re.sub(r"\D", "", text)
+        return _phone_in_text(re.sub(r"\D", "", value), text)
+    if key == "age":
+        # Only an age said in a clear age context counts ("45 years old", "age 45", "45/F").
+        return value in _stated_ages(text)
+    if key == "sex":
+        # Only an explicit statement about the patient counts (never a name, pronoun or title, and
+        # never a word about somebody else). "other" alone is an ordinary English word.
+        return value in _stated_sexes(text)
     return True
 
 
@@ -520,10 +725,25 @@ def _live(text: str, image: tuple[bytes, str] | None, kind: str) -> dict[str, An
 
 def _combine(model: dict[str, Any], rules: dict[str, Any]) -> tuple[dict[str, Any], str]:
     """Model values stay; the rule reader only fills keys the model left out. Allergies and
-    "no known allergies" are one answer: when the model gave either, the rules do not add the other."""
+    "no known allergies" are one answer: when the model gave either, the rules do not add the other,
+    except that named allergies are never dropped: every distinct allergy named by the model or by the
+    rules is kept, and any named allergy outranks "none known"."""
     merged = dict(model)
     model_answered_allergies = any(key in model for key in _ALLERGY_KEYS)
     filled = False
+    rule_allergies = (rules.get("allergies") or {}).get("value") or []
+    model_allergies = (model.get("allergies") or {}).get("value") or []
+    if rule_allergies and not model_allergies:
+        merged.pop("no_known_allergies", None)
+        merged["allergies"] = rules["allergies"]
+        model_answered_allergies = filled = True
+    elif rule_allergies:
+        seen = {a.lower() for a in model_allergies}
+        extra = [a for a in rule_allergies if a.lower() not in seen]
+        if extra:
+            merged.pop("no_known_allergies", None)
+            merged["allergies"] = _field(model_allergies + extra, model["allergies"]["confidence"], model["allergies"]["source"])
+            filled = True
     for key, field in rules.items():
         if key in merged or (key in _ALLERGY_KEYS and model_answered_allergies):
             continue

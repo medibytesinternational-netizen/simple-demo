@@ -428,3 +428,510 @@ def test_intake_recording_prefills_the_form_from_natural_dictation(client, monke
         "name": "Ravi Shankar", "age": 52, "sex": "Male", "allergies": ["sulfa drugs"], "problems": ["Hypertension"],
     }
     assert all(set(v) == {"value", "confidence", "source"} for v in status["fields"].values())
+
+
+# ------------------------------------------------------------------ regression: a named allergy is never lost
+
+@pytest.mark.parametrize(
+    "text, allergies",
+    [
+        ("No known drug allergies. She is allergic to penicillin.", ["penicillin"]),
+        ("She is allergic to penicillin. No known drug allergies.", ["penicillin"]),
+        ("NKDA. Allergy to sulfa drugs.", ["sulfa drugs"]),
+        ("Denies any allergies. Allergic to aspirin.", ["aspirin"]),
+        ("No known drug allergies but she is allergic to latex.", ["latex"]),
+        ("Allergic to penicillin. Also allergic to sulfa.", ["penicillin", "sulfa"]),
+        ("Allergic to penicillin. Allergic to Penicillin.", ["penicillin"]),
+        ("No known drug allergies except penicillin.", ["penicillin"]),
+        ("No known drug allergies except for penicillin.", ["penicillin"]),
+        ("NKDA, except to penicillin.", ["penicillin"]),
+        ("No known allergies other than sulfa drugs.", ["sulfa drugs"]),
+        ("No drug allergies apart from aspirin and ibuprofen.", ["aspirin", "ibuprofen"]),
+    ],
+)
+def test_a_named_allergy_always_outranks_no_known_allergies(text, allergies):
+    got = values(text)
+    assert got["allergies"] == allergies
+    assert "no_known_allergies" not in got
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["No known drug allergies.", "Not allergic to anything.", "Allergies: none.", "No allergy to penicillin. No known drug allergies."],
+)
+def test_no_known_allergies_without_a_named_allergy_is_unchanged(text):
+    got = values(text)
+    assert got["no_known_allergies"] is True and got["allergies"] == []
+
+
+@pytest.mark.parametrize("text", ["Takes all medicines except aspirin.", "No allergy to penicillin.", "Not allergic to sulfa."])
+def test_except_or_a_negated_allergy_alone_records_nothing(text):
+    got = values(text)
+    assert "allergies" not in got and "no_known_allergies" not in got
+
+
+def test_rules_named_allergy_outranks_the_models_no_known_allergies(live, monkeypatch):
+    model = {
+        "name": intake._field("Ravi Shankar", 0.9, "ravi shankar"),
+        "allergies": intake._field([], 0.9, "No known drug allergies."),
+        "no_known_allergies": intake._field(True, 0.9, "No known drug allergies."),
+    }
+    monkeypatch.setattr(intake, "_live", lambda *a: model)
+    fields, method = extract("audio", "Patient name is ravi shankar. No known drug allergies. He is allergic to penicillin.")
+    assert fields["allergies"]["value"] == ["penicillin"] and "no_known_allergies" not in fields
+    assert fields["name"]["confidence"] == 0.9 and method == "model+rules"
+
+
+def test_the_models_named_allergy_still_outranks_rules_none(live, monkeypatch):
+    monkeypatch.setattr(intake, "_live", lambda *a: {"allergies": intake._field(["sulfa drugs"], 0.9, "sulfa")})
+    fields, _ = extract("audio", "No known drug allergies.")
+    assert fields["allergies"]["value"] == ["sulfa drugs"] and "no_known_allergies" not in fields
+
+
+# ------------------------------------------------------------------ regression: model values must be stated in the transcript
+
+@pytest.mark.parametrize(
+    "name, text, ok",
+    [
+        ("Ram", "patient attends the program", False),
+        ("Ravi", "patient name is ravindra", False),
+        ("Ram Kumar", "patient name is ram kumar", True),
+        ("Ravi Shankar", "Patient name is RAVI SHANKAR.", True),
+        ("Mary-Ann Dsouza", "name: mary-ann dsouza", True),
+        ("K. Ramesh", "patient name is k. ramesh", True),
+    ],
+)
+def test_a_model_name_must_appear_as_whole_words(name, text, ok):
+    assert ("name" in normalise_fields({"name": {"value": name}}, text)) is ok
+
+
+@pytest.mark.parametrize(
+    "phone, text, ok",
+    [
+        ("1107098", "BP 110/70, pulse 98", False),
+        ("987654321", "mobile 98765 43210", False),
+        ("9876543210", "mobile 98765 43210", True),
+        ("9876543210", "mobile 98765-43210", True),
+        ("9876543210", "phone +91 98765 43210", True),
+        ("+91 98765 43210", "phone 98765 43210", True),
+        ("9876543210", "mobile 98765 43210 and 12345", True),
+    ],
+)
+def test_a_model_phone_must_match_one_spoken_number(phone, text, ok):
+    assert ("phone" in normalise_fields({"phone": {"value": phone}}, text)) is ok
+
+
+@pytest.mark.parametrize(
+    "age, text, ok",
+    [
+        (45, "A 45 year old woman.", True),
+        (52, "Patient nameish 52-yar-old male.", True),
+        (34, "Patient name is Anita.", False),  # not stated: never guessed
+        (45, "Pulse 45 per minute.", False),
+        (101, "Temperature 101.", False),
+        (45, "BP 145/90.", False),
+        (45, "Forty five year old woman.", False),  # number words are not read as digits yet
+    ],
+)
+def test_a_model_age_must_be_stated_and_not_a_reading(age, text, ok):
+    assert ("age" in normalise_fields({"age": {"value": age}}, text)) is ok
+
+
+@pytest.mark.parametrize(
+    "sex, text, ok",
+    [
+        ("Male", "A 52-year-old male.", True),
+        ("Female", "Age 32, woman with headache.", True),
+        ("Female", "Sex F.", True),
+        ("Other", "Gender: other.", True),
+        ("Female", "Patient name is Priya Sharma.", False),  # never from the name
+        ("Male", "He has fever.", False),  # never from a pronoun
+        ("Male", "She is female.", False),
+        ("Female", "A 45-year-old male.", False),
+        ("Other", "No other complaints.", False),
+    ],
+)
+def test_a_model_sex_must_be_stated_explicitly(sex, text, ok):
+    assert ("sex" in normalise_fields({"sex": {"value": sex}}, text)) is ok
+
+
+@pytest.mark.parametrize(
+    "sex, text, ok",
+    [
+        # Accepted: a clear patient description or clinical age/sex shorthand.
+        ("Female", "A 45-year-old lady with fever.", True),
+        ("Male", "A 50-year-old gentleman with cough.", True),
+        ("Female", "45 year old lady, known diabetic.", True),
+        ("Male", "60 yrs gentleman.", True),
+        ("Female", "45/F with cough.", True),
+        ("Male", "45/M with chest pain.", True),
+        ("Female", "Age/sex 45/F.", True),
+        ("Male", "Age/sex 45/M.", True),
+        ("Female", "45 / F, fever for two days.", True),
+        ("Male", "45yrs/M.", True),
+        # Rejected: not a clear statement about the patient, or a contradiction.
+        ("Female", "Seen by the lady doctor.", False),
+        ("Female", "A 30-year-old lady doctor examined him.", False),
+        ("Male", "Accompanied by a gentleman attendant.", False),
+        ("Female", "Elderly lady with cough.", False),  # no age stated with it: left for staff
+        ("Female", "Mrs. Anita, 45.", False),  # never from a title
+        ("Male", "Mr. Ravi, 52.", False),
+        ("Male", "45/F with cough.", False),
+        ("Female", "45/M with chest pain.", False),
+        ("Male", "BP 120/80, pulse 96.", False),
+        ("Female", "Follow-up 2/52.", False),
+    ],
+)
+def test_a_model_sex_accepts_clear_descriptions_and_shorthand_only(sex, text, ok):
+    assert ("sex" in normalise_fields({"sex": {"value": sex}}, text)) is ok
+
+
+@pytest.mark.parametrize(
+    "phone, text, ok",
+    [
+        # Accepted: one spoken number, even when an age follows without punctuation.
+        ("9876543210", "Mobile 9876543210 45 years old male.", True),
+        ("9876543210", "Mobile 98765 43210 45 year old female.", True),
+        ("9876543210", "Mobile number 98765-43210 45/F.", True),
+        ("9876543210", "Mobile 98765.43210.", True),
+        ("9876543210", "Mobile 98765.43210, age 45.", True),
+        ("9876543210", "Phone +91 98765.43210.", True),
+        # Rejected: commas, readings and partial numbers never form a phone number.
+        ("9876543210", "Mobile 98765, 43210.", False),
+        ("1107098", "BP 110/70, pulse 98.", False),
+        ("1107098", "BP 110 70 98.", False),
+        ("987654321", "Pulse 98. 7654321 noted.", False),
+        ("9876543", "Mobile 9876543210.", False),
+        ("98765432104", "Mobile 9876543210 45 years old.", False),
+    ],
+)
+def test_a_model_phone_tolerates_a_following_age_and_dots_but_not_joins(phone, text, ok):
+    assert ("phone" in normalise_fields({"phone": {"value": phone}}, text)) is ok
+
+
+def test_live_drops_model_values_the_transcript_does_not_support(live, monkeypatch):
+    reply = {"fields": {
+        "name": {"value": "Ram", "source": "program"},
+        "age": {"value": 45, "source": "45"},
+        "sex": {"value": "Female", "source": "she"},
+        "phone": {"value": "1107098", "source": "110/70 98"},
+    }}
+    monkeypatch.setattr("app.services.llm._client", lambda: FakeClient(json.dumps(reply)))
+    fields, method = extract("audio", "She attends the program. BP 110/70, pulse 98. Fever for two days.")
+    assert method == "rules"
+    assert not {"name", "age", "sex", "phone"} & set(fields)
+
+
+# ------------------------------------------------------------------ regression: filler after "except" is not an allergy
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "No known drug allergies except as noted below.",
+        "No known allergies other than that, he is fine.",
+        "No known drug allergies except this.",
+        "No known drug allergies except those mentioned below.",
+        "No known drug allergies except mentioned below.",
+        "No known drug allergies apart from the above.",
+        "No known drug allergies except as noted below: penicillin.",  # never "none known" when exceptions exist
+    ],
+)
+def test_a_filler_exception_records_no_allergy_and_no_nkda(text):
+    got = values(text)
+    assert "allergies" not in got and "no_known_allergies" not in got
+
+
+@pytest.mark.parametrize(
+    "text, allergies",
+    [
+        ("No known drug allergies except penicillin.", ["penicillin"]),
+        ("No known allergies except penicillin and sulfa drugs.", ["penicillin", "sulfa drugs"]),
+        ("No known drug allergies except mentioned below. Allergic to penicillin.", ["penicillin"]),
+        ("No known allergies other than thalidomide.", ["thalidomide"]),  # starts with "th" but is not filler
+        ("No known allergies except asthmatic reaction to aspirin.", ["asthmatic reaction to aspirin"]),  # starts with "as"
+    ],
+)
+def test_a_named_exception_is_still_an_allergy(text, allergies):
+    got = values(text)
+    assert got["allergies"] == allergies and "no_known_allergies" not in got
+
+
+def test_no_known_allergies_then_other_than_that_in_a_new_sentence_is_unchanged():
+    got = values("No known drug allergies. Other than that, he is fine.")
+    assert got["no_known_allergies"] is True and got["allergies"] == []
+
+
+# ------------------------------------------------------------------ regression: every named allergy from the model and the rules is kept
+
+@pytest.mark.parametrize(
+    "model_allergies, text, expected",
+    [
+        (["sulfa drugs"], "Allergic to sulfa drugs. Also allergic to penicillin.", ["sulfa drugs", "penicillin"]),
+        (["aspirin"], "Allergic to penicillin.", ["aspirin", "penicillin"]),
+        (["Penicillin"], "Allergic to penicillin.", ["Penicillin"]),  # same allergy, different case: kept once
+        (["penicillin", "latex"], "Allergic to latex. Allergic to penicillin.", ["penicillin", "latex"]),
+        (["sulfa drugs"], "No known drug allergies.", ["sulfa drugs"]),
+        (["sulfa drugs"], "Fever for two days.", ["sulfa drugs"]),
+    ],
+)
+def test_named_allergies_from_the_model_and_the_rules_are_all_kept(live, monkeypatch, model_allergies, text, expected):
+    monkeypatch.setattr(intake, "_live", lambda *a: {"allergies": intake._field(model_allergies, 0.9, "model")})
+    fields, _ = extract("audio", text)
+    assert fields["allergies"]["value"] == expected
+    assert "no_known_allergies" not in fields
+    assert fields["allergies"]["confidence"] == 0.9  # the model's field is extended, not replaced
+
+
+def test_the_model_answer_is_kept_as_is_when_the_rules_add_no_new_allergy(live, monkeypatch):
+    model = {"allergies": intake._field(["penicillin"], 0.9, "model")}
+    monkeypatch.setattr(intake, "_live", lambda *a: model)
+    fields, method = extract("audio", "Allergic to penicillin.")
+    assert fields == model and method == "model"
+
+
+# ------------------------------------------------------------------ regression (fix 1): an exception counts only right after "none known"
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "No known drug allergies, takes all medicines except aspirin.",
+        "No known allergies, no complaints other than cough.",
+        "No known drug allergies. Takes everything apart from aspirin.",
+        "NKDA; eats everything except fish.",
+    ],
+)
+def test_an_unrelated_except_later_in_the_sentence_keeps_no_known_allergies(text):
+    got = values(text)
+    assert got["no_known_allergies"] is True and got["allergies"] == []
+
+
+@pytest.mark.parametrize(
+    "text, allergies",
+    [
+        ("No known drug allergies except penicillin.", ["penicillin"]),
+        ("No known drug allergies, except penicillin.", ["penicillin"]),
+        ("NKDA except sulfa drugs.", ["sulfa drugs"]),
+    ],
+)
+def test_an_exception_right_after_none_known_is_still_an_allergy(text, allergies):
+    got = values(text)
+    assert got["allergies"] == allergies and "no_known_allergies" not in got
+
+
+# ------------------------------------------------------------------ regression (fix 2): an exception stops at the next clause
+
+@pytest.mark.parametrize(
+    "text, allergies",
+    [
+        ("No known drug allergies except penicillin, she has diabetes.", ["penicillin"]),
+        ("No known drug allergies except penicillin, which causes rash.", ["penicillin"]),
+        ("No known drug allergies except penicillin but he tolerates amoxicillin.", ["penicillin"]),
+        ("No known allergies except penicillin and sulfa drugs, otherwise healthy.", ["penicillin", "sulfa drugs"]),
+    ],
+)
+def test_an_exception_ends_at_the_next_clause(text, allergies):
+    got = values(text)
+    assert got["allergies"] == allergies and "no_known_allergies" not in got
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "No known allergies except the ones mentioned earlier.",
+        "No known allergies except what I said before.",
+        "No known allergies except previously mentioned.",
+        "No known allergies except the same.",
+    ],
+)
+def test_filler_after_except_is_never_an_allergy(text):
+    got = values(text)
+    assert "allergies" not in got and "no_known_allergies" not in got
+
+
+# ------------------------------------------------------------------ regression (fix 3): one allergy is recorded once
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "No known drug allergies except allergy to penicillin.",
+        "No known drug allergies except she is allergic to penicillin.",
+        "Allergies: NKDA except penicillin.",
+        "No known drug allergies except penicillin. Allergic to penicillin.",
+    ],
+)
+def test_the_same_allergy_found_twice_is_recorded_once(text):
+    got = values(text)
+    assert got["allergies"] == ["penicillin"] and "no_known_allergies" not in got
+
+
+# ------------------------------------------------------------------ regression (fix 6): the exception may come first, or after "none"
+
+@pytest.mark.parametrize(
+    "text, allergies",
+    [
+        ("Except for penicillin, no known drug allergies.", ["penicillin"]),
+        ("Apart from penicillin, she has no known allergies.", ["penicillin"]),
+        ("Other than sulfa drugs and aspirin, no known allergies.", ["sulfa drugs", "aspirin"]),
+        ("Allergies: none except penicillin.", ["penicillin"]),
+        ("Allergies: nil, except penicillin.", ["penicillin"]),
+        ("Allergies: NKDA except penicillin and sulfa drugs.", ["penicillin", "sulfa drugs"]),
+    ],
+)
+def test_an_exception_before_none_known_or_after_none_is_kept(text, allergies):
+    got = values(text)
+    assert got["allergies"] == allergies and "no_known_allergies" not in got
+
+
+@pytest.mark.parametrize("text", ["Allergies: none.", "Allergies: nil.", "No known drug allergies."])
+def test_plain_none_known_is_unchanged(text):
+    got = values(text)
+    assert got["no_known_allergies"] is True and got["allergies"] == []
+
+
+# ------------------------------------------------------------------ regression (safety): a relative's allergy is not the patient's
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("No known drug allergies. His mother is allergic to penicillin.", {"allergies": [], "no_known_allergies": True}),
+        ("Her husband has an allergy to sulfa.", {}),
+        ("Mother has an allergy to sulfa. Patient allergic to aspirin.", {"allergies": ["aspirin"]}),
+        ("Her son says she is allergic to penicillin.", {"allergies": ["penicillin"]}),  # the patient's own allergy
+        ("Family history of allergy to penicillin.", {}),
+    ],
+)
+def test_a_relatives_allergy_is_not_recorded_for_the_patient(text, expected):
+    got = {k: v for k, v in values(text).items() if "allerg" in k}
+    assert got == expected
+
+
+# ------------------------------------------------------------------ regression (fix 4): a model age needs a clear age context
+
+@pytest.mark.parametrize(
+    "age, text, ok",
+    [
+        (45, "45 years old.", True),
+        (45, "Age 45.", True),
+        (45, "Age is 45, weight 70 kg.", True),
+        (45, "A 45-year-old male.", True),
+        (45, "45/F with cough.", True),
+        (34, "Age/Sex: 34Y/F.", True),
+        (45, "45 yo male.", True),
+        (45, "45 y/o female.", True),
+        (80, "BP 120/80, pulse 96.", False),
+        (80, "BP 120 by 80.", False),
+        (72, "HR 72, RR 20.", False),
+        (20, "HR 72, RR 20.", False),
+        (3, "Fever for 3 days.", False),
+        (5, "Diabetic for 5 years.", False),
+        (6, "Temp 98.6 F.", False),
+        (88, "Pulse is about 88.", False),
+        (45, "Room 45, Ward 4B.", False),
+        (45, "Patient is 45.", False),  # no age word: left for staff rather than guessed
+    ],
+)
+def test_a_model_age_needs_a_clear_age_context(age, text, ok):
+    assert ("age" in normalise_fields({"age": {"value": age}}, text)) is ok
+
+
+# ------------------------------------------------------------------ regression (fix 5): sex only from a statement about the patient
+
+@pytest.mark.parametrize(
+    "sex, text, ok",
+    [
+        ("Male", "Male patient seen by female doctor.", True),
+        ("Female", "Male patient seen by female doctor.", False),
+        ("Male", "She came with a man from the village.", False),
+        ("Male", "Her husband, a man of 50, accompanied her.", False),
+        ("Female", "Seen by a female nurse.", False),
+        ("Male", "Mother's 60-year-old gentleman friend came.", False),
+        ("Male", "Took 1/m dose.", False),
+        ("Female", "Lives at Flat 3/F, MG Road.", False),
+        ("Male", "Accompanied by husband 50/M.", False),
+        ("Male", "Sex: M/F not recorded.", False),
+        ("Female", "45/F with cough.", True),
+        ("Male", "45/M, chest pain.", True),
+        ("Female", "Age/sex 45/F.", True),
+        ("Male", "62 Y / M presenting with breathlessness.", True),
+        ("Female", "A 45-year-old lady with fever.", True),
+        ("Female", "A 32-year-old female with headache.", True),
+        ("Male", "Sex: M.", True),
+    ],
+)
+def test_a_model_sex_comes_only_from_a_statement_about_the_patient(sex, text, ok):
+    assert ("sex" in normalise_fields({"sex": {"value": sex}}, text)) is ok
+
+
+# ------------------------------------------------------------------ regression: a denied single allergy is not an allergy
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "No known drug allergy to penicillin.",
+        "No known allergy to penicillin.",
+        "No known food allergy to peanuts.",
+        "No medication allergy to aspirin.",
+        "Denies any known drug allergy to sulfa.",
+    ],
+)
+def test_a_denied_specific_allergy_records_neither_the_allergy_nor_none_known(text):
+    got = values(text)
+    assert "allergies" not in got and "no_known_allergies" not in got
+
+
+@pytest.mark.parametrize(
+    "text, allergies",
+    [
+        ("No fever but allergic to penicillin.", ["penicillin"]),
+        ("No known drug allergies but allergic to latex.", ["latex"]),
+        ("No complaints. Allergic to penicillin.", ["penicillin"]),
+        ("No known drug allergy to penicillin. Allergic to sulfa drugs.", ["sulfa drugs"]),
+    ],
+)
+def test_a_real_allergy_near_a_negation_is_still_recorded(text, allergies):
+    got = values(text)
+    assert got["allergies"] == allergies and "no_known_allergies" not in got
+
+
+@pytest.mark.parametrize("text", ["Denies any allergies.", "Denies any known drug allergies.", "No known drug allergies."])
+def test_a_general_denial_is_still_none_known(text):
+    got = values(text)
+    assert got["no_known_allergies"] is True and got["allergies"] == []
+
+
+# ------------------------------------------------------------------ regression: an exception in the next sentence
+
+@pytest.mark.parametrize(
+    "text, allergies",
+    [
+        ("NKDA. Except penicillin.", ["penicillin"]),
+        ("No known drug allergies. Except for penicillin and sulfa drugs.", ["penicillin", "sulfa drugs"]),
+        ("Allergies: none. Except penicillin.", ["penicillin"]),
+        ("NKDA. Apart from aspirin.", ["aspirin"]),
+        ("NKDA. Except penicillin. Allergic to penicillin.", ["penicillin"]),  # recorded once
+    ],
+)
+def test_an_exception_sentence_right_after_none_known_is_an_allergy(text, allergies):
+    got = values(text)
+    assert got["allergies"] == allergies and "no_known_allergies" not in got
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "No known drug allergies. Other than that, he is fine.",
+        "No known drug allergies. Except for mild cough, he is well.",
+        "No known drug allergies. Apart from fever, no complaints.",
+        "NKDA. Fever for two days. Except penicillin.",  # not the sentence right after
+        "No known drug allergies. His mother is allergic to penicillin.",
+    ],
+)
+def test_other_sentences_after_none_known_keep_none_known(text):
+    got = values(text)
+    assert got["no_known_allergies"] is True and got["allergies"] == []
+
+
+@pytest.mark.parametrize("text", ["Fever for two days. Except penicillin.", "NKDA. Except as noted below."])
+def test_a_lone_or_filler_exception_sentence_records_nothing(text):
+    got = values(text)
+    assert "allergies" not in got and "no_known_allergies" not in got
