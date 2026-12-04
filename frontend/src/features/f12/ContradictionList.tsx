@@ -1,11 +1,11 @@
 import { EvidenceChip } from "../../components/Evidence";
 import { Banner, ListRow, Pill } from "../../components/ui";
-import type { F12Contradiction } from "./types";
+import { conflictKindLabel, type F12Contradiction } from "./types";
 
-/** Contradictions found before submission, each with a link to both sources and what they say. */
+/** Record conflicts found before review, each with the sources and what each source says. */
 export function ContradictionList({ items }: { items: F12Contradiction[] }) {
   if (!items.length) {
-    return <Banner tone="success">No contradictions detected. TPA review can proceed to human review.</Banner>;
+    return <Banner tone="success">No conflicts found between the records. The insurer (TPA) review is not held up by conflicts.</Banner>;
   }
   return (
     <div className="contradictions">
@@ -16,11 +16,12 @@ export function ContradictionList({ items }: { items: F12Contradiction[] }) {
             icon="alert"
             tone="critical"
             title={item.title}
-            chips={<Pill tone="critical">{item.kind.replaceAll("_", " ")}</Pill>}
+            chips={<Pill tone="critical">{conflictKindLabel(item.kind)}</Pill>}
             body={item.explanation}
             expand={
               item.evidence?.length ? (
                 <div className="contradiction-sources">
+                  <span className="small muted">What each record says:</span>
                   {item.evidence.map((source) => (
                     <div className="contradiction-source" key={source.event_id}>
                       <EvidenceChip eventIds={[source.event_id]} label={source.title} />
@@ -38,7 +39,7 @@ export function ContradictionList({ items }: { items: F12Contradiction[] }) {
         ))}
       </div>
       <Banner tone="warning">
-        TPA review is blocked. A human must resolve every contradiction before this pack is review-ready.
+        The insurer (TPA) review is on hold until a person checks each conflict above and corrects or confirms the record.
       </Banner>
     </div>
   );

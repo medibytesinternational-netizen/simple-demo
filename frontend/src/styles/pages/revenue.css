@@ -10,3 +10,41 @@
 .pg-revenue .contradictions { display: flex; flex-direction: column; gap: 12px; }
 .pg-revenue .contradiction-sources { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--border-soft); }
 .pg-revenue .contradiction-source { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+/* Revenue leakage (F13): summary, grouped findings, plain-language help. Scoped to this page only. */
+.pg-revenue .lk-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.pg-revenue .lk-loading { margin: 0 0 12px; }
+.pg-revenue .lk-error-detail { margin-top: 6px; }
+.pg-revenue .lk-group .lk-next { margin: 0 0 14px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text); font-size: var(--fs-sm); line-height: 1.5; }
+.pg-revenue .lk-findings { display: flex; flex-direction: column; gap: 12px; }
+.pg-revenue .lk-finding { border: 1px solid var(--border); border-left-width: 4px; border-radius: var(--radius); padding: 14px 16px; background: var(--surface); display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.pg-revenue .lk-finding.lk-tone-warning { border-left-color: var(--warning); }
+.pg-revenue .lk-finding.lk-tone-critical { border-left-color: var(--critical); }
+.pg-revenue .lk-finding-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.pg-revenue .lk-finding-title { margin: 0; font-size: var(--fs-md); font-weight: 600; color: var(--text); }
+.pg-revenue .lk-why { margin: 0; color: var(--text); line-height: 1.5; }
+.pg-revenue .lk-figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 0; }
+.pg-revenue .lk-figure { margin: 0; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--surface-2); min-width: 0; }
+.pg-revenue .lk-figure dt { font-size: var(--fs-xs); color: var(--muted); margin-bottom: 2px; }
+.pg-revenue .lk-figure dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text); }
+.pg-revenue .lk-figure-key { background: var(--warning-soft); }
+.pg-revenue .lk-tone-critical .lk-figure-key { background: var(--critical-soft); }
+.pg-revenue .lk-note { margin: 0; font-size: var(--fs-sm); color: var(--text-2); line-height: 1.5; }
+.pg-revenue .lk-note-link { display: flex; align-items: flex-start; gap: 6px; }
+.pg-revenue .lk-details { display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-sm); line-height: 1.5; }
+.pg-revenue .lk-sources { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pg-revenue .lk-unmapped { margin: 8px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.pg-revenue .lk-help { font-size: var(--fs-sm); line-height: 1.55; }
+.pg-revenue .lk-help p { margin: 0 0 8px; }
+.pg-revenue .lk-help ul { margin: 0 0 8px; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+
+/* Claim review (F12): status reasons, section headings, grouped gap panels. Scoped to this page only. */
+.pg-revenue .cr-status-line { margin: 0 0 6px; line-height: 1.5; }
+.pg-revenue .cr-status-line:last-child { margin-bottom: 0; }
+.pg-revenue .cr-reasons { margin: 0 0 8px; padding-left: 18px; display: flex; flex-direction: column; gap: 2px; line-height: 1.5; }
+.pg-revenue .cr-help { margin: -8px 0 0; line-height: 1.5; max-width: 80ch; }
+.pg-revenue .cr-section { margin: 4px 0 -8px; font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); text-transform: none; }
+.pg-revenue .cr-gap.cr-tone-critical { border-left: 4px solid var(--critical); }
+.pg-revenue .cr-gap.cr-tone-warning { border-left: 4px solid var(--warning); }
+.pg-revenue .cr-gap .cr-next { margin: 12px 16px 4px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface-2); font-size: var(--fs-sm); line-height: 1.5; }
+.pg-revenue .cr-when { white-space: nowrap; }
