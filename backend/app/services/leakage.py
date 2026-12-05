@@ -42,6 +42,9 @@ CONSULT_CODES: dict[str, str] = {"nephrology": "CONS-NEPH"}
 DEFAULT_CONSULT_CODE = "CONS01"
 BED_DAY_CODES: dict[str, str] = {"ICU": "ICU01"}
 DEFAULT_BED_DAY_CODE = "ROOM2"
+# Only inpatient stays are charged per bed-day. An outpatient (OPD) visit has no bed, and it stays
+# open until the patient is admitted, so counting its days would invent a growing room charge.
+BED_DAY_KINDS = {"IPD", "ICU"}
 
 AS_PHRASE = {
     "procedure": "as performed",
@@ -140,7 +143,7 @@ def _documented_services(
             code = explicit or _code(CONSULT_CODES.get(_norm(event.subtype), DEFAULT_CONSULT_CODE))
             add(code, "consult", label, [event.id])
 
-    if encounter.admitted_at:
+    if encounter.admitted_at and str(encounter.kind or "").upper() in BED_DAY_KINDS:
         end = encounter.discharged_at or clock.now()
         days = max(0, int((end - encounter.admitted_at).total_seconds() // 86400))
         if days:
