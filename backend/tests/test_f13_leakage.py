@@ -5,8 +5,9 @@ Bed-days depend on the clock, so every test that reads the seeded encounter pins
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
+from app import clock
 from app.db import SessionLocal
 from app.models import BillLineItem, Encounter, Patient
 from app.models_ext.f13_tariff import TariffItem
@@ -201,6 +202,61 @@ def test_icu_bed_days_use_the_icu_code_and_a_short_stay_has_none(client):
     assert not _by_code(_leak("enc_f13_icu"), "ROOM2")
     _encounter("enc_f13_short", datetime(2026, 10, 10, 8, 0), datetime(2026, 10, 11, 7, 59))
     assert _leak("enc_f13_short")["findings"] == []
+
+
+def _bed_day_findings(result: dict) -> list[dict]:
+    return [f for f in result["findings"] if f.get("service_kind") == "bed_day" or f["code"] in {"ROOM2", "ICU01"}]
+
+
+def test_an_outpatient_visit_has_no_bed_days(client):
+    _encounter("enc_f13_opd", datetime(2026, 10, 10, 8, 0), datetime(2026, 10, 14, 7, 0), kind="OPD")  # 3 whole days
+    result = _leak("enc_f13_opd")
+    assert _bed_day_findings(result) == []
+    assert result["leakage_amount"] == 0
+
+
+def test_an_open_outpatient_visit_never_gains_bed_days(client):
+    # An OPD visit stays open until the patient is admitted; 30 days later it still has no bed.
+    db = SessionLocal()
+    try:
+        db.add(Encounter(id="enc_f13_opd_open", patient_id="pat_ravi", kind="OPD", ward="OPD",
+                         admitted_at=clock.now() - timedelta(days=30), discharged_at=None, status="active"))
+        db.commit()
+    finally:
+        db.close()
+    result = _leak("enc_f13_opd_open")
+    assert _bed_day_findings(result) == []
+    assert result["leakage_amount"] == 0
+
+
+def test_an_outpatient_visit_still_reports_other_services(client):
+    _encounter("enc_f13_opd", datetime(2026, 10, 10, 8, 0), datetime(2026, 10, 14, 7, 0), kind="OPD")
+    event_id = inject_event(type="procedure", title="Wound debridement",
+                            payload={"procedure": "Wound debridement", "code": "97597"},
+                            encounter_id="enc_f13_opd", source="test_feed", author_type="human")
+    result = _leak("enc_f13_opd")
+    assert _bed_day_findings(result) == []
+    debridement = _by_code(result, "97597")[0]
+    assert (debridement["billing_status"], debridement["evidence_event_ids"]) == ("unbilled", [event_id])
+    assert result["leakage_amount"] == 3500
+
+
+def test_a_newly_registered_outpatient_has_no_bed_day_charge(client):
+    # The reported case: a registered patient with only an OPD visit, open for several days, no bill.
+    created = client.post("/api/patients", json={"name": "OPD Only", "age": 40, "sex": "Male", "no_known_allergies": True})
+    assert created.status_code == 200, created.text
+    patient_id = created.json()["patient"]["id"]
+    db = SessionLocal()
+    try:
+        visit = db.query(Encounter).filter(Encounter.patient_id == patient_id).one()
+        assert (visit.kind, visit.status) == ("OPD", "active")
+        visit.admitted_at = clock.now() - timedelta(days=5)
+        db.commit()
+    finally:
+        db.close()
+    leak = client.get("/api/revenue/leakage", headers={"X-Patient-Id": patient_id}).json()
+    assert _bed_day_findings(leak) == []
+    assert (leak["count"], leak["leakage_amount"]) == (0, 0)
 
 
 # ---------- Matching is by code, not by text ----------

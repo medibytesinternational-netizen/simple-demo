@@ -314,9 +314,25 @@ export type Leakage = {
     billing_status: "unbilled" | "underbilled" | "unsupported";
     explanation: string;
     evidence_event_ids: string[];
+    // Optional detail the API also returns (older preview data may not include it).
+    kind?: "unbilled" | "quantity_mismatch" | "underbilled" | "unsupported";
+    code?: string;
+    service_kind?: string | null;
+    unit_price?: number | null;
+    documented_quantity?: number | null;
+    billed_quantity?: number | null;
+    billed_amount?: number | null;
+    expected_amount?: number | null;
+    variance?: number | null;
+    documented_as?: string | null;
+    evidence_refs?: { kind: string; id: string }[];
   }[];
   count: number;
   summary: string;
+  /** Sum of the "not in bill" and "charged less" differences, computed by the API. */
+  leakage_amount?: number;
+  /** Recorded services that are not on the price list, so they could not be checked. */
+  unmapped_services?: { label: string; kind: string; evidence_event_ids: string[] }[];
 };
 
 export type DashboardData = {

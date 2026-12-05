@@ -338,23 +338,23 @@ def _gap_rows(prep: dict[str, Any]) -> list[tuple[str, str, str, list[str]]]:
     """Every gap in the pack as (kind, item, what is wrong, evidence event ids)."""
     gaps: list[tuple[str, str, str, list[str]]] = []
     for item in prep.get("missing_documents", []):
-        gaps.append(("Missing document", str(item.get("label", "")), "Required before review", list(item.get("evidence_event_ids", []))))
+        gaps.append(("Missing document", str(item.get("label", "")), "Must be added before the claim is reviewed", list(item.get("evidence_event_ids", []))))
     for item in prep.get("contradictions", []):
         gaps.append(
-            ("Contradiction", str(item.get("title", "")), str(item.get("explanation", "")), list(item.get("evidence_event_ids", [])))
+            ("Conflict between records", str(item.get("title", "")), str(item.get("explanation", "")), list(item.get("evidence_event_ids", [])))
         )
     for item in prep.get("unbilled_procedures", []):
-        gaps.append(("Unbilled", str(item.get("procedure", "")), "Documented, not billed", list(item.get("evidence_event_ids", []))))
+        gaps.append(("Service not included in the bill", str(item.get("procedure", "")), "Recorded in the care record, but not on the bill", list(item.get("evidence_event_ids", []))))
     for item in prep.get("unsupported_items", []):
         gaps.append(
-            ("Unsupported", str(item.get("description", "")), "Billed, no supporting documentation", list(item.get("evidence_event_ids", [])))
+            ("Charge has no supporting service record", str(item.get("description", "")), "On the bill, but no care record shows the service was given", list(item.get("evidence_event_ids", [])))
         )
     for item in prep.get("underbilled_items", []):
         gaps.append(
             (
-                "Underbilled",
+                "Amount charged is lower than expected",
                 str(item.get("description", "")),
-                f"Underbilled: {item.get('variance', 0):,.0f} below expected",
+                f"Charged INR {item.get('variance', 0):,.0f} less than the expected amount",
                 list(item.get("evidence_event_ids", [])),
             )
         )
@@ -373,12 +373,12 @@ def claim_pack_html(patient: Patient, encounter: Encounter, prep: dict[str, Any]
 
     def ids(values: list[str]) -> str:
         clean = [str(value) for value in values if value]
-        return escape(", ".join(clean)) if clean else '<span class="muted">no source</span>'
+        return escape(", ".join(clean)) if clean else '<span class="muted">No source record</span>'
 
     doc_rows = "".join(
         f"<tr><td>{escape(str(item['label']))}</td>"
         f"<td class='{'ok' if item['present'] else 'bad'}'>"
-        f"{'Present' if item['present'] else 'MISSING'}</td>"
+        f"{'Present' if item['present'] else 'Missing'}</td>"
         f"<td>{ids(item.get('evidence_event_ids', []))}</td></tr>"
         for item in prep["required_documents"]
     )
@@ -391,17 +391,24 @@ def claim_pack_html(patient: Patient, encounter: Encounter, prep: dict[str, Any]
         )
         + f"</td><td>{ids(item.get('evidence_event_ids', []))}</td></tr>"
         for item in prep.get("contradictions", [])
-    ) or '<tr><td colspan="3" class="muted">No contradictions found</td></tr>'
+    ) or '<tr><td colspan="3" class="muted">No conflicts found</td></tr>'
     underbilled_rows = "".join(
         f"<tr><td>{escape(str(item['description']))}</td>"
-        f"<td>{item['billed_amount']:,.0f}</td><td>{item['expected_amount']:,.0f}</td></tr>"
+        f"<td>INR {item['billed_amount']:,.0f}</td><td>INR {item['expected_amount']:,.0f}</td>"
+        f"<td class='bad'>INR {item.get('variance', 0):,.0f} less</td></tr>"
         for item in prep.get("underbilled_items", [])
-    ) or '<tr><td colspan="3" class="muted">No underbilled items</td></tr>'
+    ) or '<tr><td colspan="4" class="muted">None found</td></tr>'
     gap_rows = "".join(
         f"<tr><td>{escape(kind)}</td><td>{escape(item)}</td><td class='bad'>{escape(what)}</td><td>{ids(evidence)}</td></tr>"
         for kind, item, what, evidence in _gap_rows(prep)
-    ) or '<tr><td colspan="4" class="muted">No documentation gaps</td></tr>'
+    ) or '<tr><td colspan="4" class="muted">Nothing to check</td></tr>'
     status = escape(str(prep.get("status", "unknown")).replace("_", " "))
+    tpa_status = escape(str(prep.get("tpa_review", {}).get("status", "unknown")).replace("_", " "))
+    bill_rows = "".join(
+        f"<tr><td>{escape(str(item.get('code', '')))}</td><td>{escape(str(item.get('description', '')))}</td>"
+        f"<td class='num'>INR {float(item.get('amount') or 0):,.0f}</td></tr>"
+        for item in prep.get("billed_items", [])
+    ) or '<tr><td colspan="3" class="muted">No charges on the bill yet</td></tr>'
     return f"""<!doctype html>
 <html><head><meta charset="utf-8"><title>Claim pack — {escape(patient.name)}</title>
 <style>
@@ -416,28 +423,32 @@ def claim_pack_html(patient: Patient, encounter: Encounter, prep: dict[str, Any]
   .bad {{ color: #c62828; font-weight: 600; }}
   .muted {{ color: #6b7280; }}
   .meta {{ color: #6b7280; font-size: 12px; }}
+  h2 {{ font-size: 16px; margin: 28px 0 4px; }}
+  .intro {{ font-size: 13px; line-height: 1.55; max-width: 80ch; }}
+  .num {{ text-align: right; white-space: nowrap; }}
+  @media print {{ body {{ margin: 16mm; }} tr {{ break-inside: avoid; }} }}
 </style></head>
 <body>
   <h1>Claim pack — clinical review copy</h1>
   <div class="meta">{escape(patient.name)} · {escape(patient.mrn)} · {escape(encounter.ward or '')} {escape(encounter.bed or '')}</div>
   <div class="watermark">REVIEW ONLY · NOT SUBMITTED</div>
   <p><strong>Review only: nothing is submitted.</strong></p>
-  <div class="meta">Status: {status} · TPA review status: {escape(str(prep.get('tpa_review', {}).get('status', 'unknown')))} · contradictions: {len(prep.get('contradictions', []))}</div>
+  <div class="meta">Status: {status} · Insurer (TPA) review: {tpa_status} · Conflicts between records: {len(prep.get('contradictions', []))}</div>
+  <p class="intro">This copy lists everything a person should check before the claim is reviewed. Each row names the
+  source records it is based on, so they can be opened in the patient chart. Nothing in this copy has been sent to the insurer.</p>
   <h2>Documentation gaps</h2>
-  <table><thead><tr><th>Kind</th><th>Item</th><th>Gap</th><th>Evidence</th></tr></thead><tbody>{gap_rows}</tbody></table>
-  <h2>Contradictions before submission</h2>
-  <table><thead><tr><th>Issue</th><th>Explanation</th><th>Evidence</th></tr></thead><tbody>{contradiction_rows}</tbody></table>
+  <table><thead><tr><th>Type of problem</th><th>Item</th><th>What is wrong</th><th>Source records</th></tr></thead><tbody>{gap_rows}</tbody></table>
+  <h2>Conflicts between records</h2>
+  <table><thead><tr><th>Conflict</th><th>What the records say</th><th>Source records</th></tr></thead><tbody>{contradiction_rows}</tbody></table>
   <h2>Required documents</h2>
-  <table><thead><tr><th>Document</th><th>Status</th><th>Evidence</th></tr></thead><tbody>{doc_rows}</tbody></table>
-  <h2>Billed items</h2>
-  <table><thead><tr><th>Description</th><th>Amount</th></tr></thead><tbody>
-    {rows(prep['billed_items'], 'description', 'amount')}
-  </tbody></table>
-  <p><strong>Billed total:</strong> INR {prep['total_amount']:,.0f} · <strong>Expected total:</strong> INR {prep.get('expected_total_amount', prep['total_amount']):,.0f}</p>
-  <h2>Underbilled line items</h2>
-  <table><thead><tr><th>Description</th><th>Billed</th><th>Expected</th></tr></thead><tbody>{underbilled_rows}</tbody></table>
-  <h2>Documented procedures</h2>
-  <table><thead><tr><th>Procedure</th><th>Code</th></tr></thead><tbody>
+  <table><thead><tr><th>Document</th><th>Status</th><th>Source records</th></tr></thead><tbody>{doc_rows}</tbody></table>
+  <h2>Charges on the bill</h2>
+  <table><thead><tr><th>Billing code</th><th>Charge</th><th class="num">Amount</th></tr></thead><tbody>{bill_rows}</tbody></table>
+  <p><strong>Bill total:</strong> INR {prep['total_amount']:,.0f} · <strong>Expected total:</strong> INR {prep.get('expected_total_amount', prep['total_amount']):,.0f}</p>
+  <h2>Charges lower than expected</h2>
+  <table><thead><tr><th>Charge</th><th>Charged</th><th>Expected</th><th>Difference</th></tr></thead><tbody>{underbilled_rows}</tbody></table>
+  <h2>Recorded procedures</h2>
+  <table><thead><tr><th>Procedure</th><th>Billing code</th></tr></thead><tbody>
     {rows(prep['documented_procedures'], 'procedure', 'code')}
   </tbody></table>
   <p class="muted">Generated by the MediBytes ARD demo. Synthetic data. No claim was submitted.</p>
