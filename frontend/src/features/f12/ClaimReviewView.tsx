@@ -53,25 +53,28 @@ function statusReasons(data: ClaimPrep) {
 function StatusBanner({ data }: { data: ClaimPrep }) {
   const { blockers, alsoCheck, next } = statusReasons(data);
   const ready = data.status === "review_ready";
-  const tone = ready ? "success" : data.status === "needs_clarification" ? "danger" : "warning";
+  // Not-ready states use a calm amber style; the wording and the status itself are unchanged.
+  const tone = ready ? "success" : "warning";
   return (
-    <Banner tone={tone} role="status" title={<>Claim status: {statusLabel(data.status)}</>}>
-      {ready ? (
-        <p className="cr-status-line">All required documents are present, every charge has a supporting record and no records conflict.</p>
-      ) : (
-        <>
-          <p className="cr-status-line">This claim is not ready for review because of:</p>
-          <ul className="cr-reasons">
-            {blockers.map((reason) => <li key={reason}>{reason}</li>)}
-          </ul>
-        </>
-      )}
-      <p className="cr-status-line"><strong>Next step:</strong> {next}</p>
-      {alsoCheck.length ? (
-        <p className="cr-status-line small">Also worth checking (does not hold up the review): {alsoCheck.join("; ")}.</p>
-      ) : null}
-      <p className="cr-status-line small muted">Nothing is sent to the insurer from this page.</p>
-    </Banner>
+    <div className={`cr-status cr-status-${ready ? "ready" : "attention"}`}>
+      <Banner tone={tone} role="status" title={<>Claim status: {statusLabel(data.status)}</>}>
+        {ready ? (
+          <p className="cr-status-line">All required documents are present, every charge has a supporting record and no records conflict.</p>
+        ) : (
+          <>
+            <p className="cr-status-line">This claim is not ready for review because of:</p>
+            <ul className="cr-reasons">
+              {blockers.map((reason) => <li key={reason}>{reason}</li>)}
+            </ul>
+          </>
+        )}
+        <p className="cr-status-line cr-next-step"><strong>Next step:</strong> {next}</p>
+        {alsoCheck.length ? (
+          <p className="cr-status-line cr-also small">Also worth checking (does not hold up the review): {alsoCheck.join("; ")}.</p>
+        ) : null}
+        <p className="cr-status-line cr-insurer small">Nothing is sent to the insurer from this page.</p>
+      </Banner>
+    </div>
   );
 }
 
