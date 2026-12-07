@@ -328,7 +328,8 @@ def claim_prep(
         },
         "total_amount": total,
         "expected_total_amount": expected_total,
-        "underbilled_amount": round(expected_total - total, 2),
+        # Sum of the lines billed below their expected price; a line billed above it does not offset them.
+        "underbilled_amount": round(sum(item["variance"] for item in underbilled), 2),
         "bill_event_id": bill_event.id if bill_event else None,
         "discharge_signed": bool(discharge_event),
     }

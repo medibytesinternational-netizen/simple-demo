@@ -125,7 +125,8 @@ export function ClaimReviewView({
     }
   };
 
-  if (isError) {
+  // A failed background refresh keeps the claim already on screen; only a first load that fails replaces the page.
+  if (isError && !data) {
     return (
       <Banner
         tone="danger"
@@ -143,8 +144,6 @@ export function ClaimReviewView({
   const missingCount = data?.missing_documents.length ?? 0;
   const conflictCount = data?.contradictions.length ?? 0;
   const presentCount = data ? data.required_documents.length - missingCount : 0;
-  // The listed lines below their expected price, added up, so the tile matches the table under it.
-  const chargedLessTotal = (data?.underbilled_items || []).reduce((sum, item) => sum + (item.variance || 0), 0);
   const tpaBlocked = data?.tpa_review.status === "needs_clarification";
 
   const summaryItems: SummaryItem[] = [
@@ -162,7 +161,7 @@ export function ClaimReviewView({
     },
     {
       label: "Charged less than expected",
-      value: data ? inr(chargedLessTotal) : pendingValue,
+      value: data ? inr(data.underbilled_amount) : pendingValue,
       tone: data?.underbilled_items.length ? "warning" : undefined,
       note: data ? `${plural(data.underbilled_items.length, "charge", "charges")} below the expected amount` : undefined,
     },
@@ -182,6 +181,12 @@ export function ClaimReviewView({
 
   return (
     <>
+      {isError ? (
+        <Banner tone="warning" role="alert" title="This claim review could not be refreshed" actions={<button className="btn btn-sm" onClick={onRetry}>Try again</button>}>
+          The figures below are from the last successful load and may be out of date.
+          {errorMessage ? <div className="small muted lk-error-detail">Technical detail: {errorMessage}</div> : null}
+        </Banner>
+      ) : null}
       {data ? <StatusBanner data={data} /> : null}
 
       <SummaryPanel id="revenue-claim" title="Claim at a glance" items={summaryItems} />

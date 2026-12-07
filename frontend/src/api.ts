@@ -49,8 +49,8 @@ async function previewRequest<T>(path: string, options: RequestInit): Promise<T>
   }
 }
 
-export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
-  if (DEMO_MODE) return previewRequest<T>(path, options);
+/** A request to the API with the session headers; a failed response throws an ApiError with the server's reason. */
+export async function apiFetch(path: string, options: RequestInit = {}): Promise<Response> {
   const headers = new Headers(options.headers || {});
   const user = session.user();
   const patient = session.patient();
@@ -82,6 +82,12 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
     if (!fromBackend && response.status >= 500) detail = BACKEND_UNREACHABLE;
     throw new ApiError(String(detail), response.status);
   }
+  return response;
+}
+
+export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
+  if (DEMO_MODE) return previewRequest<T>(path, options);
+  const response = await apiFetch(path, options);
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
 }
@@ -111,34 +117,25 @@ export function openApiWindow(path: string) {
  */
 export async function storedFileUrl(documentId: string): Promise<string> {
   if (DEMO_MODE) throw new ApiError(PREVIEW_WRITE_MESSAGE, 403);
-  const headers = new Headers();
-  const user = session.user();
-  const patient = session.patient();
-  if (user) headers.set("X-User-Id", user);
-  if (patient) headers.set("X-Patient-Id", patient);
-  let response: Response;
-  try {
-    response = await fetch(`/api/documents/${encodeURIComponent(documentId)}/file`, { headers });
-  } catch {
-    throw new ApiError(BACKEND_UNREACHABLE, 0);
-  }
-  if (!response.ok) throw new ApiError(response.status === 404 ? "The stored document was not found." : response.statusText, response.status);
+  const response = await apiFetch(`/documents/${encodeURIComponent(documentId)}/file`);
   return URL.createObjectURL(await response.blob());
 }
 
-/** Opens a stored document in a new tab, where it can be read and printed. */
-export async function openStoredFile(documentId: string) {
-  // Open the tab first, inside the click, so pop-up blockers allow it; fill it once the file arrives.
+/** Opens a new tab inside the click, so pop-up blockers allow it, and points it at the URL once it arrives. */
+export async function openInNewTab(loadUrl: () => Promise<string>) {
   const tab = window.open("", "_blank");
+  // A later window.open, after the await, is no longer inside the click and would be blocked too.
+  if (!tab) throw new ApiError("Your browser blocked the new tab. Allow pop-ups for this site and try again.", 0);
   try {
-    const url = await storedFileUrl(documentId);
-    if (tab) tab.location.href = url;
-    else window.open(url, "_blank");
+    tab.location.href = await loadUrl();
   } catch (error) {
-    tab?.close();
+    tab.close();
     throw error;
   }
 }
+
+/** Opens a stored document in a new tab, where it can be read and printed. */
+export const openStoredFile = (documentId: string) => openInNewTab(() => storedFileUrl(documentId));
 
 export async function uploadDocument(file: File) {
   const form = new FormData();

@@ -160,11 +160,15 @@ export function LeakageView({
     .filter((f) => gapKind(f) === "charged_less" && relatedKinds(f, findings).includes("no_record"))
     .reduce((sum, f) => sum + (f.variance || 0), 0);
 
+  const missedCount = count("not_billed") + count("charged_less");
+  // Older preview data has no leakage_amount; the item count then decides the tone.
+  const missed = data?.leakage_amount ?? missedCount;
+
   const summaryItems: SummaryItem[] = [
     {
       label: "Possible missed charges",
-      value: data?.leakage_amount != null ? inr(data.leakage_amount) : `${count("not_billed") + count("charged_less")} items`,
-      tone: (data?.leakage_amount ?? 0) > 0 ? "warning" : "success",
+      value: data?.leakage_amount != null ? inr(data.leakage_amount) : `${missedCount} items`,
+      tone: missed > 0 ? "warning" : "success",
       note: includedWithoutRecord ? `Includes ${inr(includedWithoutRecord)} with no record` : "Not billed or charged too little",
     },
     { label: GAP_TERMS.not_billed.title, value: count("not_billed"), tone: count("not_billed") ? "warning" : "success", note: "No charge on the bill" },
@@ -183,7 +187,7 @@ export function LeakageView({
   return (
     <div className="with-rail lk">
       <div className="rev-main">
-        {isError ? (
+        {isError && !data ? (
           <Banner
             tone="danger"
             role="alert"
@@ -200,6 +204,12 @@ export function LeakageView({
           </Panel>
         ) : (
           <>
+            {isError ? (
+              <Banner tone="warning" role="alert" title="This billing check could not be refreshed" actions={<button className="btn btn-sm" onClick={onRetry}>Try again</button>}>
+                The findings below are from the last successful load and may be out of date.
+                {errorMessage ? <div className="small muted lk-error-detail">Technical detail: {errorMessage}</div> : null}
+              </Banner>
+            ) : null}
             {findings.length ? <SummaryPanel id="revenue-leakage" title="This stay at a glance" items={summaryItems} /> : null}
 
             {findings.length ? <div className="lk-actions">

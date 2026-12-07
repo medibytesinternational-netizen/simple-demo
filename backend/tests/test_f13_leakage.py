@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
+import pytest
+
 from app import clock
 from app.db import SessionLocal
 from app.models import BillLineItem, Encounter, Patient
@@ -258,6 +260,13 @@ def test_a_newly_registered_outpatient_has_no_bed_day_charge(client):
     assert _bed_day_findings(leak) == []
     assert (leak["count"], leak["leakage_amount"]) == (0, 0)
 
+
+
+@pytest.mark.parametrize("kind", ["Daycare", "inpatient", None])
+def test_any_admitted_encounter_other_than_opd_still_has_bed_days(client, kind):
+    _encounter("enc_f13_other", datetime(2026, 10, 10, 8, 0), datetime(2026, 10, 14, 7, 0), kind=kind)
+    finding = _by_code(_leak("enc_f13_other"), "ROOM2")[0]
+    assert (finding["billing_status"], finding["documented_quantity"]) == ("unbilled", 3)
 
 # ---------- Matching is by code, not by text ----------
 

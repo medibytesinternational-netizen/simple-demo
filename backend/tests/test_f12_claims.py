@@ -299,6 +299,17 @@ def test_claim_pack_shows_status_review_only_line_and_every_gap_with_evidence(cl
         assert item["evidence_event_ids"][0] in gap_table
 
 
+
+def test_underbilled_amount_is_not_offset_by_a_line_billed_above_its_price(client):
+    db = SessionLocal()
+    try:
+        db.get(BillLineItem, "bill_nursing").amount = 2000  # expected 1500
+        db.commit()
+    finally:
+        db.close()
+    prep = _prep(client)
+    assert prep["underbilled_amount"] == sum(item["variance"] for item in prep["underbilled_items"]) == 2200
+
 # ---------- Who may do claim work ----------
 
 def test_claim_work_is_allowed_after_discharge(client):
