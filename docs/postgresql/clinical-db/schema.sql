@@ -9,6 +9,8 @@
 --   * Existing text ids (pat_..., enc_..., evt_...) are kept as varchar(64).
 --   * Times are timestamptz. Each tenant's display time zone is in tenants.timezone.
 --   * Row-level security on tenant_id is enabled and forced on every tenant table (bottom of file).
+--   * Foreign keys between tenant tables are DEFERRABLE INITIALLY DEFERRED (as in 434116c): the demo
+--     reset (seed._clear) deletes tables in an order immediate checks reject; checks run at commit.
 
 BEGIN;
 
@@ -61,7 +63,7 @@ CREATE TABLE patients (
   created_at         timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, mrn),
-  FOREIGN KEY (tenant_id, created_by_user_id) REFERENCES users (tenant_id, id)
+  FOREIGN KEY (tenant_id, created_by_user_id) REFERENCES users (tenant_id, id) DEFERRABLE INITIALLY DEFERRED
 );
 CREATE INDEX ix_patients_name ON patients (tenant_id, lower(name), age);
 
@@ -80,8 +82,8 @@ CREATE TABLE encounters (
   created_at        timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, id, patient_id),
-  FOREIGN KEY (tenant_id, patient_id) REFERENCES patients (tenant_id, id),
-  FOREIGN KEY (tenant_id, attending_user_id) REFERENCES users (tenant_id, id),
+  FOREIGN KEY (tenant_id, patient_id) REFERENCES patients (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, attending_user_id) REFERENCES users (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
   CHECK (discharged_at IS NULL OR admitted_at IS NULL OR discharged_at >= admitted_at)
 );
 CREATE INDEX ix_enc_patient ON encounters (tenant_id, patient_id, admitted_at DESC);
@@ -100,8 +102,8 @@ CREATE TABLE documents (
   uploaded_at     timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, id, patient_id),
-  FOREIGN KEY (tenant_id, patient_id) REFERENCES patients (tenant_id, id),
-  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id)
+  FOREIGN KEY (tenant_id, patient_id) REFERENCES patients (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED
 );
 
 -- ─────────────────────────────────────────────────────────────── the record
@@ -133,12 +135,12 @@ CREATE TABLE timeline_events (
   UNIQUE (tenant_id, id, patient_id),
   UNIQUE (tenant_id, id, patient_id, encounter_id, status),     -- target for notes (status follows by cascade)
   UNIQUE (tenant_id, supersedes_event_id),                      -- an event is replaced at most once
-  FOREIGN KEY (tenant_id, patient_id) REFERENCES patients (tenant_id, id),
-  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id),
-  FOREIGN KEY (tenant_id, supersedes_event_id, patient_id) REFERENCES timeline_events (tenant_id, id, patient_id),
-  FOREIGN KEY (tenant_id, document_id, patient_id) REFERENCES documents (tenant_id, id, patient_id),
-  FOREIGN KEY (tenant_id, author_user_id) REFERENCES users (tenant_id, id),
-  FOREIGN KEY (tenant_id, approved_by_user_id) REFERENCES users (tenant_id, id)
+  FOREIGN KEY (tenant_id, patient_id) REFERENCES patients (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, supersedes_event_id, patient_id) REFERENCES timeline_events (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, document_id, patient_id) REFERENCES documents (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, author_user_id) REFERENCES users (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, approved_by_user_id) REFERENCES users (tenant_id, id) DEFERRABLE INITIALLY DEFERRED
 );
 CREATE INDEX ix_evt_visit_type ON timeline_events (tenant_id, patient_id, encounter_id, type, status, occurred_at DESC);
 CREATE INDEX ix_evt_patient_time ON timeline_events (tenant_id, patient_id, occurred_at DESC);
@@ -188,8 +190,8 @@ CREATE TABLE drafts (
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, id, patient_id),
   UNIQUE (tenant_id, committed_event_id),
-  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id),
-  FOREIGN KEY (tenant_id, committed_event_id, patient_id) REFERENCES timeline_events (tenant_id, id, patient_id),
+  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, committed_event_id, patient_id) REFERENCES timeline_events (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
   CHECK (status <> 'approved' OR committed_event_id IS NOT NULL),
   CHECK (status <> 'rejected' OR rejected_reason IS NOT NULL)
 );
@@ -218,10 +220,10 @@ CREATE TABLE notes (
   UNIQUE (tenant_id, event_id, patient_id),
   UNIQUE (tenant_id, draft_id),
   FOREIGN KEY (tenant_id, event_id, patient_id, encounter_id, event_status)
-    REFERENCES timeline_events (tenant_id, id, patient_id, encounter_id, status) ON UPDATE CASCADE ON DELETE CASCADE,
-  FOREIGN KEY (tenant_id, draft_id, patient_id) REFERENCES drafts (tenant_id, id, patient_id),
-  FOREIGN KEY (tenant_id, document_id, patient_id) REFERENCES documents (tenant_id, id, patient_id),
-  FOREIGN KEY (tenant_id, signed_by_user_id) REFERENCES users (tenant_id, id)
+    REFERENCES timeline_events (tenant_id, id, patient_id, encounter_id, status) ON UPDATE CASCADE ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, draft_id, patient_id) REFERENCES drafts (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, document_id, patient_id) REFERENCES documents (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, signed_by_user_id) REFERENCES users (tenant_id, id) DEFERRABLE INITIALLY DEFERRED
 );
 CREATE INDEX ix_notes_visit ON notes (tenant_id, patient_id, encounter_id, note_type, signed_at DESC);
 
@@ -244,7 +246,7 @@ CREATE TABLE note_claims (
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, id, patient_id),
   UNIQUE (tenant_id, note_event_id, section, ordinal),
-  FOREIGN KEY (tenant_id, note_event_id, patient_id) REFERENCES notes (tenant_id, event_id, patient_id) ON DELETE CASCADE
+  FOREIGN KEY (tenant_id, note_event_id, patient_id) REFERENCES notes (tenant_id, event_id, patient_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
 );
 CREATE INDEX ix_claims_search ON note_claims USING gin (search);
 CREATE INDEX ix_claims_patient ON note_claims (tenant_id, patient_id, section);
@@ -313,9 +315,9 @@ CREATE TABLE allergy_facts (
   reaction             text,
   criticality          varchar(8) CHECK (criticality IN ('low', 'high', 'unknown')),
   PRIMARY KEY (tenant_id, id),
-  FOREIGN KEY (tenant_id, source_event_id, patient_id) REFERENCES timeline_events (tenant_id, id, patient_id) ON DELETE CASCADE,
-  FOREIGN KEY (tenant_id, source_claim_id, patient_id) REFERENCES note_claims (tenant_id, id, patient_id) ON DELETE CASCADE,
-  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id),
+  FOREIGN KEY (tenant_id, source_event_id, patient_id) REFERENCES timeline_events (tenant_id, id, patient_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, source_claim_id, patient_id) REFERENCES note_claims (tenant_id, id, patient_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
   CHECK (provenance <> 'extracted' OR source_claim_id IS NOT NULL),
   CHECK (assertion = 'negated' OR substance_text IS NOT NULL)
 );
@@ -349,9 +351,9 @@ CREATE TABLE medication_facts (
   status            varchar(10) NOT NULL,
   due_at            timestamptz,
   PRIMARY KEY (tenant_id, id),
-  FOREIGN KEY (tenant_id, source_event_id, patient_id) REFERENCES timeline_events (tenant_id, id, patient_id) ON DELETE CASCADE,
-  FOREIGN KEY (tenant_id, source_claim_id, patient_id) REFERENCES note_claims (tenant_id, id, patient_id) ON DELETE CASCADE,
-  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id),
+  FOREIGN KEY (tenant_id, source_event_id, patient_id) REFERENCES timeline_events (tenant_id, id, patient_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, source_claim_id, patient_id) REFERENCES note_claims (tenant_id, id, patient_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
   CHECK (provenance <> 'extracted' OR source_claim_id IS NOT NULL),
   -- One status vocabulary per kind; legacy spellings are mapped by the projector (held -> on_hold, discontinued -> stopped).
   CHECK (CASE fact_kind
@@ -382,9 +384,9 @@ CREATE TABLE condition_facts (
   role                 varchar(16) NOT NULL CHECK (role IN ('chief_complaint', 'provisional', 'admission', 'past', 'discharge', 'problem_list')),
   clinical_status      varchar(10) NOT NULL DEFAULT 'active' CHECK (clinical_status IN ('active', 'resolved')),
   PRIMARY KEY (tenant_id, id),
-  FOREIGN KEY (tenant_id, source_event_id, patient_id) REFERENCES timeline_events (tenant_id, id, patient_id) ON DELETE CASCADE,
-  FOREIGN KEY (tenant_id, source_claim_id, patient_id) REFERENCES note_claims (tenant_id, id, patient_id) ON DELETE CASCADE,
-  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id),
+  FOREIGN KEY (tenant_id, source_event_id, patient_id) REFERENCES timeline_events (tenant_id, id, patient_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, source_claim_id, patient_id) REFERENCES note_claims (tenant_id, id, patient_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
   CHECK (provenance <> 'extracted' OR source_claim_id IS NOT NULL)
 );
 CREATE INDEX ix_condition_visit ON condition_facts (tenant_id, patient_id, encounter_id, role);
@@ -418,9 +420,9 @@ CREATE TABLE observation_facts (
   review_status     varchar(14) NOT NULL DEFAULT 'not_applicable' CHECK (review_status IN ('unreviewed', 'reviewed', 'not_applicable')),
   device            text,
   PRIMARY KEY (tenant_id, id, effective_at),
-  FOREIGN KEY (tenant_id, source_event_id, patient_id) REFERENCES timeline_events (tenant_id, id, patient_id) ON DELETE CASCADE,
-  FOREIGN KEY (tenant_id, source_claim_id, patient_id) REFERENCES note_claims (tenant_id, id, patient_id) ON DELETE CASCADE,
-  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id),
+  FOREIGN KEY (tenant_id, source_event_id, patient_id) REFERENCES timeline_events (tenant_id, id, patient_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, source_claim_id, patient_id) REFERENCES note_claims (tenant_id, id, patient_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
   CHECK (provenance <> 'extracted' OR source_claim_id IS NOT NULL),
   CHECK (value_num IS NOT NULL OR value_text IS NOT NULL)
 );
@@ -445,9 +447,9 @@ CREATE TABLE procedure_facts (
   billing_code         text,
   performed_by         text,
   PRIMARY KEY (tenant_id, id),
-  FOREIGN KEY (tenant_id, source_event_id, patient_id) REFERENCES timeline_events (tenant_id, id, patient_id) ON DELETE CASCADE,
-  FOREIGN KEY (tenant_id, source_claim_id, patient_id) REFERENCES note_claims (tenant_id, id, patient_id) ON DELETE CASCADE,
-  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id),
+  FOREIGN KEY (tenant_id, source_event_id, patient_id) REFERENCES timeline_events (tenant_id, id, patient_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, source_claim_id, patient_id) REFERENCES note_claims (tenant_id, id, patient_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
   CHECK (provenance <> 'extracted' OR source_claim_id IS NOT NULL)
 );
 CREATE INDEX ix_procedure_visit ON procedure_facts (tenant_id, patient_id, encounter_id);
@@ -473,9 +475,9 @@ CREATE TABLE order_facts (
   status            varchar(10) NOT NULL CHECK (status IN ('requested', 'sent', 'resulted', 'cancelled', 'overdue')),
   request_ref       varchar(64),                -- investigation_requests / referrals / document_requests id
   PRIMARY KEY (tenant_id, id),
-  FOREIGN KEY (tenant_id, source_event_id, patient_id) REFERENCES timeline_events (tenant_id, id, patient_id) ON DELETE CASCADE,
-  FOREIGN KEY (tenant_id, source_claim_id, patient_id) REFERENCES note_claims (tenant_id, id, patient_id) ON DELETE CASCADE,
-  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id),
+  FOREIGN KEY (tenant_id, source_event_id, patient_id) REFERENCES timeline_events (tenant_id, id, patient_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, source_claim_id, patient_id) REFERENCES note_claims (tenant_id, id, patient_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
   CHECK (provenance <> 'extracted' OR source_claim_id IS NOT NULL)
 );
 CREATE INDEX ix_order_open ON order_facts (tenant_id, patient_id, encounter_id) WHERE status IN ('requested', 'sent', 'overdue');
@@ -497,9 +499,9 @@ CREATE TABLE instruction_facts (
   kind              varchar(10) NOT NULL CHECK (kind IN ('diet', 'follow_up', 'general', 'red_flag', 'nursing')),
   text              text        NOT NULL CHECK (btrim(text) <> ''),
   PRIMARY KEY (tenant_id, id),
-  FOREIGN KEY (tenant_id, source_event_id, patient_id) REFERENCES timeline_events (tenant_id, id, patient_id) ON DELETE CASCADE,
-  FOREIGN KEY (tenant_id, source_claim_id, patient_id) REFERENCES note_claims (tenant_id, id, patient_id) ON DELETE CASCADE,
-  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id),
+  FOREIGN KEY (tenant_id, source_event_id, patient_id) REFERENCES timeline_events (tenant_id, id, patient_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, source_claim_id, patient_id) REFERENCES note_claims (tenant_id, id, patient_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
   CHECK (provenance <> 'extracted' OR source_claim_id IS NOT NULL)
 );
 CREATE INDEX ix_instruction_visit ON instruction_facts (tenant_id, patient_id, encounter_id, kind);
@@ -543,7 +545,8 @@ CREATE TABLE contradiction_rules (
 );
 
 -- One row per detected problem. fact_a / fact_b point at the two facts that disagree (or one fact
--- for single-fact rules). The fingerprint changes when the facts change, which reopens the finding.
+-- for single-fact rules). dedupe_key is the rule plus its sorted evidence event ids (stable across rebuilds);
+-- the fingerprint changes when the facts change, which reopens the finding.
 CREATE TABLE findings (
   tenant_id         varchar(32) NOT NULL,
   id                varchar(64) NOT NULL,
@@ -564,8 +567,8 @@ CREATE TABLE findings (
   resolved_at       timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, dedupe_key),
-  FOREIGN KEY (tenant_id, patient_id) REFERENCES patients (tenant_id, id),
-  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id),
+  FOREIGN KEY (tenant_id, patient_id) REFERENCES patients (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
   CHECK ((fact_b_table IS NULL) = (fact_b_id IS NULL)),
   CHECK (status = 'open' OR resolved_at IS NOT NULL),
   CHECK (status <> 'dismissed' OR resolution_note IS NOT NULL)

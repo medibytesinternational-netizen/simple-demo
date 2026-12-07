@@ -8,7 +8,7 @@
 |---|---|
 | [`clinical-db/schema.sql`](clinical-db/schema.sql) | Tables, keys, triggers, `current_*` views and row-level security |
 | [`clinical-db/queries.sql`](clinical-db/queries.sql) | The six contradiction rules and the discharge sections as SQL views |
-| [`clinical-db/verify.sql`](clinical-db/verify.sql) | 22 pass/fail checks against today's code's output |
+| [`clinical-db/verify.sql`](clinical-db/verify.sql) | 24 pass/fail checks against today's code's output |
 | [`clinical-db/scale_check.sql`](clinical-db/scale_check.sql) | Clones the seeded patient 20,000 times and times the per-patient queries |
 | [`clinical-db/tools/`](clinical-db/tools/) | `oracle.py` records today's output on a freshly seeded database. `project_seed.py` turns the seeded rows into facts (the reference projector) |
 
@@ -25,7 +25,7 @@ Each clinical note is stored today as one JSON `payload` on `timeline_events`. T
 
 **This design adds three layers.** The event stays the record. Every note is also stored as rows: one per note and one per claim. Every clinical fact becomes a typed row: an allergy, a medicine order, a diagnosis, a result, a procedure, an order or an instruction. These facts are derived from the events and can be rebuilt at any time. Contradiction rules and discharge sections become SQL views over the facts. Every table carries `tenant_id` from day one, so the same schema runs one hospital now and many hospitals later without changing a key.
 
-**Results on the seeded patient:** all six rules reproduce today's contradictions and alerts R1–R6, with the same evidence events. Current medicines match `get_state()`. The discharge pending list also finds the open renal ultrasound and the overdue pre-authorisation letter, which today's F9 misses.
+**Results on the seeded patient:** all six rules find today's contradictions and alerts R1–R6, citing the same evidence events; one rule also cites the allergy record. Current medicines match `get_state()`. This holds because the seed records the metformin hold as a structured plan action. On real notes, where a plan is often written only as text, the hold rule needs the extraction step (decision C2), and the Python phrase matcher stays until then (section 12). The discharge pending list also finds the open renal ultrasound and the overdue pre-authorisation letter, which today's F9 misses.
 
 **Results at scale:** with the patient cloned to 760k events and 920k facts, the per-patient queries take 3–35 ms (section 13).
 
@@ -86,6 +86,7 @@ A **claim** is the unit every note is built from today: `{text, source_event_ids
   - A row can therefore never point at another hospital's row.
   - PostgreSQL requires the partition key in every primary key and unique constraint. Including `tenant_id` now means the tables can be hash-partitioned on it later without changing a key. This is the change that is expensive to add afterwards.
 - Composite foreign keys also include `patient_id`, for example `(tenant_id, source_event_id, patient_id)`. A fact can only point at an event of the same patient.
+- Foreign keys between tenant tables are `DEFERRABLE INITIALLY DEFERRED`, as in 434116c, so they are checked at commit. The demo reset (`seed._clear()`) deletes `documents` before the events that point at them, and patients before the tables that refer to them. Immediate checks refuse that order; the verification shows both outcomes.
 - Existing text ids are kept (`pat_…`, `enc_…`, `evt_…`), because URLs, stored file names and the frontend depend on them. This is carried over from 434116c.
 - `concepts`, `concept_aliases`, `concept_relations` and `contradiction_rules` are shared reference data, so they have no `tenant_id`.
 
@@ -127,7 +128,7 @@ The full definitions are in [`schema.sql`](clinical-db/schema.sql). Summary:
 | `procedure_facts` | Procedures | Billing code kept for the leakage check |
 | `order_facts` | Investigation requests, referrals, record requests | Open orders feed "pending" on discharge |
 | `instruction_facts` | Diet, follow-up, general advice, red flags, nursing | |
-| `contradiction_rules`, `findings` | Rule catalogue and detected problems | `dedupe_key` per problem; a `fingerprint` change reopens the finding |
+| `contradiction_rules`, `findings` | Rule catalogue and detected problems | `dedupe_key` is the rule plus its sorted evidence event ids, so it survives a rebuild; a `fingerprint` change reopens the finding |
 
 **Columns every fact table shares:**
 - `source_event_id`: deleting the event deletes the fact.
@@ -184,7 +185,7 @@ Each rule is a view in [`queries.sql`](clinical-db/queries.sql). All rules retur
 | `unreviewed_abnormal` | Latest result abnormal and not reviewed | R3 | |
 
 **Findings lifecycle.** The findings writer reproduces how `rules._apply` works today:
-- After each projection, it upserts that patient's `rule_results` into `findings`, keyed by `dedupe_key` (rule plus the two fact ids).
+- After each projection, it upserts that patient's `rule_results` into `findings`, keyed by `dedupe_key`: the rule plus the sorted evidence event ids. Event ids never change, so a rebuild keeps every finding, including its dismissal.
 - It resolves findings the rules no longer return.
 - It reopens a finding when its `fingerprint` changes.
 
@@ -230,7 +231,10 @@ All sections are filtered by visit. This removes two problems: the cut to the 12
 | `registration` | Allergy and condition facts (replaces the patient JSON lists) |
 | `result_review` (new) | Sets the observation's `review_status` |
 
-**Rebuild.** A command replays events for one patient, or for all of them, in `occurred_at` order. It deletes their facts first. It runs on every projector version change, and it is the backfill for existing data. Because facts are derived, a rebuild can never lose clinical data.
+**Rebuild.** A command replays events for one patient, or for all of them, in `occurred_at` order. It deletes their facts first. It runs on every projector version change, and it is the backfill for existing data. Three rules make a rebuild lossless:
+- **Fact ids are stable**: a hash of the source event id, the fact table and the fact's position in that event. A rebuild gives every fact the same id, so `findings.fact_a_id` and `fact_b_id` still point at the right rows. `project_seed.py` does this; running it twice gives identical output.
+- **Findings are keyed by evidence event ids**, not fact ids (section 8), so open, resolved and dismissed states survive.
+- **A person's decision about a fact is an event**, not an edit of the fact. Confirming an extracted fact, refuting an allergy, or reviewing a result writes an event (`fact_review`, `result_review`), which the projector replays. Otherwise a rebuild would wipe `verification = 'refuted'`, which `current_allergies` relies on.
 
 **Findings.** After projection, the findings writer runs `rule_results` for the patient touched (section 8).
 
@@ -267,7 +271,7 @@ The facts layer needs PostgreSQL features: row-level security, generated `tsvect
 | M0 | PostgreSQL with Alembic; existing tables under one tenant; existing data copied from a **copy** of the SQLite file | Row counts and byte checks, as listed in 434116c section 16 |
 | M1 | **Shadow write**: the projector fills notes, claims and facts; every reader stays as it is | A nightly comparison of `rule_results` against `rules.py` alerts and `claim_prep()` contradictions, i.e. `verify.sql` run on real data |
 | M2 | Switch readers one at a time: contradictions → `findings`; F9 and the printed form → discharge views; `get_state()` → `current_*` views; dashboard | Each switch keeps the old function as the comparison until they agree |
-| M3 | Remove `patients.allergies` and `problems` (a compatibility view serves the API meanwhile) and the Python text matchers | |
+| M3 | Remove `patients.allergies` and `problems` (a compatibility view serves the API meanwhile). Remove the Python phrase matchers **only after** the extraction step (C2) is live | Until then, a hold written only as text is caught by today's regex and not by the SQL rule, because only the seed writes structured `plan_actions` |
 | M4 | Phase 2 partitioning, when a second hospital arrives | |
 
 **Code that will change** (none of it changed yet):
@@ -282,6 +286,7 @@ The facts layer needs PostgreSQL features: row-level security, generated `tsvect
 - text ids
 - consent invariants for audio intakes (434116c section 6.1)
 - MRN allocation with a savepoint and bounded retry
+- deferrable foreign keys, so the demo reset keeps working
 - blank name or sex returning 422
 - relative file paths and the containment check
 - append-only audit in production
@@ -311,7 +316,7 @@ Run on 2026-12-07 on a throw-away `postgres:18` container (PostgreSQL 18.7). Ste
 3. Load `schema.sql`, `queries.sql` and the projected rows.
 4. Run `verify.sql`.
 
-**`verify.sql`: 22 of 22 checks pass.**
+**`verify.sql`: 24 of 24 checks pass.**
 
 | Check | Today's code | SQL result |
 |---|---|---|
@@ -330,9 +335,10 @@ Run on 2026-12-07 on a throw-away `postgres:18` container (PostgreSQL 18.7). Ste
 | Editing a committed event | allowed today | Refused |
 | Superseding the round note | n/a | The note row follows, and the hold contradiction clears |
 | Creating transaction fills in the payload | n/a | Allowed, also inside a savepoint |
+| Demo reset delete order (documents before events, patients before findings) | Works on SQLite | Passes with deferred keys; immediate checks would refuse it |
 | Row-level security, as a non-superuser role | n/a | Another tenant: 0 rows. No tenant: 0 rows. Own tenant: 38 events |
 
-**`scale_check.sql`.** The seeded patient was cloned 20,000 times: 760,038 events, 920,046 facts and 340,017 claims. Timings on one cloned patient:
+**`scale_check.sql`.** The seeded patient was cloned 20,000 times: 760,038 events, 920,046 facts and 340,017 claims. Timings on one cloned patient (run before the foreign keys were made deferrable, which does not change reads):
 
 | Query | Time |
 |---|---|
@@ -345,6 +351,7 @@ Run on 2026-12-07 on a throw-away `postgres:18` container (PostgreSQL 18.7). Ste
 - Real patient data. The checks use one seeded patient and its clones.
 - An application-side projector or session hook. `project_seed.py` is a reference script, not app code.
 - Extraction from free-text claims (not built).
+- Notes where a plan or allergy statement exists only as text. The seed has the structured fields, so the 6-of-6 match does not show how the rules behave on text-only notes.
 - Concurrency, partitioning and replicas (phase 2).
 - The operational tables' DDL.
 

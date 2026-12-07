@@ -110,6 +110,33 @@ UPDATE timeline_events SET payload = '{"orders": []}' WHERE id = 'evt_verify_sp'
 SELECT 'PASS  ... also when the event was inserted inside a savepoint';
 ROLLBACK;
 
+\echo '── demo reset: delete in seed._clear() order (documents before events, patients before findings)'
+-- A document that an event points at, and a finding that points at the patient, make the order matter.
+CREATE FUNCTION pg_temp.reset_rows() RETURNS void LANGUAGE sql AS $$
+  INSERT INTO documents (tenant_id, id, patient_id, encounter_id, doc_type) VALUES ('demo_hospital', 'doc_verify', 'pat_ravi', 'enc_ipd_1', 'lab_report');
+  INSERT INTO timeline_events (tenant_id, id, patient_id, encounter_id, type, title, source, author_type, author_name, occurred_at, document_id)
+  VALUES ('demo_hospital', 'evt_verify_doc', 'pat_ravi', 'enc_ipd_1', 'document_review', 'tmp', 'verify', 'human', 'Verifier', now(), 'doc_verify');
+  INSERT INTO findings (tenant_id, id, patient_id, rule_code, fact_a_table, fact_a_id, evidence_event_ids, dedupe_key, fingerprint)
+  VALUES ('demo_hospital', 'fnd_verify', 'pat_ravi', 'unreviewed_abnormal', 'observation_facts', 'x', ARRAY['evt_seed_lab_creatinine'], 'verify', repeat('0', 40));
+$$;
+BEGIN;
+SELECT pg_temp.reset_rows();
+DELETE FROM documents; DELETE FROM drafts; DELETE FROM timeline_events; DELETE FROM encounters;
+DELETE FROM patients; DELETE FROM findings;
+SET CONSTRAINTS ALL IMMEDIATE;   -- force the deferred checks now instead of at commit
+SELECT pg_temp.expect('reset order passes the deferred foreign keys, and facts go with their events',
+  (SELECT count(*) FROM medication_facts) = 0 AND (SELECT count(*) FROM note_claims) = 0);
+ROLLBACK;
+DO $$
+BEGIN
+  PERFORM pg_temp.reset_rows();
+  SET CONSTRAINTS ALL IMMEDIATE;
+  DELETE FROM documents;           -- an event still points at it
+  RAISE EXCEPTION 'FAIL: immediate checks accepted the reset order';
+EXCEPTION WHEN foreign_key_violation THEN NULL;   -- rolled back to the block start, as intended
+END $$;
+SELECT 'PASS  ... while immediate checks would refuse it (why the keys are deferrable)';
+
 \echo '── row-level security (as a normal application login, not the superuser)'
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mb_app') THEN CREATE ROLE mb_app NOLOGIN; END IF;

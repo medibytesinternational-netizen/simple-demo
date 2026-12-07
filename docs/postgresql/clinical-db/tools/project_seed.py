@@ -3,6 +3,7 @@
 It follows the mapping table in the design doc (section 10). Usage:
   python project_seed.py rows.json > load.sql
 """
+import hashlib
 import json
 import re
 import sys
@@ -114,11 +115,15 @@ def main(path):
 
     facts = {t: [] for t in ("allergy_facts", "medication_facts", "condition_facts", "observation_facts", "procedure_facts", "order_facts")}
     notes, claims = [], []
-    counter = {"n": 0}
+    counter = {}
 
     def fact(table, event, **cols):
-        counter["n"] += 1
-        base = {"tenant_id": TENANT, "id": f"fct_{counter['n']:05d}", "patient_id": event["patient_id"],
+        # Stable id: the same event, table and position always give the same id, so a rebuild keeps
+        # fact ids (and anything that refers to them) unchanged.
+        key = (event["id"], table)
+        counter[key] = counter.get(key, -1) + 1
+        fact_id = "fct_" + hashlib.sha1(f"{event['id']}|{table}|{counter[key]}".encode()).hexdigest()[:32]
+        base = {"tenant_id": TENANT, "id": fact_id, "patient_id": event["patient_id"],
                 "encounter_id": event["encounter_id"], "source_event_id": event["id"], "provenance": "structured",
                 "projector_version": VERSION, "effective_at": ts(event["occurred_at"])}
         facts[table].append({**base, **cols})
