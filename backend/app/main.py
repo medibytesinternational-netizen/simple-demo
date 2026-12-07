@@ -88,13 +88,31 @@ def health():
     return {"ok": True, "product": "MediBytes ARD"}
 
 
-FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
-if FRONTEND_DIST.exists():
-    app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")
+def frontend_file(root: Path, full_path: str) -> Path:
+    """The file to serve for `full_path`: a real file inside `root`, otherwise `root/index.html`.
+
+    `root` must already be resolved. The path is resolved before the check, so `..`, encoded
+    separators, absolute paths, drive letters and symbolic links cannot reach a file outside `root`.
+    """
+    try:
+        candidate = (root / full_path).resolve()
+    except (OSError, RuntimeError, ValueError):  # e.g. an embedded NUL byte or a symlink loop
+        return root / "index.html"
+    if candidate.is_relative_to(root) and candidate.is_file():
+        return candidate
+    return root / "index.html"
+
+
+def register_frontend(app: FastAPI, dist: Path) -> None:
+    """Serve the built frontend: static assets, real files inside `dist`, otherwise index.html."""
+    root = dist.resolve()
+    app.mount("/assets", StaticFiles(directory=root / "assets"), name="assets")
 
     @app.get("/{full_path:path}")
     def spa(full_path: str):
-        candidate = FRONTEND_DIST / full_path
-        if candidate.is_file():
-            return FileResponse(candidate)
-        return FileResponse(FRONTEND_DIST / "index.html")
+        return FileResponse(frontend_file(root, full_path))
+
+
+FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
+if FRONTEND_DIST.exists():
+    register_frontend(app, FRONTEND_DIST)
