@@ -25,6 +25,18 @@ BEGIN
   RETURN 'PASS  ' || label;
 END $$;
 
+-- Whether the schema accepts a statement. The statement is always undone.
+CREATE FUNCTION pg_temp.accepts(stmt text) RETURNS boolean LANGUAGE plpgsql AS $$
+DECLARE ran boolean := false;
+BEGIN
+  BEGIN
+    EXECUTE stmt;
+    ran := true;
+    RAISE EXCEPTION 'undo';
+  EXCEPTION WHEN OTHERS THEN RETURN ran;
+  END;
+END $$;
+
 -- The evidence of a rule, as a sorted set, so the order of ids does not matter.
 CREATE FUNCTION pg_temp.evidence(rule text) RETURNS text[] LANGUAGE sql AS $$
   SELECT array_agg(DISTINCT x ORDER BY x)::text[] FROM rule_results, unnest(evidence_event_ids) x WHERE rule_code = rule
@@ -63,8 +75,19 @@ SELECT pg_temp.expect('medication changes: Flucloxacillin new, Atorvastatin not 
           'Metformin:continued', 'Warfarin:continued']);
 SELECT pg_temp.expect('pending includes F9''s unreviewed Creatinine',
   EXISTS (SELECT 1 FROM discharge_pending WHERE kind = 'unreviewed_result' AND item = 'Creatinine'));
-SELECT pg_temp.expect('pending also lists the open renal ultrasound and overdue pre-auth letter (F9 misses both)',
-  (SELECT count(*) FROM discharge_pending WHERE encounter_id = 'enc_ipd_1') = 3);
+SELECT pg_temp.expect('pending also lists the open ultrasound, the sent referral and the overdue pre-auth letter (F9 misses all three)',
+  (SELECT array_agg(kind || ':' || item || ':' || detail ORDER BY kind) FROM discharge_pending WHERE encounter_id = 'enc_ipd_1')
+  = ARRAY['open_investigation:Renal ultrasound with Doppler:approved', 'open_record_request:Pre-authorization approval letter:overdue',
+          'open_referral:Nephrology:sent', 'unreviewed_result:Creatinine:high']);
+SELECT pg_temp.expect('a request stops being pending when its workflow row closes, with no event needed',
+  (SELECT count(*) FROM discharge_pending WHERE encounter_id = 'enc_ipd_1' AND kind LIKE 'open_%') = 3);
+BEGIN;
+UPDATE referrals SET status = 'completed', completed_at = now() WHERE id = 'ref_seed_neph';
+UPDATE document_requests SET status = 'matched' WHERE id = 'req_seed_preauth';
+SELECT pg_temp.expect('... completed referral and matched record drop out',
+  (SELECT array_agg(item) FROM discharge_pending WHERE encounter_id = 'enc_ipd_1' AND kind LIKE 'open_%')
+  = ARRAY['Renal ultrasound with Doppler']);
+ROLLBACK;
 SELECT pg_temp.expect('diagnoses de-duplicated across consult and admission notes',
   (SELECT array_agg(condition_text ORDER BY condition_text) FROM discharge_diagnoses WHERE encounter_id = 'enc_ipd_1')
   = ARRAY['CKD stage 3b', 'Right lower leg cellulitis', 'Type 2 diabetes']);
@@ -110,7 +133,7 @@ UPDATE timeline_events SET payload = '{"orders": []}' WHERE id = 'evt_verify_sp'
 SELECT 'PASS  ... also when the event was inserted inside a savepoint';
 ROLLBACK;
 
-\echo '── demo reset: delete in seed._clear() order (documents before events, patients before findings)'
+\echo '── demo reset: delete in seed._clear() order (documents before events, patients before the extension tables)'
 -- A document that an event points at, and a finding that points at the patient, make the order matter.
 CREATE FUNCTION pg_temp.reset_rows() RETURNS void LANGUAGE sql AS $$
   INSERT INTO documents (tenant_id, id, patient_id, encounter_id, doc_type) VALUES ('demo_hospital', 'doc_verify', 'pat_ravi', 'enc_ipd_1', 'lab_report');
@@ -121,8 +144,12 @@ CREATE FUNCTION pg_temp.reset_rows() RETURNS void LANGUAGE sql AS $$
 $$;
 BEGIN;
 SELECT pg_temp.reset_rows();
-DELETE FROM documents; DELETE FROM drafts; DELETE FROM timeline_events; DELETE FROM encounters;
-DELETE FROM patients; DELETE FROM findings;
+-- seed._clear() order: the core tables, then the RESETTABLE extension tables (after patients).
+DELETE FROM audit_entries; DELETE FROM llm_calls; DELETE FROM claim_reviews; DELETE FROM bill_line_items;
+DELETE FROM investigation_requests; DELETE FROM referrals; DELETE FROM document_requests; DELETE FROM documents;
+DELETE FROM alerts; DELETE FROM tasks; DELETE FROM drafts; DELETE FROM timeline_events; DELETE FROM encounters;
+DELETE FROM patients; DELETE FROM f06_reconciliation_decisions; DELETE FROM integration_syncs;
+DELETE FROM outbound_messages; DELETE FROM transcription_jobs; DELETE FROM findings;
 SET CONSTRAINTS ALL IMMEDIATE;   -- force the deferred checks now instead of at commit
 SELECT pg_temp.expect('reset order passes the deferred foreign keys, and facts go with their events',
   (SELECT count(*) FROM medication_facts) = 0 AND (SELECT count(*) FROM note_claims) = 0);
@@ -150,7 +177,38 @@ SELECT pg_temp.expect('another tenant sees 0 events, 0 facts, 0 rule results',
 RESET app.tenant_id;
 SELECT pg_temp.expect('no tenant set sees nothing', (SELECT count(*) FROM patients) = 0);
 SET app.tenant_id = 'demo_hospital';
-SELECT pg_temp.expect('the owning tenant sees its rows', (SELECT count(*) FROM timeline_events) = 38);
+SELECT pg_temp.expect('the owning tenant sees all its rows (37 seeded events + 1 migrated patient-list event)',
+  (SELECT count(*) FROM timeline_events) = 38 AND (SELECT count(*) FROM tasks) = 4 AND (SELECT count(*) FROM tariff_items) = 11);
 RESET ROLE;
+SELECT pg_temp.expect('row-level security is enabled and forced on every table that has tenant_id',
+  NOT EXISTS (SELECT 1 FROM information_schema.columns c JOIN pg_class k ON k.relname = c.table_name AND k.relkind = 'r'
+              WHERE c.table_schema = 'public' AND c.column_name = 'tenant_id'
+                AND NOT (k.relrowsecurity AND k.relforcerowsecurity)));
+
+\echo '── operational tables'
+DO $$
+BEGIN
+  UPDATE tenants SET environment = 'production' WHERE id = 'demo_hospital';
+  BEGIN
+    DELETE FROM audit_entries WHERE tenant_id = 'demo_hospital';
+    RAISE EXCEPTION 'FAIL: production audit entries were deleted';
+  EXCEPTION WHEN integrity_constraint_violation THEN NULL;   -- refused, as designed
+  END;
+  RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'rollback';
+EXCEPTION WHEN raise_exception THEN
+  IF SQLERRM <> 'rollback' THEN RAISE; END IF;                -- undo the environment change
+END $$;
+SELECT 'PASS  audit entries are append-only in a production tenant, deletable in a demo tenant';
+SELECT pg_temp.expect('the demo tenant is still demo after that check', (SELECT environment FROM tenants WHERE id = 'demo_hospital') = 'demo');
+SELECT pg_temp.expect('an audio capture without consent is refused',
+  NOT pg_temp.accepts($q$INSERT INTO intake_captures (tenant_id, id, kind) VALUES ('demo_hospital', 'itk_0123456789ab', 'audio')$q$));
+SELECT pg_temp.expect('a transcription job needs a patient or an intake capture',
+  NOT pg_temp.accepts($q$INSERT INTO transcription_jobs (tenant_id, audio_id, upload_filename, content_type, submitted_by)
+                         VALUES ('demo_hospital', 'aud_x', 'a.webm', 'audio/webm', 'x')$q$));
+SELECT pg_temp.expect('a stored file path must be relative',
+  NOT pg_temp.accepts($q$INSERT INTO documents (tenant_id, id, patient_id, doc_type, path)
+                         VALUES ('demo_hospital', 'doc_abs', 'pat_ravi', 'lab_report', '/etc/passwd')$q$)
+  AND NOT pg_temp.accepts($q$INSERT INTO documents (tenant_id, id, patient_id, doc_type, path)
+                             VALUES ('demo_hospital', 'doc_up', 'pat_ravi', 'lab_report', 'notes/../../x')$q$));
 
 \echo 'ALL CHECKS PASSED'

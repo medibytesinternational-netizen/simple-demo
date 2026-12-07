@@ -127,14 +127,27 @@ SELECT tenant_id, patient_id, encounter_id, coalesce(i_drug, h_drug) AS drug,
        array_remove(ARRAY[h_event, i_event], NULL) AS evidence_event_ids
 FROM m;
 
--- Everything still waiting: unreviewed results and orders with no result yet.
+-- Requests still waiting. The workflow tables are the authority for whether a request is open:
+-- exporting an investigation or matching a record changes the row and writes no event, so
+-- order_facts (what a note ordered) cannot tell. A draft request is not yet an order.
+CREATE VIEW open_requests WITH (security_invoker = true) AS
+SELECT tenant_id, patient_id, encounter_id, 'investigation' AS kind, study AS item, status, source_event_id, id AS request_id
+FROM investigation_requests WHERE status IN ('requested', 'approved', 'exported')
+UNION ALL
+SELECT tenant_id, patient_id, encounter_id, 'referral', specialty, status, consult_event_id, id
+FROM referrals WHERE status IN ('queued', 'sent', 'acknowledged')
+UNION ALL
+SELECT tenant_id, patient_id, encounter_id, 'record_request', r.record,
+       CASE WHEN status = 'overdue' OR due_at < now() THEN 'overdue' ELSE status END, NULL, id
+FROM document_requests, jsonb_array_elements_text(records_requested) AS r(record)
+WHERE status IN ('approved', 'sent', 'overdue', 'exported');
+
+-- Everything still waiting at discharge: unreviewed results and open requests.
 CREATE VIEW discharge_pending WITH (security_invoker = true) AS
 SELECT tenant_id, patient_id, encounter_id, 'unreviewed_result' AS kind, label AS item, flag AS detail, source_event_id
 FROM latest_observations WHERE category = 'lab' AND review_status = 'unreviewed'
 UNION ALL
-SELECT o.tenant_id, o.patient_id, o.encounter_id, 'open_' || o.order_kind, o.target_text, o.status, o.source_event_id
-FROM order_facts o
-JOIN timeline_events e ON (e.tenant_id, e.id) = (o.tenant_id, o.source_event_id)
-WHERE e.status = 'approved' AND o.status IN ('requested', 'sent', 'overdue');
+SELECT tenant_id, patient_id, encounter_id, 'open_' || kind, item, status, source_event_id
+FROM open_requests;
 
 COMMIT;

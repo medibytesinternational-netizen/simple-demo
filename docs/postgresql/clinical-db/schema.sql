@@ -96,10 +96,18 @@ CREATE TABLE documents (
   doc_type        text        NOT NULL,
   filename        text,
   mime            text,
-  path            text CHECK (path IS NULL OR (path ~ '^[A-Za-z0-9_-]+(/[A-Za-z0-9_.-]+)+$' AND path !~ '(^|/)\.+(/|$)')),
+  path            text CHECK (path IS NULL OR (path ~ '^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_.-]+)*$' AND path !~ '(^|/)\.+(/|$)')),
   file_sha256     char(64) CHECK (file_sha256 ~ '^[0-9a-f]{64}$'),
   file_size_bytes bigint CHECK (file_size_bytes >= 0),
+  image_kind      varchar(10) NOT NULL DEFAULT 'file' CHECK (image_kind IN ('file', 'generated', 'svg')),
+  ocr_status      varchar(20) NOT NULL DEFAULT 'pending'
+                  CHECK (ocr_status IN ('pending', 'needs_confirmation', 'needs_manual_entry', 'confirmed', 'reviewed')),
+  raw_text        text,
+  extracted       jsonb       NOT NULL DEFAULT '{}',   -- F8 fields read from the scan, before a person confirms them
+  uploaded_by     text,
   uploaded_at     timestamptz NOT NULL DEFAULT now(),
+  confirmed_by    text,
+  confirmed_at    timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, id, patient_id),
   FOREIGN KEY (tenant_id, patient_id) REFERENCES patients (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
@@ -129,11 +137,12 @@ CREATE TABLE timeline_events (
   occurred_at         timestamptz NOT NULL,
   created_at          timestamptz NOT NULL DEFAULT now(),
   created_xact        xid8        NOT NULL DEFAULT pg_current_xact_id(),   -- set by trigger; see write-once below
+  approved_by_name    text,
   approved_by_user_id varchar(64),
   approved_at         timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, id, patient_id),
-  UNIQUE (tenant_id, id, patient_id, encounter_id, status),     -- target for notes (status follows by cascade)
+  UNIQUE (tenant_id, id, patient_id, status),                   -- target for notes (status follows by cascade)
   UNIQUE (tenant_id, supersedes_event_id),                      -- an event is replaced at most once
   FOREIGN KEY (tenant_id, patient_id) REFERENCES patients (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
   FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
@@ -182,6 +191,13 @@ CREATE TABLE drafts (
   status             varchar(16) NOT NULL DEFAULT 'draft_ready' CHECK (status IN ('draft_ready', 'human_edited', 'approved', 'rejected')),
   content            jsonb       NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(content) = 'object'),
   schema_version     text        NOT NULL,
+  prompt_version     text        NOT NULL,
+  model              text,
+  llm_call_id        varchar(64),
+  evidence_event_ids     varchar(64)[] NOT NULL DEFAULT '{}',
+  created_from_event_ids varchar(64)[] NOT NULL DEFAULT '{}',
+  edited_by          text,
+  approved_by        text,
   committed_event_id varchar(64),
   idempotency_key    text,
   rejected_reason    text,
@@ -205,7 +221,7 @@ CREATE TABLE notes (
   tenant_id         varchar(32) NOT NULL,
   event_id          varchar(64) NOT NULL,
   patient_id        varchar(64) NOT NULL,
-  encounter_id      varchar(64) NOT NULL,
+  encounter_id      varchar(64),               -- may be NULL: add_event() accepts encounter_id=None
   event_status      varchar(12) NOT NULL,
   note_type         text        NOT NULL,      -- consult_note, admission_note, round_note, discharge_summary ...
   feature           varchar(8),                -- F1 ... F11
@@ -219,8 +235,9 @@ CREATE TABLE notes (
   PRIMARY KEY (tenant_id, event_id),
   UNIQUE (tenant_id, event_id, patient_id),
   UNIQUE (tenant_id, draft_id),
-  FOREIGN KEY (tenant_id, event_id, patient_id, encounter_id, event_status)
-    REFERENCES timeline_events (tenant_id, id, patient_id, encounter_id, status) ON UPDATE CASCADE ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, event_id, patient_id, event_status)
+    REFERENCES timeline_events (tenant_id, id, patient_id, status) ON UPDATE CASCADE ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
   FOREIGN KEY (tenant_id, draft_id, patient_id) REFERENCES drafts (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
   FOREIGN KEY (tenant_id, document_id, patient_id) REFERENCES documents (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
   FOREIGN KEY (tenant_id, signed_by_user_id) REFERENCES users (tenant_id, id) DEFERRABLE INITIALLY DEFERRED
@@ -406,7 +423,7 @@ CREATE TABLE observation_facts (
   projector_version smallint    NOT NULL,
   effective_at      timestamptz NOT NULL,
   recorded_at       timestamptz NOT NULL DEFAULT now(),
-  category          varchar(14) NOT NULL CHECK (category IN ('vital', 'lab', 'ventilator', 'infusion', 'intake_output', 'neuro', 'lines', 'skin', 'other')),
+  category          varchar(14) NOT NULL CHECK (category IN ('vital', 'lab', 'ventilator', 'infusion', 'intake_output', 'neuro', 'lines', 'skin', 'medication', 'other')),
   code_concept_id   varchar(64) REFERENCES concepts (id),
   label             text        NOT NULL,
   label_key         text        GENERATED ALWAYS AS (norm_key(label)) STORED,
@@ -454,7 +471,9 @@ CREATE TABLE procedure_facts (
 );
 CREATE INDEX ix_procedure_visit ON procedure_facts (tenant_id, patient_id, encounter_id);
 
--- Investigation requests, referrals and record requests: things asked for that may still be pending.
+-- Investigation requests, referrals and record requests, as the note or event that ordered them said.
+-- Whether one is still open is the workflow table's status (investigation_requests, referrals,
+-- document_requests); see open_requests in queries.sql.
 CREATE TABLE order_facts (
   tenant_id         varchar(32) NOT NULL,
   id                varchar(64) NOT NULL,
@@ -480,7 +499,7 @@ CREATE TABLE order_facts (
   FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
   CHECK (provenance <> 'extracted' OR source_claim_id IS NOT NULL)
 );
-CREATE INDEX ix_order_open ON order_facts (tenant_id, patient_id, encounter_id) WHERE status IN ('requested', 'sent', 'overdue');
+CREATE INDEX ix_order_visit ON order_facts (tenant_id, patient_id, encounter_id, order_kind);
 
 -- Diet, follow-up, general advice, red flags and nursing instructions.
 CREATE TABLE instruction_facts (
@@ -506,14 +525,53 @@ CREATE TABLE instruction_facts (
 );
 CREATE INDEX ix_instruction_visit ON instruction_facts (tenant_id, patient_id, encounter_id, kind);
 
+-- Consent: recording the consultation, and any other consent a feature asks for. A negated
+-- assertion is a refusal. Audio capture checks the latest one (see current_consents).
+CREATE TABLE consent_facts (
+  tenant_id         varchar(32) NOT NULL,
+  id                varchar(64) NOT NULL,
+  patient_id        varchar(64) NOT NULL,
+  encounter_id      varchar(64),
+  source_event_id   varchar(64) NOT NULL,
+  source_claim_id   varchar(64),
+  assertion         varchar(8)  NOT NULL DEFAULT 'affirmed' CHECK (assertion IN ('affirmed', 'negated')),
+  provenance        varchar(10) NOT NULL CHECK (provenance IN ('structured', 'extracted', 'manual')),
+  verification      varchar(10) NOT NULL DEFAULT 'unverified' CHECK (verification IN ('unverified', 'verified', 'refuted')),
+  projector_version smallint    NOT NULL,
+  effective_at      timestamptz NOT NULL,
+  recorded_at       timestamptz NOT NULL DEFAULT now(),
+  consent_type      text        NOT NULL,       -- consultation_capture, ...
+  captured_by       text,
+  note              text,
+  PRIMARY KEY (tenant_id, id),
+  FOREIGN KEY (tenant_id, source_event_id, patient_id) REFERENCES timeline_events (tenant_id, id, patient_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, source_claim_id, patient_id) REFERENCES note_claims (tenant_id, id, patient_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
+  CHECK (provenance <> 'extracted' OR source_claim_id IS NOT NULL)
+);
+CREATE INDEX ix_consent_patient ON consent_facts (tenant_id, patient_id, consent_type, effective_at DESC);
+
 -- ─────────────────────────────────────────────────────────────── current state
 -- The one definition of "current": the source event is approved (not superseded), and for
 -- facts that replace each other, the newest fact for the same key wins.
 
+-- One row per patient, assertion and substance. The same allergy is often recorded more than once
+-- (registration, the allergy record, the F2 verification); the verified, then newest, one stands
+-- for all, so a rule fires once per allergy, not once per mention.
 CREATE VIEW current_allergies WITH (security_invoker = true) AS
-SELECT f.* FROM allergy_facts f
+SELECT DISTINCT ON (f.tenant_id, f.patient_id, f.assertion, coalesce(f.substance_concept_id, norm_key(f.substance_text))) f.*
+FROM allergy_facts f
 JOIN timeline_events e ON (e.tenant_id, e.id) = (f.tenant_id, f.source_event_id)
-WHERE e.status = 'approved' AND f.verification <> 'refuted';
+WHERE e.status = 'approved' AND f.verification <> 'refuted'
+ORDER BY f.tenant_id, f.patient_id, f.assertion, coalesce(f.substance_concept_id, norm_key(f.substance_text)),
+         f.verification = 'verified' DESC, f.effective_at DESC, f.id DESC;
+
+CREATE VIEW current_consents WITH (security_invoker = true) AS
+SELECT DISTINCT ON (f.tenant_id, f.patient_id, f.consent_type) f.*
+FROM consent_facts f
+JOIN timeline_events e ON (e.tenant_id, e.id) = (f.tenant_id, f.source_event_id)
+WHERE e.status = 'approved'
+ORDER BY f.tenant_id, f.patient_id, f.consent_type, f.effective_at DESC, f.id DESC;
 
 -- Latest order per visit, context and drug; a stopped drug stays visible with status 'stopped'.
 CREATE VIEW current_medication_orders WITH (security_invoker = true) AS
@@ -582,6 +640,407 @@ INSERT INTO contradiction_rules (code, version, severity, description, replaces)
   ('interaction',           1, 'critical', 'Two active orders whose drugs interact', 'rules.py R4'),
   ('renal_limit',           1, 'critical', 'An active order for a drug whose renal limit is crossed by the latest result', 'rules.py R1 (metformin only)'),
   ('unreviewed_abnormal',   1, 'warning',  'The latest result is abnormal and nobody has reviewed it', 'rules.py R3');
+
+-- ═══════════════════════════════════════════════════════════════ workflow, billing and platform
+-- The tables behind the operational features. Same conventions as above. Status lists are the
+-- values the code writes today (grep of the services and routes, checked against every row the
+-- backend test suite writes; see tools/capture_plugin.py).
+
+-- F15 ward-round tasks. Allowed moves are services/tasks.py TRANSITIONS; the table only holds states.
+CREATE TABLE tasks (
+  tenant_id              varchar(32) NOT NULL,
+  id                     varchar(64) NOT NULL,
+  patient_id             varchar(64) NOT NULL,
+  encounter_id           varchar(64),
+  title                  text        NOT NULL CHECK (btrim(title) <> ''),
+  detail                 text,
+  status                 varchar(12) NOT NULL DEFAULT 'proposed'
+                         CHECK (status IN ('proposed', 'accepted', 'acknowledged', 'in_progress', 'completed', 'cancelled')),
+  priority               varchar(10) NOT NULL DEFAULT 'routine',
+  category               text        NOT NULL DEFAULT 'general',
+  assignee_role          varchar(16) CHECK (assignee_role IN ('senior_doctor', 'junior_doctor', 'nurse')),
+  owner                  text,
+  assigned_to            text,
+  assigned_by            text,
+  assigned_at            timestamptz,
+  acknowledged_by        text,
+  acknowledged_at        timestamptz,
+  due_at                 timestamptz,
+  queue_rank             integer     NOT NULL DEFAULT 0,
+  escalation_level       smallint    NOT NULL DEFAULT 0 CHECK (escalation_level >= 0),
+  escalated_at           timestamptz,
+  escalation_reason      text,
+  source_event_id        varchar(64),       -- the note that proposed it
+  accepted_from_draft_id varchar(64),
+  completion_event_id    varchar(64),       -- the task_completed event
+  completed_at           timestamptz,
+  created_by             text,
+  created_at             timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, id),
+  FOREIGN KEY (tenant_id, patient_id) REFERENCES patients (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, source_event_id, patient_id) REFERENCES timeline_events (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, completion_event_id, patient_id) REFERENCES timeline_events (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, accepted_from_draft_id, patient_id) REFERENCES drafts (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED
+  -- No "completed needs completed_at" rule: the seeded completed task has none, and the code does not promise it.
+);
+CREATE INDEX ix_tasks_queue ON tasks (tenant_id, assignee_role, status, queue_rank);
+CREATE INDEX ix_tasks_patient ON tasks (tenant_id, patient_id, encounter_id, status);
+
+-- F5 alerts (rules.py). Kept until decision C1, which may fold them into findings.
+CREATE TABLE alerts (
+  tenant_id          varchar(32) NOT NULL,
+  id                 varchar(64) NOT NULL,
+  patient_id         varchar(64) NOT NULL,
+  encounter_id       varchar(64),
+  rule_id            varchar(32) NOT NULL,
+  dedupe_key         text        NOT NULL,
+  severity           varchar(10) NOT NULL DEFAULT 'warning',
+  status             varchar(12) NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'acknowledged', 'resolved', 'dismissed')),
+  title              text        NOT NULL,
+  explanation        text,
+  recommended_action text,
+  evidence_event_ids varchar(64)[] NOT NULL DEFAULT '{}',
+  acknowledged_by    text,
+  dismissed_by       text,
+  dismissal_reason   text,
+  dismissal_category text,
+  resolution         text,
+  created_at         timestamptz NOT NULL DEFAULT now(),
+  resolved_at        timestamptz,
+  PRIMARY KEY (tenant_id, id),
+  UNIQUE (tenant_id, dedupe_key),
+  FOREIGN KEY (tenant_id, patient_id) REFERENCES patients (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX ix_alerts_open ON alerts (tenant_id, patient_id, status);
+
+-- F10 investigation requests, F11 referrals, record requests: the live workflow state.
+-- These tables are the authority for "is it still open". order_facts keep what was ordered, from
+-- the events; discharge_pending (queries.sql) reads the status from here, because exporting a
+-- request or matching a record changes this row and writes no event.
+CREATE TABLE investigation_requests (
+  tenant_id           varchar(32) NOT NULL,
+  id                  varchar(64) NOT NULL,
+  patient_id          varchar(64) NOT NULL,
+  encounter_id        varchar(64),
+  request_type        varchar(16) NOT NULL DEFAULT 'laboratory',
+  study               text        NOT NULL,
+  indication          text,
+  diagnosis           text,
+  allergies_to_verify jsonb       NOT NULL DEFAULT '[]',
+  priority            varchar(10) NOT NULL DEFAULT 'routine',
+  instructions        text,
+  status              varchar(10) NOT NULL DEFAULT 'approved' CHECK (status IN ('draft', 'requested', 'approved', 'exported', 'resulted', 'cancelled')),
+  draft_id            varchar(64),
+  source_event_id     varchar(64),
+  approved_by         text,
+  exported_at         timestamptz,
+  created_at          timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, id),
+  FOREIGN KEY (tenant_id, patient_id) REFERENCES patients (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, draft_id, patient_id) REFERENCES drafts (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, source_event_id, patient_id) REFERENCES timeline_events (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX ix_invreq_visit ON investigation_requests (tenant_id, patient_id, encounter_id, status);
+
+CREATE TABLE referrals (
+  tenant_id        varchar(32) NOT NULL,
+  id               varchar(64) NOT NULL,
+  patient_id       varchar(64) NOT NULL,
+  encounter_id     varchar(64),
+  specialty        text        NOT NULL,
+  specialist       text,
+  question         text,
+  history          text,
+  urgency          varchar(10) NOT NULL DEFAULT 'routine',
+  status           varchar(12) NOT NULL DEFAULT 'sent' CHECK (status IN ('queued', 'sent', 'acknowledged', 'completed', 'cancelled')),
+  draft_id         varchar(64),
+  approved_by      text,
+  sent_at          timestamptz,
+  acknowledged_at  timestamptz,
+  completed_at     timestamptz,
+  response_summary text,
+  consult_event_id varchar(64),        -- the referral_consult event with the specialist's answer
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, id),
+  FOREIGN KEY (tenant_id, patient_id) REFERENCES patients (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, draft_id, patient_id) REFERENCES drafts (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, consult_event_id, patient_id) REFERENCES timeline_events (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
+  CHECK (status <> 'completed' OR completed_at IS NOT NULL)
+);
+CREATE INDEX ix_referrals_visit ON referrals (tenant_id, patient_id, encounter_id, status);
+
+CREATE TABLE document_requests (
+  tenant_id           varchar(32) NOT NULL,
+  id                  varchar(64) NOT NULL,
+  patient_id          varchar(64) NOT NULL,
+  encounter_id        varchar(64),
+  request_type        varchar(16) NOT NULL DEFAULT 'records',
+  records_requested   jsonb       NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(records_requested) = 'array'),
+  recipient           text,
+  justification       text,
+  due_at              timestamptz,
+  status              varchar(10) NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'approved', 'sent', 'overdue', 'exported', 'matched', 'cancelled')),
+  matched_document_id varchar(64),
+  draft_id            varchar(64),
+  approved_by         text,
+  created_at          timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, id),
+  FOREIGN KEY (tenant_id, patient_id) REFERENCES patients (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, matched_document_id, patient_id) REFERENCES documents (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, draft_id, patient_id) REFERENCES drafts (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX ix_docreq_visit ON document_requests (tenant_id, patient_id, encounter_id, status);
+
+-- F6 medicine reconciliation: one clinician decision per discrepancy. The decision is also a
+-- reconciliation_decision event, which the projector turns into a medication_facts 'decision'.
+CREATE TABLE f06_reconciliation_decisions (
+  tenant_id      varchar(32) NOT NULL,
+  id             varchar(64) NOT NULL,
+  patient_id     varchar(64) NOT NULL,
+  encounter_id   varchar(64) NOT NULL,
+  discrepancy_id text        NOT NULL,
+  decision       varchar(10) NOT NULL CHECK (decision IN ('continue', 'hold', 'stop', 'change')),
+  note           text        NOT NULL DEFAULT '',
+  decided_by     text        NOT NULL,
+  decided_at     timestamptz NOT NULL DEFAULT now(),
+  fingerprint    text        NOT NULL DEFAULT '',     -- facts the decision was made on; a change reopens the item
+  PRIMARY KEY (tenant_id, id),
+  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX ix_f06_visit ON f06_reconciliation_decisions (tenant_id, patient_id, encounter_id, discrepancy_id, decided_at DESC);
+
+-- ─────────────────────────────────────────────────────────────── billing (F12 claims, F13 leakage)
+-- The hospital's price list. Per tenant: every hospital has its own prices.
+CREATE TABLE tariff_items (
+  tenant_id   varchar(32) NOT NULL REFERENCES tenants (id),
+  code        varchar(32) NOT NULL,
+  description text        NOT NULL,
+  kind        varchar(14) NOT NULL CHECK (kind IN ('procedure', 'medication', 'investigation', 'consult', 'bed_day')),
+  unit_price  numeric(12, 2) NOT NULL DEFAULT 0 CHECK (unit_price >= 0),
+  PRIMARY KEY (tenant_id, code)
+);
+
+-- Money is numeric(12,2), not float: sums of bill lines must be exact.
+CREATE TABLE bill_line_items (
+  tenant_id               varchar(32) NOT NULL,
+  id                      varchar(64) NOT NULL,
+  patient_id              varchar(64) NOT NULL,
+  encounter_id            varchar(64),
+  code                    varchar(32),
+  description             text,
+  amount                  numeric(12, 2) NOT NULL DEFAULT 0,
+  expected_amount         numeric(12, 2),
+  documentation_event_ids varchar(64)[] NOT NULL DEFAULT '{}',
+  billed_at               timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, id),
+  FOREIGN KEY (tenant_id, patient_id) REFERENCES patients (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX ix_bill_visit ON bill_line_items (tenant_id, patient_id, encounter_id, code);
+
+CREATE TABLE claim_reviews (
+  tenant_id    varchar(32) NOT NULL,
+  id           varchar(64) NOT NULL,
+  patient_id   varchar(64) NOT NULL,
+  encounter_id varchar(64),
+  status       varchar(24) NOT NULL DEFAULT 'draft',      -- from claim_prep(): needs_clarification, on_hold ...
+  prepared_at  timestamptz,
+  reviewed_by  text,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, id),
+  FOREIGN KEY (tenant_id, patient_id) REFERENCES patients (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED
+);
+
+-- Usage credits: one account per hospital and an append-only ledger.
+CREATE TABLE credit_account (
+  tenant_id  varchar(32) NOT NULL REFERENCES tenants (id),
+  id         varchar(32) NOT NULL,
+  pack_size  integer     NOT NULL DEFAULT 5000 CHECK (pack_size > 0),
+  balance    integer     NOT NULL CHECK (balance >= 0),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, id)
+);
+
+CREATE TABLE credit_ledger (
+  tenant_id     varchar(32) NOT NULL REFERENCES tenants (id),
+  id            varchar(64) NOT NULL,
+  operation     text        NOT NULL,       -- a key of credits.SCHEDULE, or a top-up
+  units         integer     NOT NULL,
+  balance_after integer     NOT NULL CHECK (balance_after >= 0),
+  feature       varchar(16),
+  mode          varchar(16),
+  llm_call_id   varchar(64),
+  patient_id    varchar(64),                -- no foreign key: an intake is charged before the patient exists
+  actor         text,
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, id)
+);
+CREATE INDEX ix_credit_ledger_time ON credit_ledger (tenant_id, created_at DESC);
+
+-- ─────────────────────────────────────────────────────────────── capture, AI and integration
+-- Intake captures: the recording or document taken at the front desk, before the patient is
+-- registered. Today a meta.json file per capture (services/intake.py); here a row, and the file
+-- itself stays in storage under a relative path. Consent is required for audio (434116c 6.1).
+CREATE TABLE intake_captures (
+  tenant_id     varchar(32) NOT NULL REFERENCES tenants (id),
+  id            varchar(32) NOT NULL CHECK (id ~ '^itk_[0-9a-f]{12}$'),
+  kind          varchar(10) NOT NULL CHECK (kind IN ('audio', 'document')),
+  filename      text,
+  mime          text,
+  path          text CHECK (path IS NULL OR (path ~ '^[A-Za-z0-9_-]+(/[A-Za-z0-9_.-]+)+$' AND path !~ '(^|/)\.+(/|$)')),
+  doc_type      text,
+  status        varchar(10) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'running', 'ready', 'failed', 'used')),
+  fields        jsonb       NOT NULL DEFAULT '{}',     -- name, age, sex, phone, address, allergies, problems read from it
+  method        text,
+  error         text,
+  audio_id      varchar(64),
+  consent_by    text,
+  consent_at    timestamptz,
+  patient_id    varchar(64),                -- set once the capture is used to register a patient
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, id),
+  FOREIGN KEY (tenant_id, patient_id) REFERENCES patients (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
+  CHECK (kind <> 'audio' OR (consent_by IS NOT NULL AND consent_at IS NOT NULL))
+);
+
+-- Asynchronous transcription. A recording made at intake has no patient yet: the code stores
+-- patient_id 'intake:<id>' today; here that is intake_id with patient_id NULL, so the patient key stays real.
+CREATE TABLE transcription_jobs (
+  tenant_id                 varchar(32) NOT NULL,
+  audio_id                  varchar(64) NOT NULL,
+  patient_id                varchar(64),
+  encounter_id              varchar(64),
+  intake_id                 varchar(32),
+  feature                   varchar(8)  NOT NULL DEFAULT 'F1',
+  role                      text,
+  company_id                integer     NOT NULL DEFAULT 1,
+  upload_filename           text        NOT NULL,
+  content_type              text        NOT NULL,
+  submitted_by              text        NOT NULL,
+  job_id                    text,
+  job_status                varchar(10) NOT NULL DEFAULT 'queued' CHECK (job_status IN ('queued', 'running', 'succeeded', 'failed')),
+  job_error                 text,
+  delivery_state            varchar(16) NOT NULL DEFAULT 'pending',
+  delivery_attempts         integer     NOT NULL DEFAULT 0,
+  delivery_last_http_status integer,
+  delivery_last_error       text,
+  delivery_hims_reply       text,
+  delivery_delivered_at     timestamptz,
+  delivery_next_attempt_at  timestamptz,
+  transcript_event_id       varchar(64),
+  draft_id                  varchar(64),
+  note_content              text,
+  needs_review              text,
+  raw_response              text,
+  credit_charged            boolean     NOT NULL DEFAULT false,
+  created_at                timestamptz NOT NULL DEFAULT now(),
+  updated_at                timestamptz NOT NULL DEFAULT now(),
+  callback_received_at      timestamptz,
+  last_status_checked_at    timestamptz,
+  PRIMARY KEY (tenant_id, audio_id),
+  UNIQUE (tenant_id, transcript_event_id),
+  UNIQUE (tenant_id, draft_id),
+  FOREIGN KEY (tenant_id, patient_id) REFERENCES patients (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, intake_id) REFERENCES intake_captures (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, transcript_event_id) REFERENCES timeline_events (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, draft_id) REFERENCES drafts (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
+  CHECK (patient_id IS NOT NULL OR intake_id IS NOT NULL)
+);
+CREATE INDEX ix_transcription_status ON transcription_jobs (tenant_id, job_status, delivery_state);
+
+-- Every model call: prompt version and hash, inputs, outputs, cost. Holds patient text, so it is tenant data.
+CREATE TABLE llm_calls (
+  tenant_id         varchar(32) NOT NULL REFERENCES tenants (id),
+  id                varchar(64) NOT NULL,
+  feature           varchar(16) NOT NULL,
+  prompt_version    text        NOT NULL,
+  prompt_hash       text,
+  model             text,
+  temperature       real,
+  context_hash      text,
+  request_json      jsonb       NOT NULL DEFAULT '{}',
+  response_json     jsonb       NOT NULL DEFAULT '{}',
+  status            varchar(16) NOT NULL DEFAULT 'ok',
+  validation_errors jsonb       NOT NULL DEFAULT '[]',
+  latency_ms        integer     NOT NULL DEFAULT 0,
+  input_tokens      integer     NOT NULL DEFAULT 0,
+  output_tokens     integer     NOT NULL DEFAULT 0,
+  mode              varchar(16) NOT NULL DEFAULT 'cached',
+  created_at        timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, id)
+);
+CREATE INDEX ix_llm_calls_feature ON llm_calls (tenant_id, feature, created_at DESC);
+
+-- Who did what. Append-only in production: the trigger refuses updates and deletes when the
+-- tenant is a production tenant (the demo reset still clears a demo tenant).
+CREATE TABLE audit_entries (
+  tenant_id   varchar(32) NOT NULL REFERENCES tenants (id),
+  id          varchar(64) NOT NULL,
+  actor_type  varchar(12) NOT NULL DEFAULT 'user',
+  actor_name  text,
+  action      text        NOT NULL,
+  entity_type text,
+  entity_id   text,
+  patient_id  varchar(64),                  -- no foreign key: audit outlives what it describes
+  before      jsonb       NOT NULL DEFAULT '{}',
+  after       jsonb       NOT NULL DEFAULT '{}',
+  meta        jsonb       NOT NULL DEFAULT '{}',
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, id)
+);
+CREATE INDEX ix_audit_patient ON audit_entries (tenant_id, patient_id, created_at DESC);
+
+CREATE FUNCTION audit_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF (SELECT environment FROM tenants WHERE id = OLD.tenant_id) = 'production' THEN
+    RAISE EXCEPTION 'audit entries are append-only in production' USING ERRCODE = 'integrity_constraint_violation';
+  END IF;
+  RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+END $$;
+CREATE TRIGGER trg_audit_append_only BEFORE UPDATE OR DELETE ON audit_entries
+  FOR EACH ROW EXECUTE FUNCTION audit_append_only();
+
+-- S17 hospital-system link: what came in, and FHIR resources waiting to go out.
+CREATE TABLE integration_syncs (
+  tenant_id   varchar(32) NOT NULL REFERENCES tenants (id),
+  id          varchar(64) NOT NULL,
+  system      text        NOT NULL,
+  kind        varchar(8)  NOT NULL DEFAULT 'inbound' CHECK (kind IN ('inbound', 'pull')),
+  status      varchar(8)  NOT NULL DEFAULT 'ok' CHECK (status IN ('ok', 'partial', 'failed')),
+  created     integer     NOT NULL DEFAULT 0,
+  skipped     integer     NOT NULL DEFAULT 0,
+  errors      integer     NOT NULL DEFAULT 0,
+  detail      jsonb       NOT NULL DEFAULT '[]',
+  patient_id  varchar(64),
+  started_at  timestamptz NOT NULL DEFAULT now(),
+  finished_at timestamptz,
+  PRIMARY KEY (tenant_id, id)
+);
+
+CREATE TABLE outbound_messages (
+  tenant_id       varchar(32) NOT NULL REFERENCES tenants (id),
+  id              varchar(64) NOT NULL,
+  system          text        NOT NULL DEFAULT 'hospital',
+  resource_type   text        NOT NULL,
+  payload         json        NOT NULL,     -- json, not jsonb: these exact bytes are sent
+  status          varchar(16) NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'sent', 'failed', 'not_configured')),
+  attempts        integer     NOT NULL DEFAULT 0,
+  last_error      text,
+  patient_id      varchar(64),
+  source_event_id varchar(64),
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  sent_at         timestamptz,
+  next_attempt_at timestamptz,
+  PRIMARY KEY (tenant_id, id)
+);
+CREATE INDEX ix_outbound_due ON outbound_messages (tenant_id, status, next_attempt_at) WHERE status IN ('queued', 'failed');
 
 -- ─────────────────────────────────────────────────────────────── row-level security
 -- Every table with tenant_id is visible only to the tenant named in the session setting

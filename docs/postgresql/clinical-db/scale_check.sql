@@ -53,13 +53,25 @@ INSERT INTO order_facts (tenant_id, id, patient_id, encounter_id, source_event_i
                          order_kind, target_text, priority, status, request_ref)
 SELECT tenant_id, c.p || id, c.p || patient_id, c.p || encounter_id, c.p || source_event_id, provenance, projector_version, effective_at,
        order_kind, target_text, priority, status, request_ref FROM order_facts, clone c WHERE patient_id = 'pat_ravi';
+-- The workflow tables, which discharge_pending reads for open requests.
+INSERT INTO investigation_requests (tenant_id, id, patient_id, encounter_id, request_type, study, priority, status, created_at)
+SELECT tenant_id, c.p || id, c.p || patient_id, c.p || encounter_id, request_type, study, priority, status, created_at
+FROM investigation_requests, clone c WHERE patient_id = 'pat_ravi';
+INSERT INTO referrals (tenant_id, id, patient_id, encounter_id, specialty, urgency, status, sent_at, created_at)
+SELECT tenant_id, c.p || id, c.p || patient_id, c.p || encounter_id, specialty, urgency, status, sent_at, created_at
+FROM referrals, clone c WHERE patient_id = 'pat_ravi';
+INSERT INTO document_requests (tenant_id, id, patient_id, encounter_id, request_type, records_requested, due_at, status, created_at)
+SELECT tenant_id, c.p || id, c.p || patient_id, c.p || encounter_id, request_type, records_requested, due_at, status, created_at
+FROM document_requests, clone c WHERE patient_id = 'pat_ravi';
 ANALYZE;
 
 \echo 'row counts'
 SELECT 'timeline_events' AS t, count(*) FROM timeline_events UNION ALL
 SELECT 'all fact tables', (SELECT count(*) FROM allergy_facts) + (SELECT count(*) FROM medication_facts) + (SELECT count(*) FROM condition_facts)
   + (SELECT count(*) FROM observation_facts) + (SELECT count(*) FROM procedure_facts) + (SELECT count(*) FROM order_facts) UNION ALL
-SELECT 'note_claims', count(*) FROM note_claims;
+SELECT 'note_claims', count(*) FROM note_claims UNION ALL
+SELECT 'request rows (3 workflow tables)', (SELECT count(*) FROM investigation_requests) + (SELECT count(*) FROM referrals)
+  + (SELECT count(*) FROM document_requests);
 
 \timing on
 \echo 'per-patient queries on one cloned patient (the shape every page load uses)'
