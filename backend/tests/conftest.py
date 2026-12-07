@@ -18,6 +18,11 @@ os.environ["MEDIBYTES_BACKGROUND"] = "0"
 # Scenario clock: tests are written against the fixed demo time.
 os.environ["MEDIBYTES_CLOCK"] = "demo"
 os.environ.pop("OPENAI_BASE_URL", None)
+# Hospital system link (SEC-04): a test-only key hash and feed name, never the real .env values.
+from .helpers import TEST_INTEGRATION_KEY_SHA256, TEST_INTEGRATION_SYSTEMS  # noqa: E402
+
+os.environ["MEDIBYTES_INTEGRATION_KEY_SHA256"] = TEST_INTEGRATION_KEY_SHA256
+os.environ["MEDIBYTES_INTEGRATION_SYSTEMS"] = TEST_INTEGRATION_SYSTEMS
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402

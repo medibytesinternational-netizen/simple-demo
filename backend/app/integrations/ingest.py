@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from ..db import utcnow
 from ..models import Encounter, Patient, TimelineEvent
 from ..models_ext.s17_integration import IntegrationSync
+from ..services.identity import User
 from ..services.rules import evaluate_rules
 from ..services.timeline import add_audit, add_event, get_state, new_id
 from .fhir import bundle_to_events, source_label
@@ -51,10 +52,18 @@ def ingest_bundle(
     mrn: str | None = None,
     kind: str = "inbound",
     extra_errors: list[dict[str, str]] | None = None,
+    *,
+    actor: User,
 ) -> dict[str, Any]:
-    """Create timeline events for a FHIR Bundle. Returns counts plus per-resource details."""
+    """Create timeline events for a FHIR Bundle. Returns counts plus per-resource details.
+
+    ``actor`` is the server-side identity of the link (never taken from the request body): it is
+    the author, approver and audit actor. ``system`` is only the feed name, kept as the source
+    (``fhir:<system>``) and in external ids so duplicate detection matches earlier ingests.
+    """
     started = utcnow()
-    actor = f"{system} (FHIR)"
+    author = f"{actor.name} (FHIR)"
+    audit_meta = {"actor_id": actor.id, "feed": system}
     source = source_label(system)
     mapped = bundle_to_events(bundle, system, mrn)
     details: list[dict[str, Any]] = []
@@ -117,19 +126,19 @@ def ingest_bundle(
                 payload=item["payload"],
                 source=source,
                 author_type="system",
-                author_name=actor,
+                author_name=author,
                 status="approved",
                 occurred_at=occurred,
-                approved_by=actor,
+                approved_by=author,
                 supersedes_event_id=supersedes.id if supersedes else None,
             )
             if supersedes is not None and supersedes.status == "approved":
                 supersedes.status = "superseded"
             events_for(patient).setdefault(item["external_id"], []).append(event)
             add_audit(db, "fhir_event_ingested", "timeline_event", event.id, patient.id,
-                      actor_type="system", actor_name=actor,
+                      actor_type="system", actor_name=author,
                       after={"type": event.type, "title": event.title},
-                      meta={"external_id": item["external_id"], "version": item["version"],
+                      meta={**audit_meta, "external_id": item["external_id"], "version": item["version"],
                             "supersedes": supersedes.id if supersedes else None})
         changed = event is not None
         if effects.get("allergy"):
@@ -144,8 +153,8 @@ def ingest_bundle(
                 continue
             patient.problems = updated
             add_audit(db, "fhir_problem_added", "patient", patient.id, patient.id, actor_type="system",
-                      actor_name=actor, after={"problem": effects["problem"]},
-                      meta={"external_id": item["external_id"]})
+                      actor_name=author, after={"problem": effects["problem"]},
+                      meta={**audit_meta, "external_id": item["external_id"]})
             changed = True
         if changed:
             created += 1
@@ -181,8 +190,8 @@ def ingest_bundle(
         )
     )
     add_audit(db, "fhir_ingest", "integration", system, next(iter(touched), None), actor_type="system",
-              actor_name=actor, after={"created": created, "skipped": len(skipped), "errors": len(errors)},
-              meta={"kind": kind})
+              actor_name=author, after={"created": created, "skipped": len(skipped), "errors": len(errors)},
+              meta={**audit_meta, "kind": kind})
     db.flush()
     return {
         "created": created,

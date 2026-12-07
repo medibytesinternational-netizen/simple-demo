@@ -47,6 +47,14 @@ class Settings:
         "MEDIBYTES_BASE_URL", "https://product-production-b091.up.railway.app"
     )
     medibytes_timeout_seconds: float = _positive_float(os.getenv("MEDIBYTES_TIMEOUT_SECONDS"), 120.0)
+    # Hospital system link (SEC-04). The SHA-256 (hex) of the key it sends in X-System-Key; the key
+    # itself is never stored here. Empty or malformed: the integration routes refuse every request.
+    integration_key_sha256: str = os.getenv("MEDIBYTES_INTEGRATION_KEY_SHA256", "").strip().lower()
+    # Feed names the link may send as `system` on POST /api/ingest/fhir (comma-separated, exact match).
+    # Empty: every HTTP ingest is refused.
+    integration_systems: tuple[str, ...] = tuple(
+        name.strip() for name in os.getenv("MEDIBYTES_INTEGRATION_SYSTEMS", "").split(",") if name.strip()
+    )
     demo_user: str = "Dr. Meera Shah"
     demo_role: str = "Attending physician"
 

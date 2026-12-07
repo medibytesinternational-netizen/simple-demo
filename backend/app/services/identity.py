@@ -7,15 +7,21 @@ doctor, Junior doctor and Nurse; the last three work the tasks given to their ro
 is Ravi.
 
 ``ingest`` belongs to a system actor (the hospital system link). It is not selectable and is
-not a person: it is chosen by the ``X-System-Id`` header on the ingest routes only.
+not a person: it is named by the ``X-System-Id`` header on the integration routes only, and must
+prove itself with the secret key in ``X-System-Key`` (checked against a configured SHA-256 hash).
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import re
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 
 from fastapi import HTTPException, Request
+
+from .. import config
 
 
 @dataclass(frozen=True)
@@ -45,9 +51,12 @@ DEFAULT_PATIENT_ID = "pat_ravi"
 # System actors are not people and cannot be named in X-User-Id.
 SYSTEM_ROLE = "integration"
 SYSTEM_ACTOR_HEADER = "x-system-id"
+SYSTEM_KEY_HEADER = "x-system-key"
 SYSTEM_ACTORS = {
     "sys_hms": User("sys_hms", "Hospital system link", SYSTEM_ROLE, "/dashboard"),
 }
+HOSPITAL_LINK = SYSTEM_ACTORS["sys_hms"]
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 
 # action -> roles allowed. Every action is the doctor's, except ingest, which is the system's.
 PERMISSIONS: dict[str, set[str]] = {
@@ -144,11 +153,31 @@ def can(action: str, user: User | None = None) -> bool:
     return (user or acting_user()).role in PERMISSIONS[action]
 
 
+def authenticate_system(request: Request, action: str) -> User:
+    """The system actor named by ``X-System-Id``, proven by the key in ``X-System-Key``.
+
+    Fails closed: with no valid key hash configured every request is refused (403), and there is
+    no demo bypass. An unknown system id is 403; a missing or wrong key is 401. ``X-User-Id`` is
+    never consulted, so a person's header can neither help nor hinder a system request.
+    """
+    expected = config.settings.integration_key_sha256
+    if not _SHA256_HEX.fullmatch(expected or ""):
+        raise HTTPException(403, "The hospital system link is not configured")
+    actor = SYSTEM_ACTORS.get(request.headers.get(SYSTEM_ACTOR_HEADER) or "")
+    if not actor:
+        raise HTTPException(403, f"Only the hospital system link may {action.replace('_', ' ')}")
+    key = request.headers.get(SYSTEM_KEY_HEADER) or ""
+    presented = hashlib.sha256(key.encode("utf-8")).hexdigest()
+    if not key or not hmac.compare_digest(presented, expected):
+        raise HTTPException(401, "The hospital system link key is missing or not valid")
+    return actor
+
+
 def require(action: str):
     """Route dependency: 403 unless the actor may do ``action``.
 
     One decorator for every route, so a later role can be added without touching routes.
-    Actions held by the system role are checked against ``X-System-Id`` instead of the user.
+    Actions held by the system role are checked by ``authenticate_system`` instead of the user.
     """
     if action not in PERMISSIONS:
         raise KeyError(f"Unknown action {action}")
@@ -156,10 +185,7 @@ def require(action: str):
 
     def check(request: Request) -> User:
         if system_only:
-            actor = SYSTEM_ACTORS.get(request.headers.get(SYSTEM_ACTOR_HEADER) or "")
-            if not actor:
-                raise HTTPException(403, f"Only the hospital system link may {action.replace('_', ' ')}")
-            return actor
+            return authenticate_system(request, action)
         user = acting_user()
         if user.role not in PERMISSIONS[action]:
             raise HTTPException(403, f"{user.name} ({user.role}) may not {action.replace('_', ' ')}")

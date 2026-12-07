@@ -9,7 +9,15 @@ from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
+import hashlib
+
 import httpx
+
+# SEC-04: the hospital system link's key for tests only (conftest configures its hash and feed name).
+TEST_INTEGRATION_KEY = "test-only-hospital-link-key"
+TEST_INTEGRATION_KEY_SHA256 = hashlib.sha256(TEST_INTEGRATION_KEY.encode("utf-8")).hexdigest()
+TEST_INTEGRATION_SYSTEMS = "demo-hms"
+SYSTEM_HEADERS = {"X-System-Id": "sys_hms", "X-System-Key": TEST_INTEGRATION_KEY}
 
 ASTHMA = (
     "Doctor: Good morning, what brings you in today?\n"

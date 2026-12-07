@@ -8,25 +8,30 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from .. import config
 from ..db import get_db
 from ..integrations import outbox
 from ..integrations.ingest import ingest_bundle
-from ..services.identity import require
+from ..services.identity import User, require
 
 router = APIRouter()
 
 
 class FhirIngestRequest(BaseModel):
-    system: str = Field(min_length=1, max_length=80)
+    system: str = Field(min_length=1, max_length=80)  # feed name; must be in MEDIBYTES_INTEGRATION_SYSTEMS
     bundle: dict[str, Any]
     mrn: str | None = None  # only for a bundle that has no Patient resource
 
 
-@router.post("/ingest/fhir", dependencies=[Depends(require("ingest"))])
-def ingest_fhir(body: FhirIngestRequest, db: Session = Depends(get_db)):
+@router.post("/ingest/fhir")
+def ingest_fhir(body: FhirIngestRequest, actor: User = Depends(require("ingest")), db: Session = Depends(get_db)):
+    system = body.system.strip()
+    # The feed name becomes the stored source (fhir:<name>), so only configured names are accepted.
+    if system not in config.settings.integration_systems:
+        raise HTTPException(403, "This feed name is not allowed for the hospital system link")
     if body.bundle.get("resourceType") != "Bundle":
         raise HTTPException(400, "The body must contain a FHIR Bundle")
-    result = ingest_bundle(db, body.system.strip(), body.bundle, body.mrn)
+    result = ingest_bundle(db, system, body.bundle, body.mrn, actor=actor)
     db.commit()
     return result
 

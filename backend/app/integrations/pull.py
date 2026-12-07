@@ -20,6 +20,7 @@ from urllib.parse import quote, urlsplit
 
 from sqlalchemy.orm import Session
 
+from ..services.identity import HOSPITAL_LINK
 from .ingest import ingest_bundle
 from .outbox import _NoRedirect
 
@@ -77,7 +78,7 @@ def _failed(db: Session, system: str, reason: str, resource: str) -> dict[str, A
     """Record a pull that brought nothing in, so the status banner can say so."""
     empty: dict[str, Any] = {"resourceType": "Bundle", "type": "collection", "entry": []}
     return ingest_bundle(db, system, empty, None, kind="pull",
-                         extra_errors=[{"resource": resource, "reason": reason}])
+                         extra_errors=[{"resource": resource, "reason": reason}], actor=HOSPITAL_LINK)
 
 
 def pull(db: Session, base: str, mrn: str, system: str | None = None, fetch: Fetch | None = None) -> dict[str, Any]:
@@ -101,7 +102,8 @@ def pull(db: Session, base: str, mrn: str, system: str | None = None, fetch: Fet
     except PullError as exc:
         return _failed(db, system, str(exc), search)
     bundle = {"resourceType": "Bundle", "type": "collection", "entry": entries}
-    return ingest_bundle(db, system, bundle, None, kind="pull")
+    # Operator-run on the server: the same server-side identity as the HTTP link, no key or feed list.
+    return ingest_bundle(db, system, bundle, None, kind="pull", actor=HOSPITAL_LINK)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -17,6 +17,8 @@ from app.db import SessionLocal, utcnow
 from app.models import Task
 from app.services import identity
 
+from .helpers import SYSTEM_HEADERS
+
 REMOVED = ["u_dev", "u_billing", "u_mgmt", "u_hms"]
 ROUTES = Path(identity.__file__).resolve().parents[1] / "routes"
 SHELL = Path(__file__).resolve().parents[2] / "frontend" / "src" / "components" / "Shell.tsx"
@@ -84,10 +86,13 @@ def test_ingest_belongs_to_the_system_link_not_the_doctor(client):
     assert client.post("/api/ingest/fhir", json=body).status_code == 403
     assert client.post("/api/ingest/fhir", json=body, headers={"X-User-Id": "u_meera"}).status_code == 403
     assert client.post("/api/ingest/fhir", json=body, headers={"X-System-Id": "sys_nobody"}).status_code == 403
-    # With the system actor the request passes the permission check and is judged on its body.
-    assert client.post("/api/ingest/fhir", json=body, headers={"X-System-Id": "sys_hms"}).status_code == 400
+    # Naming the system actor is not enough: it must also send its key (SEC-04).
+    assert client.post("/api/ingest/fhir", json=body, headers={"X-System-Id": "sys_hms"}).status_code == 401
+    # With the system actor and its key the request passes the permission check and is judged on its body.
+    assert client.post("/api/ingest/fhir", json=body, headers=SYSTEM_HEADERS).status_code == 400
     assert client.post("/api/integrations/outbox/retry").status_code == 403
-    assert client.post("/api/integrations/outbox/retry", headers={"X-System-Id": "sys_hms"}).status_code == 200
+    assert client.post("/api/integrations/outbox/retry", headers={"X-System-Id": "sys_hms"}).status_code == 401
+    assert client.post("/api/integrations/outbox/retry", headers=SYSTEM_HEADERS).status_code == 200
 
 
 def test_the_system_actor_is_not_a_selectable_user():
