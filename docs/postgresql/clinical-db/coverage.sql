@@ -1,6 +1,6 @@
 -- Coverage check: everything the backend test suite writes, across every feature, loads into this
 -- schema and turns into the rows the design promises. One tenant per test.
---   1. backend: pytest -p capture_plugin   (tools/capture_plugin.py; writes final.json, each test's final database)
+--   1. from backend/: PYTHONPATH=../docs/postgresql/clinical-db/tools pytest -p capture_plugin   (writes final.json, each test's final database)
 --   2. python tools/project.py --capture final.json > load_capture.sql
 --   3. psql -f schema.sql -f queries.sql -f load_capture.sql   (count the ERROR lines: expected 0)
 --   4. psql -v tests=<number of tests> -f coverage.sql          (as the owner, which sees every tenant)
