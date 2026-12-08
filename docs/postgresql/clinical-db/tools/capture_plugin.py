@@ -13,7 +13,10 @@ import os
 from sqlalchemy import event, inspect
 from sqlalchemy.orm import Session
 
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "capture.json")
+OUT = os.path.join(
+    os.environ.get("MEDIBYTES_CAPTURE_DIR", os.path.dirname(os.path.abspath(__file__))),
+    "capture.json",
+)
 _current = ["<collect>"]
 _data: dict = {}
 
@@ -73,6 +76,7 @@ def pytest_runtest_teardown(item):
 
 
 def pytest_sessionfinish(session, exitstatus):
+    os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as fh:
         json.dump(_data, fh, default=str)
     with open(OUT.replace("capture.json", "final.json"), "w", encoding="utf-8") as fh:

@@ -17,6 +17,8 @@ from dataclasses import dataclass
 
 from fastapi import HTTPException, Request
 
+from ..config import settings
+
 
 @dataclass(frozen=True)
 class User:
@@ -48,6 +50,62 @@ SYSTEM_ACTOR_HEADER = "x-system-id"
 SYSTEM_ACTORS = {
     "sys_hms": User("sys_hms", "Hospital system link", SYSTEM_ROLE, "/dashboard"),
 }
+
+
+def _home_for(role: str) -> str:
+    return "/timeline" if role == "doctor" else "/dashboard" if role == SYSTEM_ROLE else "/tasks"
+
+
+def seed_database_users() -> None:
+    """Seed the approved starter directory once; PostgreSQL becomes the runtime source."""
+    if not settings.clinical_pg_schema:
+        return
+    from ..db import SessionLocal
+    from ..models import StaffUser
+
+    rows = [*USERS, *SYSTEM_ACTORS.values()]
+    with SessionLocal() as db:
+        for person in rows:
+            current = db.get(StaffUser, person.id)
+            if current is None:
+                current = StaffUser(
+                    tenant_id=settings.tenant_id,
+                    id=person.id,
+                    display_name=person.name,
+                    role=person.role,
+                    is_person=person.role != SYSTEM_ROLE,
+                    is_active=True,
+                )
+                db.add(current)
+            else:
+                current.display_name = person.name
+                current.role = person.role
+                current.is_person = person.role != SYSTEM_ROLE
+                current.is_active = True
+        db.commit()
+
+
+def load_database_users() -> None:
+    """Refresh the in-process directory from the tenant's users table."""
+    if not settings.clinical_pg_schema:
+        return
+    from sqlalchemy import select
+
+    from ..db import SessionLocal
+    from ..models import StaffUser
+
+    with SessionLocal() as db:
+        rows = list(db.scalars(select(StaffUser).where(StaffUser.is_active.is_(True))))
+    loaded = [
+        User(row.id, row.display_name, row.role, _home_for(row.role))
+        for row in rows
+        if row.is_person
+    ]
+    USERS[:] = loaded
+    DIRECTORY.clear()
+    DIRECTORY.update({user.id: user for user in loaded})
+    TASK_ASSIGNEES.clear()
+    TASK_ASSIGNEES.update({user.role: user for user in loaded if user.role in TASK_ROLES})
 
 # action -> roles allowed. Every action is the doctor's, except ingest, which is the system's.
 PERMISSIONS: dict[str, set[str]] = {

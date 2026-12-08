@@ -719,16 +719,19 @@ def repair_event_order(db: Session) -> int:
     Only entries the running app timed "now" (occurred_at within a second of created_at, with
     sub-second precision) are moved, and only forward, to just after the app entry before them.
     Seeded history is never touched. Dated entries (a lab's collection
-    date, a report's date) keep their date. Uses SQLite's insertion order. Returns entries moved.
+    date, a report's date) keep their date. Uses each database's physical row order as its local
+    insertion order: SQLite rowid or PostgreSQL ctid. Returns entries moved.
     """
     from datetime import timedelta
 
     from sqlalchemy import text
 
-    if db.get_bind().dialect.name != "sqlite":
+    dialect = db.get_bind().dialect.name
+    order_key = {"sqlite": "rowid", "postgresql": "ctid"}.get(dialect)
+    if order_key is None:
         return 0
     rows = db.execute(text(
-        "SELECT id, patient_id, occurred_at, created_at FROM timeline_events ORDER BY patient_id, rowid"
+        f"SELECT id, patient_id, occurred_at, created_at FROM timeline_events ORDER BY patient_id, {order_key}"
     )).all()
     moved = 0
     latest: dict[str, datetime] = {}

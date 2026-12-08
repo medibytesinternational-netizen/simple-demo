@@ -18,7 +18,8 @@ from ..services import credits, intake
 from ..services.context import create_transcript_event
 from ..services.drafts import create_draft
 from ..services.ocr import new_document, run_ocr
-from ..services.identity import DIRECTORY, PERMISSIONS, USERS, acting_name, acting_user, require
+from ..services import identity
+from ..services.identity import DIRECTORY, PERMISSIONS, acting_name, acting_user, require
 from ..services.timeline import add_audit, add_event, new_id
 from ..services.medibytes_note import format_note_sections, note_segments
 from ..services.report_templates import generate_report_template
@@ -60,7 +61,7 @@ def allowed_actions(user=None) -> list[str]:
 
 @router.get("/users")
 def users():
-    return {"users": [user_dict(user) for user in USERS], "acting": user_dict(acting_user())}
+    return {"users": [user_dict(user) for user in identity.USERS], "acting": user_dict(acting_user())}
 
 
 @router.get("/patients")

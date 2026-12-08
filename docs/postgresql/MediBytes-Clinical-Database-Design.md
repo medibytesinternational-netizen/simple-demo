@@ -1,6 +1,6 @@
 # MediBytes Database Design: the whole product, from registration to discharge
 
-**Document type:** design for team-lead review. No application code has been changed.
+**Document type:** reviewed design. Decisions C1–C13 were approved for implementation on 2026-12-08.
 **Scope:** every feature (registration and intake, F1–F16, S17) and every piece of data it stores. Each clinical note is also stored as structured facts, so the discharge summary and contradiction checks become queries.
 **What has been run:** on a throw-away PostgreSQL 18.7 database, the schema, the queries and the checks in [`clinical-db/`](clinical-db/) were run in three ways:
 - against today's code on the seeded patient;
@@ -42,7 +42,7 @@ Contradiction rules and discharge sections become SQL views. Every table that be
   - The six rules find today's contradictions and alerts R1–R6, citing the same evidence events. One rule also cites the allergy record.
   - Current medicines match `get_state()`.
   - The discharge pending list finds four items. Today's F9 finds one; it misses the open renal ultrasound, the sent nephrology referral and the overdue pre-authorisation letter.
-- **Every feature:** the data from 750 of the 753 backend tests loads completely, one hospital per test. The other 3 are rightly refused: they plant rows for a patient that does not exist. All 35 event types the code can write are handled. Section 14.1 has the details.
+- **Every feature:** the data from 750 of the 753 backend tests loads completely, one hospital per test. The other 3 are rightly refused: they plant rows for a patient that does not exist. All 36 event types the code can write are handled. Section 14.1 has the details.
 - **At scale:** with 20,000 patients (760k events, 1.0M facts), each per-patient query takes 1–61 ms (section 14.2).
 
 **The rules match today's code on the seed because the seed records the metformin hold as a structured plan action.** On real notes a plan is often written only as text. The hold rule then needs the extraction step (decision C2), and the Python phrase matcher stays until it exists (section 12).
@@ -340,7 +340,7 @@ All sections are filtered by visit. This removes two problems:
 - a fact handler;
 - record-only, where another table holds the state or the event is a file.
 
-An unknown type stops the projector. `tools/coverage.py` reads the backend code for every type it can write and fails if one is missing. Today it finds 35 types, and all are listed.
+An unknown type stops the projector. `tools/coverage.py` reads the backend code for every type it can write and fails if one is missing. Today it finds 36 types, and all are listed.
 
 | Event type | Rows produced |
 |---|---|
@@ -477,7 +477,7 @@ Run on 2026-12-07 on a throw-away `postgres:18` container (PostgreSQL 18.7).
   - a recording made before registration is stored against its intake capture;
   - no allergy rule fires twice for one allergy;
   - every rule and discharge view runs across all 750 hospitals.
-- **`tools/coverage.py` finds 35 event types in the backend code, and every one is in the projector's registry.** The tests write 31 of them; `patient_lists_import` is the migration's own. The other 4 are the approved F6, F7, F12 and F13 notes (see Not verified).
+- **`tools/coverage.py` finds 36 event types in the backend code, and every one is in the projector's registry.** The tests write 31 of them; `patient_lists_import` is the migration's own. The other 5 are the approved F6, F7, F12 and F13 notes and the append-only `result_review` event (see Not verified).
 
 **What the first run found and the schema now handles.** Each item came from real rows:
 - a `claim_reviews` status longer than the first column allowed (`needs_clarification`);
@@ -512,9 +512,11 @@ Run on 2026-12-07 on a throw-away `postgres:18` container (PostgreSQL 18.7).
 - Notes where a plan or allergy statement exists only as text. The seed has the structured fields, so the 6-of-6 match does not show how the rules behave on text-only notes.
 - Concurrency, partitioning and replicas (phase 2).
 
-## 15. Open decisions for the team lead
+## 15. Decisions confirmed for implementation
 
-| # | Decision | Why it matters | Proposed |
+The project lead approved every proposed answer below on 2026-12-08. The choices are recorded here so the schema and implementation stay aligned.
+
+| # | Decision | Why it matters | Agreed |
 |---|---|---|---|
 | C1 | Should `findings` replace `alerts` and the F6 discrepancy decisions? | One lifecycle for every detected problem, or three | Yes, in M2, after a period of shadow comparison |
 | C2 | Who confirms facts extracted from free-text claims, and in which screen? | Unconfirmed extracted facts are ignored by the rules, so plans written only as text are not checked | Clinician confirms in the draft review screen before signing |

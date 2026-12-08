@@ -1,7 +1,12 @@
 from datetime import datetime
+from pathlib import Path, PurePosixPath
 
-from sqlalchemy import create_engine
-from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy import JSON as SQLJSON
+from sqlalchemy import Column, DateTime as SQLDateTime, String, Text, create_engine, event, text
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from sqlalchemy.types import TypeDecorator
+from zoneinfo import ZoneInfo
 
 from . import clock
 from .config import settings
@@ -12,16 +17,120 @@ def utcnow() -> datetime:
 
 
 class Base(DeclarativeBase):
-    pass
+    # PostgreSQL uses tenant-scoped composite identities. SQLite remains on its current
+    # schema during the transition and keeps the existing single-column keys.
+    if settings.database_url.startswith("postgresql+psycopg://"):
+        tenant_id = Column(String(32), primary_key=True, default=lambda: settings.tenant_id)
 
 
-engine = create_engine(
-    settings.database_url,
-    connect_args={"check_same_thread": False}
-    if settings.database_url.startswith("sqlite")
-    else {},
+@event.listens_for(Base, "init", propagate=True)
+def _set_default_tenant(target, args, kwargs) -> None:
+    if settings.database_url.startswith("postgresql+psycopg://") and hasattr(target, "tenant_id"):
+        kwargs.setdefault("tenant_id", settings.tenant_id)
+
+
+JSONType = SQLJSON().with_variant(JSONB(), "postgresql")
+RawJSONType = SQLJSON()
+TextArrayType = ARRAY(Text()).with_variant(SQLJSON(), "sqlite")
+
+
+class ClinicalDateTime(TypeDecorator):
+    """Store an instant in PostgreSQL and present it in the configured tenant wall time."""
+
+    impl = SQLDateTime(timezone=True)
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        if value is None:
+            return None
+        if dialect.name != "postgresql":
+            return value
+        zone = ZoneInfo(settings.tenant_timezone)
+        if value.tzinfo is None:
+            return value.replace(tzinfo=zone)
+        return value.astimezone(zone)
+
+    def process_result_value(self, value, dialect):
+        if value is None or dialect.name != "postgresql" or value.tzinfo is None:
+            return value
+        return value.astimezone(ZoneInfo(settings.tenant_timezone)).replace(tzinfo=None)
+
+
+DateTimeType = ClinicalDateTime()
+
+
+class RelativeFilePath(TypeDecorator):
+    """Store upload paths relative to UPLOADS_DIR in the clinical PostgreSQL schema."""
+
+    impl = String
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        if value is None or value == "":
+            return None if dialect.name == "postgresql" and settings.clinical_pg_schema else value
+        if dialect.name != "postgresql" or not settings.clinical_pg_schema:
+            return value
+        candidate = Path(value)
+        if candidate.is_absolute():
+            uploads_root = settings.uploads_dir.resolve()
+            try:
+                candidate = candidate.resolve(strict=False).relative_to(uploads_root)
+            except ValueError:
+                raise ValueError("Uploaded file path must stay inside UPLOADS_DIR") from None
+        relative = PurePosixPath(candidate.as_posix())
+        if relative.is_absolute() or any(part in {"", ".", ".."} for part in relative.parts):
+            raise ValueError("Uploaded file path must be a safe relative path")
+        return relative.as_posix()
+
+    def process_result_value(self, value, dialect):
+        if not value or dialect.name != "postgresql" or not settings.clinical_pg_schema:
+            return value
+        return str((settings.uploads_dir / value).resolve(strict=False))
+
+
+RelativeFilePathType = RelativeFilePath()
+
+
+class TenantSession(Session):
+    def get(self, entity, ident, **kwargs):
+        """Keep existing id-only call sites working for the configured single tenant."""
+        if settings.database_url.startswith("postgresql+psycopg://") and not isinstance(ident, (tuple, list, dict)):
+            from sqlalchemy import inspect
+
+            mapper = inspect(entity)
+            if len(mapper.primary_key) == 2 and any(column.name == "tenant_id" for column in mapper.primary_key):
+                ident = tuple(
+                    settings.tenant_id if column.name == "tenant_id" else ident
+                    for column in mapper.primary_key
+                )
+        return super().get(entity, ident, **kwargs)
+
+
+_is_sqlite = settings.database_url.startswith("sqlite")
+_engine_options = {
+    "connect_args": {"check_same_thread": False} if _is_sqlite else {},
+    "pool_pre_ping": not _is_sqlite,
+}
+if settings.database_url.startswith("postgresql+psycopg://"):
+    _engine_options.update(
+        pool_size=settings.database_pool_size,
+        max_overflow=settings.database_max_overflow,
+        pool_timeout=30,
+    )
+
+engine = create_engine(settings.database_url, **_engine_options)
+SessionLocal = sessionmaker(
+    bind=engine, class_=TenantSession, autoflush=False, autocommit=False, expire_on_commit=False
 )
-SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+
+
+@event.listens_for(TenantSession, "after_begin")
+def _set_local_tenant(session, transaction, connection) -> None:
+    if settings.clinical_pg_schema and connection.dialect.name == "postgresql":
+        connection.execute(
+            text("SELECT set_config('app.tenant_id', :tenant_id, true)"),
+            {"tenant_id": settings.tenant_id},
+        )
 
 
 def get_db():
@@ -97,6 +206,25 @@ def _ensure_sqlite_columns() -> None:
 
 def init_db() -> None:
     from . import models, models_ext  # noqa: F401
+
+    if settings.clinical_pg_schema:
+        from .db_migrations import upgrade_clinical_schema
+
+        upgrade_clinical_schema()
+        with engine.begin() as connection:
+            connection.execute(
+                text("""
+                    INSERT INTO tenants (id, name, timezone, environment)
+                    VALUES (:tenant_id, 'MediBytes Demo Hospital', 'Asia/Kolkata', 'demo')
+                    ON CONFLICT (id) DO NOTHING
+                """),
+                {"tenant_id": settings.tenant_id},
+            )
+        from .services import identity
+
+        identity.seed_database_users()
+        identity.load_database_users()
+        return
 
     Base.metadata.create_all(bind=engine)
     _ensure_sqlite_columns()

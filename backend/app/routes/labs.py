@@ -6,14 +6,16 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
+from ..config import settings
+from ..db import get_db, utcnow
 from ..services.identity import require
 from ..services.identity import acting_name
-from ..db import get_db, utcnow
 from ..models import (
     Alert,
 )
 from ..services.timeline import (
     add_audit,
+    add_event,
     event_to_dict,
     get_event,
 )
@@ -40,8 +42,26 @@ def review_lab(event_id: str, db: Session = Depends(get_db)):
     if event.type != "lab_result":
         raise HTTPException(400, "Event is not a laboratory result")
     before = dict(event.payload or {})
-    event.payload = {**before, "review_status": "reviewed"}
-    flag_modified(event, "payload")
+    if settings.clinical_pg_schema:
+        add_event(
+            db,
+            patient_id=event.patient_id,
+            encounter_id=event.encounter_id,
+            type="result_review",
+            subtype="lab",
+            title=f"Reviewed {before.get('name') or 'laboratory result'}",
+            payload={"reviewed_event_id": event.id, "review_status": "reviewed"},
+            source="result_review",
+            author_type="human",
+            author_name=acting_name(),
+            approved_by=acting_name(),
+        )
+        reviewed_event = event_to_dict(event)
+        reviewed_event["payload"] = {**before, "review_status": "reviewed"}
+    else:
+        event.payload = {**before, "review_status": "reviewed"}
+        flag_modified(event, "payload")
+        reviewed_event = event_to_dict(event)
     add_audit(
         db,
         "lab_reviewed",
@@ -77,4 +97,4 @@ def review_lab(event_id: str, db: Session = Depends(get_db)):
                 after={"reason": "Result reviewed", "lab_event_id": event.id},
             )
     db.commit()
-    return {"event": event_to_dict(event)}
+    return {"event": reviewed_event}

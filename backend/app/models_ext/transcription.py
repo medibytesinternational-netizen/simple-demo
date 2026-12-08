@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from sqlalchemy import Boolean, Column, DateTime, Integer, String, Text
+from sqlalchemy import Boolean, Column, Integer, String, Text
 
-from ..db import Base, utcnow
+from ..db import Base, DateTimeType as DateTime, utcnow
 from . import resettable
 
 

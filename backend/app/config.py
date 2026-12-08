@@ -23,6 +23,26 @@ def _positive_float(value: str | None, default: float) -> float:
         return default
 
 
+def _positive_int(value: str | None, default: int) -> int:
+    try:
+        parsed = int(value or default)
+        return parsed if parsed > 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _database_url() -> str:
+    """Normalize PostgreSQL URLs to the explicit psycopg 3 SQLAlchemy driver."""
+    value = os.getenv("DATABASE_URL")
+    if not value:
+        return f"sqlite:///{(BASE_DIR / 'medibytes.db').as_posix()}"
+    if value.startswith("postgres://"):
+        return "postgresql+psycopg://" + value[len("postgres://") :]
+    if value.startswith("postgresql://"):
+        return "postgresql+psycopg://" + value[len("postgresql://") :]
+    return value
+
+
 def _demo_datetime() -> datetime:
     return parse_hospital_datetime(os.getenv("DEMO_NOW", "2026-10-20T09:00:00")) or datetime(2026, 10, 20, 9)
 
@@ -39,8 +59,13 @@ class Settings:
     # "demo": the fixed scenario clock starting at demo_now (tests use this so they repeat exactly).
     clock_mode: str = os.getenv("MEDIBYTES_CLOCK", "real").lower()
     demo_now: datetime = _demo_datetime()
-    database_url: str = os.getenv(
-        "DATABASE_URL", f"sqlite:///{(BASE_DIR / 'medibytes.db').as_posix()}"
+    database_url: str = _database_url()
+    database_pool_size: int = _positive_int(os.getenv("DATABASE_POOL_SIZE"), 5)
+    database_max_overflow: int = _positive_int(os.getenv("DATABASE_MAX_OVERFLOW"), 10)
+    tenant_id: str = os.getenv("TENANT_ID", "demo_hospital")
+    tenant_timezone: str = os.getenv("TENANT_TIMEZONE", "Asia/Kolkata")
+    clinical_pg_schema: bool = _bool(
+        os.getenv("CLINICAL_PG_SCHEMA", str(_database_url().startswith("postgresql+psycopg://")))
     )
     uploads_dir: Path = Path(os.getenv("UPLOADS_DIR", BASE_DIR / "uploads"))
     medibytes_base_url: str = os.getenv(
