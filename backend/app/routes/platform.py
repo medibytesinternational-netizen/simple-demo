@@ -18,6 +18,7 @@ from ..services import credits, intake
 from ..services.context import create_transcript_event
 from ..services.drafts import create_draft
 from ..services.ocr import new_document, run_ocr
+from .common import upload_mime
 from ..services.identity import DIRECTORY, PERMISSIONS, USERS, acting_name, acting_user, require
 from ..services.timeline import add_audit, add_event, new_id
 from ..services.medibytes_note import format_note_sections, note_segments
@@ -201,11 +202,8 @@ async def intake_document(file: UploadFile = File(...), doc_type: str = Form("au
         raise HTTPException(413, "File too large (max 12 MB)")
     if not contents:
         raise HTTPException(400, "The file is empty")
-    mime = file.content_type or "application/octet-stream"
-    name = (file.filename or "document").lower()
+    mime = upload_mime(file.content_type, file.filename, pdf_name=True)  # SEC-09: before any charge or write
     is_image = mime.startswith("image/")
-    if not (is_image or mime == "application/pdf" or name.endswith(".pdf")):
-        raise HTTPException(415, "Upload a PDF or a photo of the document")
     credits.charge(db, "report_reading", feature="F8", mode=settings.effective_llm_mode)
     meta = intake.create("document", file.filename or "document", mime, contents, doc_type=doc_type)
     text = intake.document_text(Path(meta["path"]), mime)

@@ -141,6 +141,27 @@ def _state(db: Session, encounter_id: str | None = None):
     return patient, encounter, get_state(db, patient, encounter)
 
 
+# SEC-09: the only types an uploaded file is stored and served inline as. HTML, SVG, XML and the rest can
+# carry script that would run in the application's origin.
+UPLOAD_TYPES = frozenset({"application/pdf", "image/png", "image/jpeg", "image/webp"})
+
+
+def normalize_mime(value: str | None) -> str:
+    return (value or "").split(";", 1)[0].strip().lower()
+
+
+def upload_mime(content_type: str | None, filename: str | None, *, default: str = "", pdf_name: bool = False) -> str:
+    """The type to store for an upload, or 415. ``default`` stands in for a missing type. With ``pdf_name``,
+    a file named .pdf declared as octet-stream or with no type is stored as a PDF; the name alone never
+    makes any other declared type acceptable. Shortcut: the bytes are not checked against the type."""
+    mime = normalize_mime(content_type) or default
+    if mime in UPLOAD_TYPES:
+        return mime
+    if pdf_name and mime in {"", "application/octet-stream"} and (filename or "").lower().endswith(".pdf"):
+        return "application/pdf"
+    raise HTTPException(415, "Upload a PDF, PNG, JPEG or WebP file")
+
+
 def _owned(record, what: str):
     """The record if it belongs to the open patient. Another patient's record is a 404, the same as a
     missing one, so its existence is not confirmed (the pattern of documents' ``_get_document``)."""

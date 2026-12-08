@@ -30,6 +30,9 @@ from ..services.timeline import (
     event_to_dict,
 )
 from .common import (
+    UPLOAD_TYPES,
+    normalize_mime,
+    upload_mime,
     ConfirmFieldRequest,
     _doc_dict,
     _state,
@@ -117,6 +120,7 @@ async def document_upload(
 ):
     if doc_type not in DOC_TYPES:
         raise HTTPException(400, f"Document type must be one of: {', '.join(DOC_TYPES)}")
+    mime = upload_mime(file.content_type, file.filename, default="image/png")  # before any charge or write
     patient, encounter, _ = _state(db)
     contents = await file.read()
     if len(contents) > 12 * 1024 * 1024:
@@ -131,7 +135,7 @@ async def document_upload(
         encounter_id=encounter.id,
         filename=safe,
         path=str(stored),
-        mime=file.content_type or "image/png",
+        mime=mime,
         image_kind="file",
         doc_type=doc_type,
     )
@@ -184,19 +188,39 @@ def document_detail(document_id: str, db: Session = Depends(get_db)):
     return _doc_dict(_get_document(db, document_id))
 
 
-@router.get("/documents/{document_id}/image")
-def document_image(document_id: str, db: Session = Depends(get_db)):
-    document = _get_document(db, document_id)
-    if document.image_kind == "svg":
+NOSNIFF = {"X-Content-Type-Options": "nosniff"}
+
+
+def _serve_document(document: Document) -> Response:
+    # The kind is set by server code only (uploads are always "file"), so it decides what is trusted.
+    if document.image_kind == "svg":  # the fixed seed scan, drawn by the server
         return Response(
             sample_svg("Ravi Menon", "MB-1001"),
             media_type="image/svg+xml",
-            headers={"Cache-Control": "no-store"},
+            headers={"Cache-Control": "no-store", **NOSNIFF},
         )
     path = Path(document.path or "")
     if not path.exists():
         raise HTTPException(404, "Stored image missing")
-    return FileResponse(path, media_type=document.mime or "application/octet-stream")
+    if document.image_kind == GENERATED_KIND:  # a note the server rendered and escaped
+        return FileResponse(path, media_type=document.mime or "application/octet-stream", headers=NOSNIFF)
+    mime = normalize_mime(document.mime)
+    if mime in UPLOAD_TYPES:
+        return FileResponse(path, media_type=mime, headers=NOSNIFF)
+    # SEC-09: an upload stored before types were checked (HTML, SVG, ...) is only ever downloaded.
+    return FileResponse(
+        path, media_type="application/octet-stream", headers=NOSNIFF,
+        filename=document.filename or path.name, content_disposition_type="attachment",
+    )
+
+
+@router.get("/documents/{document_id}/image")
+def document_image(document_id: str, db: Session = Depends(get_db)):
+    try:
+        return _serve_document(_get_document(db, document_id))
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **NOSNIFF}
+        raise
 
 
 @router.get("/documents/{document_id}/file")
