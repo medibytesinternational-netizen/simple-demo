@@ -332,7 +332,7 @@ def test_tariff_seed_is_idempotent_and_survives_reset(client):
         assert db.query(TariffItem).filter(TariffItem.code != "ZZ-F13").count() == len(DEFAULT_TARIFF)
     finally:
         db.close()
-    assert client.post("/api/demo/reset?mode=rehearsal").status_code == 200
+    assert client.post("/api/demo/reset?mode=rehearsal", json={"confirm": "RESET"}).status_code == 200
     db = SessionLocal()
     try:
         assert db.get(TariffItem, "ZZ-F13").unit_price == 7  # not resettable

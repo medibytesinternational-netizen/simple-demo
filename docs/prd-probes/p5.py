@@ -7,7 +7,7 @@ Doctor: Stop metformin until renal function improves.
 Nurse: Understood, I will hold metformin and repeat the bloods.
 Doctor: Start ondansetron four milligrams IV if nauseous and increase the ibuprofen."""
 print("=== Rule 1/4: said vs ordered vs done (F3 round)")
-call("POST","/demo/reset?mode=rehearsal")
+call("POST","/demo/reset?mode=rehearsal",{"confirm":"RESET"})
 s,tl0=call("GET","/patients/pat_ravi/timeline"); n0=tl0['count']
 s,m0=call("GET","/medications"); meds0=[(m['drug'],m['status'] if 'status' in m else '') for m in m0['current_medications']]
 s,t0=call("GET","/tasks"); tcount0=len(t0['tasks'])

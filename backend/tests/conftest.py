@@ -18,8 +18,10 @@ os.environ["MEDIBYTES_BACKGROUND"] = "0"
 # Scenario clock: tests are written against the fixed demo time.
 os.environ["MEDIBYTES_CLOCK"] = "demo"
 os.environ.pop("OPENAI_BASE_URL", None)
+# Demo reset and status answer only in demo mode (SEC-07); every fixture below resets the demo.
+os.environ["MEDIBYTES_DEMO"] = "1"
 # Hospital system link (SEC-04): a test-only key hash and feed name, never the real .env values.
-from .helpers import TEST_INTEGRATION_KEY_SHA256, TEST_INTEGRATION_SYSTEMS  # noqa: E402
+from .helpers import RESET_CONFIRM, TEST_INTEGRATION_KEY_SHA256, TEST_INTEGRATION_SYSTEMS  # noqa: E402
 
 os.environ["MEDIBYTES_INTEGRATION_KEY_SHA256"] = TEST_INTEGRATION_KEY_SHA256
 os.environ["MEDIBYTES_INTEGRATION_SYSTEMS"] = TEST_INTEGRATION_SYSTEMS
@@ -39,12 +41,12 @@ def _client():
 @pytest.fixture()
 def client(_client):
     """Client reset to the full rehearsal data before every test."""
-    assert _client.post("/api/demo/reset?mode=rehearsal").status_code == 200
+    assert _client.post("/api/demo/reset?mode=rehearsal", json=RESET_CONFIRM).status_code == 200
     return _client
 
 
 @pytest.fixture()
 def fresh(_client):
     """Client reset to the empty record (demographics and allergy only)."""
-    assert _client.post("/api/demo/reset?mode=start").status_code == 200
+    assert _client.post("/api/demo/reset?mode=start", json=RESET_CONFIRM).status_code == 200
     return _client

@@ -2,7 +2,7 @@ import sys,subprocess; sys.path.insert(0,sys.argv[1])
 from api import call
 from p1helpers import texts
 sp=sys.argv[1]; PY="/home/sandy/Projects/Hospital-Demo-ARD/backend/.venv/bin/python"
-call("POST","/demo/reset?mode=rehearsal")
+call("POST","/demo/reset?mode=rehearsal",{"confirm":"RESET"})
 print(subprocess.run([PY,"-I",sp+"/inject.py","lab"],capture_output=True,text=True).stdout)
 s,st=call("GET","/patients/pat_ravi/state"); print("state eGFR:",[l['value'] for l in st['latest_labs'] if l['name']=='eGFR'])
 s,x=call("POST","/alerts/evaluate"); print("evaluate -> new:",[(a['rule_id'],a['title'][:40]) for a in x['created']])

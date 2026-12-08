@@ -77,7 +77,7 @@ def test_credit_pack_starts_full_and_resets(client):
         db.close()
     after = client.get("/api/credits").json()
     assert after["balance"] == 4995 and after["ledger"][0]["operation"] == "discharge_summary"
-    client.post("/api/demo/reset?mode=rehearsal")
+    client.post("/api/demo/reset?mode=rehearsal", json={"confirm": "RESET"})
     assert client.get("/api/credits").json()["balance"] == 5000
 
 

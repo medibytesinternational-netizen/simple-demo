@@ -290,7 +290,7 @@ def test_a_draft_citing_real_segments_is_approved_and_the_model_is_the_author(cl
 
 
 def test_approval_still_needs_consent(client):  # guard
-    client.post("/api/demo/reset?mode=start")
+    client.post("/api/demo/reset?mode=start", json={"confirm": "RESET"})
     draft = _generate(client, ASTHMA)["draft"]
     response = client.post(f"/api/drafts/{draft['id']}/approve", json={})
     assert response.status_code == 400 and "consent" in response.json()["detail"].lower()

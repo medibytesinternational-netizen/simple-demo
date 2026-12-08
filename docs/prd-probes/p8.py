@@ -2,7 +2,7 @@ import sys; sys.path.insert(0,sys.argv[1])
 from api import call
 from p1helpers import texts
 T="Doctor: progress review.\nPatient: feeling better today."
-call("POST","/demo/reset?mode=rehearsal")
+call("POST","/demo/reset?mode=rehearsal",{"confirm":"RESET"})
 print("=== F2 allergy gate")
 s,r=call("POST","/notes/generate",{"feature":"F2","transcript":T}); d=r['draft']['id']
 print("allergies_to_verify:",r['draft']['content']['allergies_to_verify'])

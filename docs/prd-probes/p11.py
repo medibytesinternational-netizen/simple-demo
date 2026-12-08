@@ -9,7 +9,7 @@ Patient: No fever. No chest pain. I use no regular medicines.
 Doctor: Your chest has scattered expiratory wheeze and peak flow is 62 percent of predicted.
 Doctor: This looks like mild persistent asthma. I will start salbutamol inhaler two puffs as needed and beclometasone 100 micrograms twice daily.
 Doctor: Review in four weeks with a peak flow diary."""
-call("POST","/demo/reset?mode=rehearsal")
+call("POST","/demo/reset?mode=rehearsal",{"confirm":"RESET"})
 t=time.time(); s,r=call("POST","/notes/generate",{"feature":"F1","transcript":ASTHMA}); print("status",s,round(time.time()-t,1),"s")
 if s==200:
     print("llm:",r['llm']); c=r['draft']['content']; low=" ".join(texts(c)).lower()

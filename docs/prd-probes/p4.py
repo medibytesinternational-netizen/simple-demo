@@ -1,7 +1,7 @@
 import sys; sys.path.insert(0,sys.argv[1])
 from api import call
 print("=== F10 on the seeded rehearsal record")
-call("POST","/demo/reset?mode=rehearsal")
+call("POST","/demo/reset?mode=rehearsal",{"confirm":"RESET"})
 s,r=call("POST","/investigation-requests/generate"); print("F10 generate (rehearsal):",s,str(r)[:200])
 print("=== discharge lock enforcement (rehearsal)")
 s,r=call("POST","/discharge/generate"); d=r['draft']['id']; c=r['draft']['content']

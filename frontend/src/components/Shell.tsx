@@ -73,7 +73,8 @@ export function Shell() {
   useEffect(() => setNavOpen(false), [location.pathname, location.search]);
 
   const reset = useMutation({
-    mutationFn: (mode: string) => post(`/demo/reset?mode=${mode}`),
+    // The server resets only in demo mode and only with this JSON confirmation (SEC-07).
+    mutationFn: (mode: string) => post(`/demo/reset?mode=${mode}`, { confirm: "RESET" }),
     onSuccess: () => {
       queryClient.clear();
       setResetOpen(false);

@@ -3,7 +3,7 @@ from api import call, upload
 from p1helpers import texts
 sp=sys.argv[1]
 print("=== F8: upload a DIFFERENT text-layer PDF (creatinine 1.0, eGFR 88, K 4.1)")
-call("POST","/demo/reset?mode=rehearsal")
+call("POST","/demo/reset?mode=rehearsal",{"confirm":"RESET"})
 s,doc=upload("/documents/upload","foreign_lab.pdf",open(sp+"/foreign_lab.pdf","rb").read(),"application/pdf")
 print(s,doc.get('ocr_status'),[(f['name'],f['value'],f['confidence']) for f in doc['extracted']['fields']] if isinstance(doc,dict) else doc)
 print("  -> values from the uploaded file?", any(f['value']=='1.0' for f in doc['extracted']['fields']))

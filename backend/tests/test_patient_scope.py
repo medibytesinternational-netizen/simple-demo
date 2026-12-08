@@ -111,13 +111,13 @@ def test_the_seeded_cohort_is_gone(client):
 
 @pytest.mark.parametrize("mode", ["start", "rehearsal"])
 def test_demo_reset_works_in_both_modes(client, mode):
-    assert client.post(f"/api/demo/reset?mode={mode}").json() == {"ok": True, "mode": mode}
+    assert client.post(f"/api/demo/reset?mode={mode}", json={"confirm": "RESET"}).json() == {"ok": True, "mode": mode}
     # even when a stale browser still names a cohort patient
-    assert client.post(f"/api/demo/reset?mode={mode}", headers={"X-Patient-Id": "pat_joseph"}).status_code == 200
+    assert client.post(f"/api/demo/reset?mode={mode}", json={"confirm": "RESET"}, headers={"X-Patient-Id": "pat_joseph"}).status_code == 200
     assert [p["id"] for p in client.get("/api/patients").json()["patients"]] == ["pat_ravi"]
     rows = client.get("/api/hospital/dashboard").json()["patients"]
     assert [row["patient_id"] for row in rows] == ["pat_ravi"]
-    client.post("/api/demo/reset?mode=rehearsal")
+    client.post("/api/demo/reset?mode=rehearsal", json={"confirm": "RESET"})
 
 
 def test_the_header_has_no_patient_picker():

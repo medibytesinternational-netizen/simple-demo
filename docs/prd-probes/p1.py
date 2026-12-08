@@ -20,7 +20,7 @@ Doctor: This looks like mild persistent asthma. I will start salbutamol inhaler 
 Doctor: Review in four weeks with a peak flow diary."""
 
 print("=== P1 F1 with non-seed asthma transcript (rehearsal data)")
-call("POST","/demo/reset?mode=rehearsal")
+call("POST","/demo/reset?mode=rehearsal",{"confirm":"RESET"})
 s,r=call("POST","/notes/generate",{"feature":"F1","transcript":ASTHMA})
 print(s, r['llm'])
 for t in texts(r['draft']['content']): print("  -",t[:140])
@@ -44,7 +44,7 @@ print("claims:",len(cl),"with no source:",sum(1 for x in cl if not x['source_eve
 segs=len(ASTHMA.splitlines()); print("transcript segs:",segs,"cited segs:",sorted({s_ for x in cl for s_ in x.get('source_segment_ids',[])}))
 
 print("=== P2 consent gate on fresh start")
-call("POST","/demo/reset?mode=start")
+call("POST","/demo/reset?mode=start",{"confirm":"RESET"})
 s,r=call("POST","/notes/generate",{"feature":"F1","transcript":ASTHMA})
 d=r['draft']['id']
 print("generate w/o consent:",s)

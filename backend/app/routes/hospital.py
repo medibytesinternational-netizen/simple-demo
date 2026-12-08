@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import logging
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .. import clock
+from .. import clock, config
 from ..config import settings
 from ..db import get_db, utcnow
 from ..models import (
@@ -35,6 +37,7 @@ from .common import (
 )
 
 router = APIRouter()
+log = logging.getLogger("medibytes.demo")
 
 
 # --------------------------------------------------------------------------
@@ -324,7 +327,19 @@ def audit_entity(entity_id: str, db: Session = Depends(get_db)):
 # --------------------------------------------------------------------------
 # Demo control
 # --------------------------------------------------------------------------
-@router.get("/demo/status")
+def require_demo_mode() -> None:
+    """SEC-07: demo routes exist only when MEDIBYTES_DEMO is on; otherwise they are a 404, as if absent."""
+    if not config.settings.demo_mode:
+        raise HTTPException(404, "Not Found")
+
+
+class ResetConfirm(BaseModel):
+    # A JSON body (Content-Type: application/json) naming the action: a body-less or form POST is refused.
+    # This raises the bar for cross-site requests but is not a CSRF fix (SEC-08).
+    confirm: Literal["RESET"]
+
+
+@router.get("/demo/status", dependencies=[Depends(require_demo_mode)])
 def demo_status(db: Session = Depends(get_db)):
     patient, encounter, state = _state(db)
     return {
@@ -337,9 +352,19 @@ def demo_status(db: Session = Depends(get_db)):
     }
 
 
-@router.post("/demo/reset")
-def demo_reset(mode: Literal["start", "rehearsal"] = "rehearsal", db: Session = Depends(get_db)):
+@router.post("/demo/reset", dependencies=[Depends(require_demo_mode)])
+def demo_reset(
+    body: ResetConfirm,
+    mode: Literal["start", "rehearsal"] = "rehearsal",
+    db: Session = Depends(get_db),
+):
     reset_demo(db, mode)
     credits.reset(db)
     db.commit()
+    # The reset wipes the audit table, so the server log is the only record that it happened. The user id
+    # is the one the request claimed (no login yet: SEC-01).
+    log.warning(
+        "Demo reset: mode=%s user=%s at=%s",
+        mode, identity.acting_user().id, clock.real_utcnow().replace(microsecond=0).isoformat(),
+    )
     return {"ok": True, "mode": mode}

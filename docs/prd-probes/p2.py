@@ -9,7 +9,7 @@ def show(label,r,words=("cellulitis","leg","metformin","ckd","egfr","flucloxacil
     print(f"[{label}] ravi-terms present: {hit}")
     print("   ",t[:260])
 print("=== P3 fresh start, empty timeline: do drafts invent Ravi content?")
-print(call("POST","/demo/reset?mode=start"))
+print(call("POST","/demo/reset?mode=start",{"confirm":"RESET"}))
 s,tl=call("GET","/patients/pat_ravi/timeline"); print("timeline events:",tl['count'],[e['type'] for e in tl['events']])
 s,st=call("GET","/patients/pat_ravi/state"); print("active meds",st['active_meds'],"labs",st['latest_labs'])
 for f in ("F2","F4"):

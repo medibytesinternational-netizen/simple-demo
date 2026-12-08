@@ -1,6 +1,6 @@
 import sys,json; sys.path.insert(0,sys.argv[1])
 from api import call
-call("POST","/demo/reset?mode=rehearsal")
+call("POST","/demo/reset?mode=rehearsal",{"confirm":"RESET"})
 s,d0=call("GET","/hospital/dashboard")
 print("dashboard keys:",list(d0.keys()))
 def flat(d,p=""):

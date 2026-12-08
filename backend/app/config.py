@@ -55,6 +55,9 @@ class Settings:
     integration_systems: tuple[str, ...] = tuple(
         name.strip() for name in os.getenv("MEDIBYTES_INTEGRATION_SYSTEMS", "").split(",") if name.strip()
     )
+    # SEC-07: demo-only routes (/demo/reset, /demo/status) answer only when this is on. Off by default;
+    # a missing or unrecognised value is off (only 1/true/yes/on turn it on).
+    demo_mode: bool = _bool(os.getenv("MEDIBYTES_DEMO"))
     demo_user: str = "Dr. Meera Shah"
     demo_role: str = "Attending physician"
 

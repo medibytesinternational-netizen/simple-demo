@@ -13,6 +13,7 @@ tmp = tempfile.mkdtemp(prefix="mb-oracle-")
 os.environ.update(
     DATABASE_URL=f"sqlite:///{tmp}/oracle.db", UPLOADS_DIR=f"{tmp}/uploads", LLM_MODE="cached",
     OPENAI_API_KEY="", MEDIBYTES_BACKGROUND="0", MEDIBYTES_CLOCK="demo",
+    MEDIBYTES_DEMO="1",  # the reset below answers only in demo mode (SEC-07); this database is throwaway
 )
 sys.path.insert(0, os.getcwd())
 
@@ -33,7 +34,7 @@ def row(obj):
 
 
 with TestClient(app) as client:
-    assert client.post("/api/demo/reset?mode=rehearsal").status_code == 200
+    assert client.post("/api/demo/reset?mode=rehearsal", json={"confirm": "RESET"}).status_code == 200
     claim = client.get("/api/revenue/claim-prep").json()
     meds = client.get("/api/medications").json()
     alerts = client.get("/api/alerts").json()

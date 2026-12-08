@@ -18,6 +18,8 @@ TEST_INTEGRATION_KEY = "test-only-hospital-link-key"
 TEST_INTEGRATION_KEY_SHA256 = hashlib.sha256(TEST_INTEGRATION_KEY.encode("utf-8")).hexdigest()
 TEST_INTEGRATION_SYSTEMS = "demo-hms"
 SYSTEM_HEADERS = {"X-System-Id": "sys_hms", "X-System-Key": TEST_INTEGRATION_KEY}
+# SEC-07: the demo reset runs only with this JSON confirmation body.
+RESET_CONFIRM = {"confirm": "RESET"}
 
 ASTHMA = (
     "Doctor: Good morning, what brings you in today?\n"

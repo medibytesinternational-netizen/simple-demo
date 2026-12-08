@@ -235,7 +235,7 @@ frontend/
 - `GET /api/revenue/leakage`, `POST .../explain` — F13
 - `GET /api/hospital/dashboard` — F14
 - `GET /api/audit` — audit trail
-- `POST /api/demo/reset?mode=start|rehearsal` — demo control
+- `POST /api/demo/reset?mode=start|rehearsal` — demo control; only when `MEDIBYTES_DEMO=1`, with the JSON body `{"confirm": "RESET"}`
 
 ## Contract check
 
