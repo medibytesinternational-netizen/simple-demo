@@ -1,7 +1,9 @@
+import logging
 import os
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
@@ -21,6 +23,42 @@ def _positive_float(value: str | None, default: float) -> float:
         return parsed if parsed > 0 else default
     except (TypeError, ValueError):
         return default
+
+
+# The local frontend dev and preview servers. Allowed only while MEDIBYTES_ALLOWED_ORIGINS is unset (SEC-08).
+DEV_ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:4173", "http://127.0.0.1:4173")
+
+
+def _origin(value: str) -> str | None:
+    """``value`` as browsers send it in Origin (scheme://host[:port], default port left out), or None."""
+    try:
+        parts = urlsplit(value.strip().lower().rstrip("/"))
+        port = parts.port
+    except ValueError:
+        return None
+    if (
+        parts.scheme not in {"http", "https"} or not parts.hostname or parts.path or parts.query
+        or parts.fragment or parts.username is not None or parts.password is not None
+    ):
+        return None
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    default = {"http": 80, "https": 443}[parts.scheme]
+    return f"{parts.scheme}://{host}" + (f":{port}" if port is not None and port != default else "")
+
+
+def _allowed_origins(raw: str | None) -> tuple[str, ...]:
+    """Unset or empty: development, the local dev servers only. Set: exactly the valid configured origins;
+    invalid entries are dropped with a warning and the dev servers are never added (fail closed)."""
+    if not (raw or "").strip():
+        return DEV_ORIGINS
+    origins: list[str] = []
+    for entry in filter(None, (part.strip() for part in raw.split(","))):
+        origin = _origin(entry)
+        if origin is None:
+            logging.getLogger("medibytes.config").warning("Ignoring invalid MEDIBYTES_ALLOWED_ORIGINS entry: %r", entry)
+        elif origin not in origins:
+            origins.append(origin)
+    return tuple(origins)
 
 
 def _demo_datetime() -> datetime:
@@ -58,6 +96,8 @@ class Settings:
     # SEC-07: demo-only routes (/demo/reset, /demo/status) answer only when this is on. Off by default;
     # a missing or unrecognised value is off (only 1/true/yes/on turn it on).
     demo_mode: bool = _bool(os.getenv("MEDIBYTES_DEMO"))
+    # SEC-08: browser origins allowed to make state-changing requests (and to read responses through CORS).
+    allowed_origins: tuple[str, ...] = _allowed_origins(os.getenv("MEDIBYTES_ALLOWED_ORIGINS"))
     demo_user: str = "Dr. Meera Shah"
     demo_role: str = "Attending physician"
 

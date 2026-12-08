@@ -54,6 +54,8 @@ export async function apiFetch(path: string, options: RequestInit = {}): Promise
   const headers = new Headers(options.headers || {});
   const user = session.user();
   const patient = session.patient();
+  // SEC-08: the server refuses state-changing requests without this header (a cross-site page cannot add it).
+  headers.set("X-MediBytes-Client", "web");
   if (user) headers.set("X-User-Id", user);
   if (patient) headers.set("X-Patient-Id", patient);
   if (options.body && !(options.body instanceof FormData)) {

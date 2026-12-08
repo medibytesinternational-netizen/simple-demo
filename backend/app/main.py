@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import background, clock
+from . import background, clock, config
 from .api import router
 from .db import SessionLocal, init_db
 from .seed import ensure_seed, latest_recorded_time
@@ -35,19 +35,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="MediBytes ARD Demo", version="1.0.0", lifespan=lifespan)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:4173",
-        "http://127.0.0.1:4173",
-    ],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 app.include_router(router)
+
+UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
 @app.middleware("http")
@@ -61,6 +51,31 @@ async def identity_middleware(request: Request, call_next):
         return await call_next(request)
     finally:
         identity.reset_context(tokens)
+
+
+@app.middleware("http")
+async def csrf_guard(request: Request, call_next):
+    """SEC-08: a state-changing request must carry X-MediBytes-Client: web, which a cross-site page cannot
+    send without a CORS preflight, and an Origin, when the browser sends one, must be an allowed origin.
+    No request header other than Origin decides this (Host and X-Forwarded-* are not trusted)."""
+    if request.method in UNSAFE_METHODS:
+        origin = request.headers.get("origin")
+        if request.headers.get("x-medibytes-client") != "web" or (
+            origin is not None and origin not in config.settings.allowed_origins
+        ):
+            return JSONResponse(status_code=403, content={"detail": "Cross-site request refused"})
+    return await call_next(request)
+
+
+# Registered last, so it is the outermost layer: every response, the 403 above included, passes through it.
+# An allowed origin can read its refusals; any other origin gets no Access-Control-Allow-Origin.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=list(config.settings.allowed_origins),
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 @app.exception_handler(ValueError)

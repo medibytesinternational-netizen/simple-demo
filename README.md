@@ -46,7 +46,7 @@ cd ..\backend
 .\.venv\Scripts\python -m uvicorn app.main:app --port 8000
 ```
 
-Open **http://127.0.0.1:8000**. FastAPI serves the built React app.
+Open **http://127.0.0.1:8000**. FastAPI serves the built React app. Changes are refused (403) from an origin that is not allowed, so first set `MEDIBYTES_ALLOWED_ORIGINS=http://127.0.0.1:8000` in `backend/.env` (SEC-08).
 
 ### Deploy on Railway
 
@@ -60,7 +60,12 @@ OPENAI_MODEL=gpt-4o
 LLM_MODE=auto
 MEDIBYTES_BASE_URL=https://product-production-b091.up.railway.app
 MEDIBYTES_TIMEOUT_SECONDS=120
+MEDIBYTES_ALLOWED_ORIGINS=https://<the exact address users open>
 ```
+
+Before deploying (SEC-08):
+- Set `MEDIBYTES_ALLOWED_ORIGINS` to the exact origin users open the app on (scheme, host and any non-default port; a custom domain needs its own entry). Unset, the deployment allows only the local development origins and every change made in the browser is refused with 403.
+- The hospital-system operator must add `X-MediBytes-Client: web` to every request it sends (`POST /api/ingest/fhir`, `POST /api/integrations/outbox/retry`), as well as `X-System-Id` and `X-System-Key`.
 
 Keep it at one replica (SQLite). Leave `VITE_DEMO_MODE` unset; it is only for the Netlify preview.
 
@@ -213,6 +218,8 @@ frontend/
 ```
 
 ## API snapshot
+
+Every `POST`/`PUT`/`PATCH`/`DELETE` needs the header `X-MediBytes-Client: web` and, if the caller sends an `Origin`, an allowed origin (`MEDIBYTES_ALLOWED_ORIGINS`); otherwise 403 (SEC-08). The frontend sends the header on every request.
 
 - `GET /api/meta` — patient, encounter, demo clock, LLM mode
 - `GET /api/modules` — canonical F1–F16 registry with workspace, human gate and endpoints

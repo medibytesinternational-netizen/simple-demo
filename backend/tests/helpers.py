@@ -18,6 +18,8 @@ TEST_INTEGRATION_KEY = "test-only-hospital-link-key"
 TEST_INTEGRATION_KEY_SHA256 = hashlib.sha256(TEST_INTEGRATION_KEY.encode("utf-8")).hexdigest()
 TEST_INTEGRATION_SYSTEMS = "demo-hms"
 SYSTEM_HEADERS = {"X-System-Id": "sys_hms", "X-System-Key": TEST_INTEGRATION_KEY}
+# SEC-08: every state-changing request must carry this header (the frontend's apiFetch sends it).
+CLIENT_HEADERS = {"X-MediBytes-Client": "web"}
 # SEC-07: the demo reset runs only with this JSON confirmation body.
 RESET_CONFIRM = {"confirm": "RESET"}
 

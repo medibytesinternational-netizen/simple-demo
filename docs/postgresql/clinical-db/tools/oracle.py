@@ -33,7 +33,7 @@ def row(obj):
     return {c.name: getattr(obj, c.name) for c in obj.__table__.columns}
 
 
-with TestClient(app) as client:
+with TestClient(app, headers={"X-MediBytes-Client": "web"}) as client:  # SEC-08
     assert client.post("/api/demo/reset?mode=rehearsal", json={"confirm": "RESET"}).status_code == 200
     claim = client.get("/api/revenue/claim-prep").json()
     meds = client.get("/api/medications").json()
