@@ -29,6 +29,8 @@ from ..services.timeline import add_audit, add_event
 from .common import (
     ReferralCompleteRequest,
     TaskActionRequest,
+    _owned,
+    _patient_encounter,
     _referral_dict,
     _state,
 )
@@ -44,12 +46,8 @@ class ReferralGenerateBody(BaseModel):
 
 @router.get("/referrals")
 def referrals(encounter_id: str | None = None, db: Session = Depends(get_db)):
-    stmt = select(Referral).order_by(Referral.created_at.desc())
-    if encounter_id:
-        stmt = stmt.where(Referral.encounter_id == encounter_id)
-    else:
-        _, current, _ = _state(db)
-        stmt = stmt.where(Referral.encounter_id == current.id)
+    _, encounter = _patient_encounter(db, encounter_id)
+    stmt = select(Referral).where(Referral.encounter_id == encounter.id).order_by(Referral.created_at.desc())
     rows = list(db.scalars(stmt))
     return {"referrals": [_referral_dict(referral) for referral in rows]}
 
@@ -75,9 +73,7 @@ def generate_referral(body: ReferralGenerateBody | None = None, db: Session = De
 
 @router.post("/referrals/{referral_id}/acknowledge", dependencies=[Depends(require("send_request"))])
 def acknowledge_referral(referral_id: str, body: TaskActionRequest, db: Session = Depends(get_db)):
-    referral = db.get(Referral, referral_id)
-    if not referral:
-        raise HTTPException(404, "Referral not found")
+    referral = _owned(db.get(Referral, referral_id), "Referral")
     if referral.status not in {"queued", "sent"}:
         raise HTTPException(400, f"Referral is {referral.status}; only a queued or sent referral can be acknowledged")
     referral.status = "acknowledged"
@@ -110,9 +106,7 @@ def acknowledge_referral(referral_id: str, body: TaskActionRequest, db: Session 
 
 @router.post("/referrals/{referral_id}/complete", dependencies=[Depends(require("send_request"))])
 def complete_referral(referral_id: str, body: ReferralCompleteRequest, db: Session = Depends(get_db)):
-    referral = db.get(Referral, referral_id)
-    if not referral:
-        raise HTTPException(404, "Referral not found")
+    referral = _owned(db.get(Referral, referral_id), "Referral")
     if referral.status not in {"queued", "sent", "acknowledged"}:
         raise HTTPException(400, f"Referral is {referral.status}; it cannot be completed")
     referral.status = "completed"

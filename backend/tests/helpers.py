@@ -195,3 +195,15 @@ class FakeMediBytesHTTP:
             lambda **kwargs: real_client(transport=transport, **kwargs),
         )
         return self
+
+
+def snapshot():
+    """Every row of every table, plus the stored files: a refused request must change none of them."""
+    from app.config import settings
+    from app.db import Base, engine
+
+    with engine.connect() as conn:
+        tables = {t.name: sorted(repr(tuple(r)) for r in conn.execute(t.select())) for t in Base.metadata.sorted_tables}
+    root = settings.uploads_dir
+    files = sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()) if root.exists() else []
+    return tables, files

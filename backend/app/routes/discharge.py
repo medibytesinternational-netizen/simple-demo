@@ -21,6 +21,7 @@ from ..services.llm import generate_draft
 from ..services import credits
 from ..services.approval.f09_discharge import discharge_readiness
 from .common import (
+    _owned,
     _state,
 )
 
@@ -57,9 +58,7 @@ def generate_discharge(db: Session = Depends(get_db)):
 
 @router.get("/discharge/{draft_id}/print")
 def discharge_print(draft_id: str, db: Session = Depends(get_db)):
-    draft = db.get(Draft, draft_id)
-    if not draft:
-        raise HTTPException(404, "Draft not found")
+    draft = _owned(db.get(Draft, draft_id), "Draft")
     patient = db.get(Patient, draft.patient_id)
     if not patient:
         raise HTTPException(404, "Patient not found")

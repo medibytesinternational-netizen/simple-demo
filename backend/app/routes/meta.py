@@ -23,13 +23,13 @@ from ..services.timeline import (
     add_audit,
     add_event,
     event_to_dict,
-    get_encounter,
     get_event,
     get_patient,
     get_state,
 )
 from .common import (
     ConsentRequest,
+    _patient_visit,
     _state,
 )
 
@@ -67,8 +67,7 @@ def modules():
 
 @router.get("/patients/{patient_id}")
 def patient_detail(patient_id: str, db: Session = Depends(get_db)):
-    patient = get_patient(db, patient_id)
-    encounter = get_encounter(db)
+    patient, encounter = _patient_visit(db, patient_id)
     return {
         "patient": {
             "id": patient.id,
@@ -85,8 +84,7 @@ def patient_detail(patient_id: str, db: Session = Depends(get_db)):
 
 @router.get("/patients/{patient_id}/state")
 def patient_state(patient_id: str, db: Session = Depends(get_db)):
-    patient = get_patient(db, patient_id)
-    encounter = get_encounter(db)
+    patient, encounter = _patient_visit(db, patient_id)
     return get_state(db, patient, encounter)
 
 
@@ -117,8 +115,7 @@ def patient_consents(patient_id: str, encounter_id: str | None = None, db: Sessi
 
 @router.post("/patients/{patient_id}/consents", dependencies=[Depends(require("consent"))])
 def record_consent(patient_id: str, body: ConsentRequest, encounter_id: str | None = None, db: Session = Depends(get_db)):
-    patient = get_patient(db, patient_id)
-    encounter = get_encounter(db, encounter_id)
+    patient, encounter = _patient_visit(db, patient_id, encounter_id)
     actor = acting_name()
     event = add_event(
         db,

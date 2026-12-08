@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -18,6 +18,8 @@ from ..services.timeline import (
     add_audit,
 )
 from .common import (
+    _owned,
+    _patient_encounter,
     _state,
 )
 
@@ -39,12 +41,9 @@ class AlertDismissRequest(BaseModel):
 # --------------------------------------------------------------------------
 @router.get("/alerts")
 def alerts(encounter_id: str | None = None, db: Session = Depends(get_db)):
-    stmt = select(Alert).order_by(Alert.created_at.desc())
-    if encounter_id:
-        stmt = stmt.where(Alert.encounter_id == encounter_id)
-    else:
-        _, current, _ = _state(db)
-        stmt = stmt.where(Alert.encounter_id == current.id)
+    # A named visit must be the open patient's (404 otherwise).
+    _, encounter = _patient_encounter(db, encounter_id)
+    stmt = select(Alert).where(Alert.encounter_id == encounter.id).order_by(Alert.created_at.desc())
     rows = list(db.scalars(stmt))
     return {
         "alerts": [
@@ -110,9 +109,7 @@ def evaluate_alerts(db: Session = Depends(get_db)):
 
 @router.post("/alerts/{alert_id}/acknowledge", dependencies=[Depends(require("acknowledge_alert"))])
 def acknowledge_alert(alert_id: str, db: Session = Depends(get_db)):
-    alert = db.get(Alert, alert_id)
-    if not alert:
-        raise HTTPException(404, "Alert not found")
+    alert = _owned(db.get(Alert, alert_id), "Alert")
     alert.status = "acknowledged"
     alert.acknowledged_by = acting_name()
     alert.resolved_at = utcnow()
@@ -130,9 +127,7 @@ def acknowledge_alert(alert_id: str, db: Session = Depends(get_db)):
 
 @router.post("/alerts/{alert_id}/dismiss", dependencies=[Depends(require("dismiss_alert"))])
 def dismiss_alert(alert_id: str, body: AlertDismissRequest, db: Session = Depends(get_db)):
-    alert = db.get(Alert, alert_id)
-    if not alert:
-        raise HTTPException(404, "Alert not found")
+    alert = _owned(db.get(Alert, alert_id), "Alert")
     alert.status = "dismissed"
     alert.dismissed_by = acting_name()
     alert.dismissal_reason = body.reason.strip()

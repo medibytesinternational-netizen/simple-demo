@@ -219,7 +219,7 @@ def stay_days(encounter) -> list[str]:
 @router.get("/patients/{patient_id}/progress")
 def patient_progress(patient_id: str, date: str | None = None, db: Session = Depends(get_db)):
     patient = get_patient(db, patient_id)
-    encounter = get_encounter(db)
+    encounter = get_encounter(db, patient=patient)  # the URL patient's visit, never the open patient's
     if not patient or not encounter:
         raise HTTPException(404, "Patient or encounter not found")
     try:

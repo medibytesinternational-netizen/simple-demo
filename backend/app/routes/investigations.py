@@ -25,6 +25,8 @@ from ..services.timeline import (
 )
 from .common import (
     _investigation_dict,
+    _owned,
+    _patient_encounter,
     _state,
 )
 
@@ -41,12 +43,12 @@ class InvestigationGenerateRequest(BaseModel):
 # --------------------------------------------------------------------------
 @router.get("/investigation-requests")
 def investigation_requests(encounter_id: str | None = None, db: Session = Depends(get_db)):
-    stmt = select(InvestigationRequest).order_by(InvestigationRequest.created_at.desc())
-    if encounter_id:
-        stmt = stmt.where(InvestigationRequest.encounter_id == encounter_id)
-    else:
-        _, current, _ = _state(db)
-        stmt = stmt.where(InvestigationRequest.encounter_id == current.id)
+    _, encounter = _patient_encounter(db, encounter_id)
+    stmt = (
+        select(InvestigationRequest)
+        .where(InvestigationRequest.encounter_id == encounter.id)
+        .order_by(InvestigationRequest.created_at.desc())
+    )
     rows = list(db.scalars(stmt))
     return {"requests": [_investigation_dict(request) for request in rows]}
 
@@ -77,9 +79,7 @@ def generate_investigation_request(
 
 @router.post("/investigation-requests/{request_id}/export", dependencies=[Depends(require("send_request"))])
 def export_investigation_request(request_id: str, db: Session = Depends(get_db)):
-    request = db.get(InvestigationRequest, request_id)
-    if not request:
-        raise HTTPException(404, "Investigation request not found")
+    request = _owned(db.get(InvestigationRequest, request_id), "Investigation request")
     if request.status == "exported":
         raise HTTPException(409, "This request has already been exported")
     if request.status not in ("approved", "requested"):

@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..services.identity import require
-from ..services.identity import acting_name
+from ..services.identity import acting_name, current_patient_id
 from ..db import get_db, utcnow
 from ..models import (
     Document,
@@ -21,6 +21,8 @@ from ..services.timeline import (
 from .common import (
     DocumentRequestGenerateRequest,
     MatchRequest,
+    _owned,
+    _patient_encounter,
     _request_dict,
     _state,
 )
@@ -33,9 +35,15 @@ router = APIRouter()
 # --------------------------------------------------------------------------
 @router.get("/document-requests")
 def document_requests(encounter_id: str | None = None, db: Session = Depends(get_db)):
-    stmt = select(DocumentRequest).order_by(DocumentRequest.created_at.desc())
+    # Only the open patient's requests (all their visits, or one named visit of theirs).
+    stmt = (
+        select(DocumentRequest)
+        .where(DocumentRequest.patient_id == current_patient_id())
+        .order_by(DocumentRequest.created_at.desc())
+    )
     if encounter_id:
-        stmt = stmt.where(DocumentRequest.encounter_id == encounter_id)
+        _, encounter = _patient_encounter(db, encounter_id)
+        stmt = stmt.where(DocumentRequest.encounter_id == encounter.id)
     rows = list(db.scalars(stmt))
     return {"requests": [_request_dict(request) for request in rows]}
 
@@ -79,9 +87,7 @@ def generate_document_request(body: DocumentRequestGenerateRequest | None = None
 
 @router.post("/document-requests/{request_id}/export", dependencies=[Depends(require("records_request"))])
 def export_document_request(request_id: str, db: Session = Depends(get_db)):
-    request = db.get(DocumentRequest, request_id)
-    if not request:
-        raise HTTPException(404, "Request not found")
+    request = _owned(db.get(DocumentRequest, request_id), "Request")
     request.status = "exported"
     add_audit(
         db,
@@ -98,9 +104,9 @@ def export_document_request(request_id: str, db: Session = Depends(get_db)):
 
 @router.post("/document-requests/{request_id}/match", dependencies=[Depends(require("records_request"))])
 def match_document_request(request_id: str, body: MatchRequest, db: Session = Depends(get_db)):
-    request = db.get(DocumentRequest, request_id)
+    request = _owned(db.get(DocumentRequest, request_id), "Request")
     document = db.get(Document, body.document_id)
-    if not request or not document:
+    if not document:
         raise HTTPException(404, "Request or document not found")
     if document.patient_id != request.patient_id:
         raise HTTPException(400, "That document belongs to another patient and cannot answer this request.")

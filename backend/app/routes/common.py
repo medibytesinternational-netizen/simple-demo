@@ -17,6 +17,7 @@ from ..models import (
     Task,
     TimelineEvent,
 )
+from ..services.identity import current_patient_id
 from ..services.timeline import (
     add_audit,
     add_event,
@@ -138,6 +139,23 @@ def _patient_encounter(db: Session, encounter_id: str | None = None):
 def _state(db: Session, encounter_id: str | None = None):
     patient, encounter = _patient_encounter(db, encounter_id)
     return patient, encounter, get_state(db, patient, encounter)
+
+
+def _owned(record, what: str):
+    """The record if it belongs to the open patient. Another patient's record is a 404, the same as a
+    missing one, so its existence is not confirmed (the pattern of documents' ``_get_document``)."""
+    if record is None or record.patient_id != current_patient_id():
+        raise HTTPException(404, f"{what} not found")
+    return record
+
+
+def _patient_visit(db: Session, patient_id: str, encounter_id: str | None = None):
+    """The patient named in the URL and one of THEIR visits, never the open patient's visit."""
+    patient = get_patient(db, patient_id)
+    encounter = get_encounter(db, encounter_id, patient=patient)
+    if encounter.patient_id != patient.id:
+        raise HTTPException(404, "Consultation not found for this patient")
+    return patient, encounter
 
 
 def _doc_dict(document: Document) -> dict[str, Any]:

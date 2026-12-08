@@ -206,10 +206,10 @@ def _discharge_draft_for(patient_id: str) -> str:
 def test_print_page_is_not_hard_coded_to_ravi(client):
     joseph = _register_other(client)
     draft_id = _discharge_draft_for(joseph["id"])
-    for header in ({}, {"X-Patient-Id": "pat_ravi"}):
-        page = _print(client, draft_id, **header).text
-        assert joseph["name"] in page and joseph["mrn"] in page
-        assert "Ravi Menon" not in page and "MB-1001" not in page
+    # SEC-06: the print view is fetched with the open patient's header, like every other request.
+    page = _print(client, draft_id, **{"X-Patient-Id": joseph["id"]}).text
+    assert joseph["name"] in page and joseph["mrn"] in page
+    assert "Ravi Menon" not in page and "MB-1001" not in page
 
 
 def test_print_of_an_unknown_draft_is_404(client):

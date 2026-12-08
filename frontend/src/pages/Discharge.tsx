@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { get, openApiWindow, post } from "../api";
+import { apiFetch, get, openApiWindow, openInNewTab, post } from "../api";
+import { DEMO_MODE } from "../demo/config";
 import { formatHospitalDate } from "../dates";
 import type { Draft, Meta } from "../types";
 import { DraftReview } from "../components/DraftReview";
@@ -53,6 +54,7 @@ export function DischargeDraftPage() {
   const [draftCopy, setDraftCopy] = useState(false);
   const [logo, setLogo] = useState(true);
   const [printLogo, setPrintLogo] = useState(false);
+  const [printError, setPrintError] = useState<string | null>(null);
 
   const meta = useQuery<Meta>({ queryKey: ["meta"], queryFn: () => get<Meta>("/meta") });
   const readiness = useQuery<Readiness>({ queryKey: ["discharge-readiness"], queryFn: () => get("/discharge/readiness") });
@@ -89,7 +91,19 @@ export function DischargeDraftPage() {
 
   const onPrint = () => {
     setMode("print");
-    if (draft?.status === "approved") openApiWindow(`/discharge/${draft.id}/print`);
+    setPrintError(null);
+    if (draft?.status !== "approved") return;
+    const path = `/discharge/${encodeURIComponent(draft.id)}/print`;
+    if (DEMO_MODE) {
+      openApiWindow(path);
+      return;
+    }
+    // A plain link sends no session headers, so the server could not tell which patient is open (SEC-06).
+    // Fetch with the headers and open a local copy, as the claim review copy does.
+    openInNewTab(async () => {
+      const response = await apiFetch(path);
+      return URL.createObjectURL(new Blob([await response.text()], { type: "text/html" }));
+    }).catch((error) => setPrintError(String(error?.message || error)));
   };
 
   return (
@@ -141,6 +155,7 @@ export function DischargeDraftPage() {
       </section>
 
       {generate.isError ? <Banner tone="danger" role="alert">The discharge summary was not generated: {(generate.error as Error).message}</Banner> : null}
+      {printError ? <Banner tone="danger" role="alert">The discharge summary could not be opened for printing: {printError}</Banner> : null}
 
       <div className="tabs" role="tablist" aria-label="Discharge sections">
         {TABS.map((t) => (

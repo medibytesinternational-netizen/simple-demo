@@ -33,14 +33,14 @@ def get_patient(db: Session, patient_id: str | None = None) -> Patient:
     return patient
 
 
-def get_encounter(db: Session, encounter_id: str | None = None) -> Encounter:
+def get_encounter(db: Session, encounter_id: str | None = None, patient: Patient | None = None) -> Encounter:
     if encounter_id:
         encounter = db.get(Encounter, encounter_id)
         if not encounter:
             raise ValueError("Encounter not found")
         return encounter
-    # The app is patient-centric: the default encounter belongs to the open patient.
-    patient = get_patient(db)
+    # The app is patient-centric: the default encounter belongs to the open patient (or the one given).
+    patient = patient or get_patient(db)
     encounter = db.scalars(
         select(Encounter)
         .where(Encounter.patient_id == patient.id, Encounter.status == "active")

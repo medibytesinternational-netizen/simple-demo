@@ -18,6 +18,7 @@ from ..services.timeline import (
     get_event,
 )
 from .common import (
+    _owned,
     _state,
 )
 
@@ -36,7 +37,7 @@ def investigations(encounter_id: str | None = None, db: Session = Depends(get_db
 
 @router.post("/labs/{event_id}/review", dependencies=[Depends(require("review_lab"))])
 def review_lab(event_id: str, db: Session = Depends(get_db)):
-    event = get_event(db, event_id)
+    event = _owned(get_event(db, event_id), "Lab result")
     if event.type != "lab_result":
         raise HTTPException(400, "Event is not a laboratory result")
     before = dict(event.payload or {})

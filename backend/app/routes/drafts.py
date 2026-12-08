@@ -10,6 +10,7 @@ from ..services.identity import acting_name, acting_user, can, current_patient_i
 from ..db import get_db, utcnow
 from ..models import (
     Draft,
+    TimelineEvent,
 )
 from ..services.drafts import (
     accept_tasks,
@@ -30,6 +31,7 @@ from .common import (
     DraftPatchRequest,
     RejectRequest,
     VerifyAllergyRequest,
+    _owned,
     _state,
     _task_dict,
 )
@@ -68,17 +70,13 @@ def drafts(
 
 @router.get("/drafts/{draft_id}")
 def draft_detail(draft_id: str, db: Session = Depends(get_db)):
-    draft = db.get(Draft, draft_id)
-    if not draft:
-        raise HTTPException(404, "Draft not found")
+    draft = _owned(db.get(Draft, draft_id), "Draft")
     return draft_to_dict(draft)
 
 
 @router.patch("/drafts/{draft_id}")
 def draft_patch(draft_id: str, body: DraftPatchRequest, db: Session = Depends(get_db)):
-    draft = db.get(Draft, draft_id)
-    if not draft:
-        raise HTTPException(404, "Draft not found")
+    draft = _owned(db.get(Draft, draft_id), "Draft")
     if not can("edit_draft") and not _can_write_progress_draft(draft):
         raise HTTPException(403, f"{acting_user().name} may not edit this draft")
     update_draft(db, draft, body.content, body.editor)
@@ -88,9 +86,7 @@ def draft_patch(draft_id: str, body: DraftPatchRequest, db: Session = Depends(ge
 
 @router.post("/drafts/{draft_id}/verify-allergy", dependencies=[Depends(require("verify_allergy"))])
 def draft_verify_allergy(draft_id: str, body: VerifyAllergyRequest, db: Session = Depends(get_db)):
-    draft = db.get(Draft, draft_id)
-    if not draft:
-        raise HTTPException(404, "Draft not found")
+    draft = _owned(db.get(Draft, draft_id), "Draft")
     if draft.feature not in {"F2", "F10"}:
         raise HTTPException(400, "Allergy verification applies to the F2 admission assessment and F10 requests")
     if draft.status in {"approved", "rejected"}:
@@ -108,7 +104,7 @@ def draft_verify_allergy(draft_id: str, body: VerifyAllergyRequest, db: Session 
     match["verified_by"] = actor
     match["verified_at"] = utcnow().isoformat()
     if body.source_event_id:
-        match["source_event_id"] = body.source_event_id
+        match["source_event_id"] = _owned(db.get(TimelineEvent, body.source_event_id), "Source event").id
     content["allergies_to_verify"] = allergies
     draft.content = content
     draft.status = "human_edited"
@@ -133,9 +129,7 @@ def draft_verify_allergy(draft_id: str, body: VerifyAllergyRequest, db: Session 
 
 @router.post("/drafts/{draft_id}/approve")
 def draft_approve(draft_id: str, body: ApproveRequest, db: Session = Depends(get_db)):
-    draft = db.get(Draft, draft_id)
-    if not draft:
-        raise HTTPException(404, "Draft not found")
+    draft = _owned(db.get(Draft, draft_id), "Draft")
     if not can("approve_draft") and not _can_write_progress_draft(draft):
         raise HTTPException(403, f"{acting_user().name} may not approve this draft")
     event = approve_draft(db, draft, body.content, body.approved_by, override=body.override)
@@ -162,9 +156,7 @@ def draft_revise(draft_id: str, db: Session = Depends(get_db)):
 
 @router.post("/drafts/{draft_id}/reject", dependencies=[Depends(require("reject_draft"))])
 def draft_reject(draft_id: str, body: RejectRequest, db: Session = Depends(get_db)):
-    draft = db.get(Draft, draft_id)
-    if not draft:
-        raise HTTPException(404, "Draft not found")
+    draft = _owned(db.get(Draft, draft_id), "Draft")
     reject_draft(db, draft, body.reason, body.actor)
     db.commit()
     return draft_to_dict(draft)
