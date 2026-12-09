@@ -7,9 +7,9 @@ from __future__ import annotations
 
 import pytest
 
-from .helpers import ASTHMA, FakeMediBytesHTTP, text_pdf
+from .helpers import ASTHMA, FakeMediBytesHTTP, text_pdf, as_user
 
-NURSE = {"X-User-Id": "u_anita"}
+NURSE = as_user("u_anita")
 LAB = ["CITY LAB REPORT", "Collected: 03 Sep 2026 07:40", "Creatinine 1.0 mg/dL (0.7-1.3)", "Potassium 4.1 mmol/L (3.5-5.1)"]
 NEW = {"name": "Priya Nair", "age": 34, "sex": "Female", "allergies": ["Penicillin - rash"], "problems": ["Asthma"]}
 
@@ -118,6 +118,8 @@ def test_previous_report_upload_commits_under_the_new_patient(client):
     )
     assert response.status_code == 200, response.text
     doc = response.json()
+    assert [e for e in _timeline(client, pid) if e["type"] == "lab_result"] == []  # SUS-05: a person commits
+    assert client.post(f"/api/documents/{doc['id']}/commit", headers=_as(pid)).status_code == 200
     labs = [e for e in _timeline(client, pid) if e["type"] == "lab_result"]
     assert {e["payload"]["document_id"] for e in labs} == {doc["id"]}
     assert len(labs) == 2

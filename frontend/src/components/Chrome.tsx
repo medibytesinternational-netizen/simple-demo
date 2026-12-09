@@ -1,6 +1,6 @@
 import { Link, Navigate, useLocation } from "react-router-dom";
 import { COUNT_TONE, NAV_GROUPS, type CountKey } from "./modules";
-import { ROLES, STAFF, canSee, currentRole, type AppRole } from "./roles";
+import { ROLES, canSee, currentRole, type AppRole } from "./roles";
 import { Icon } from "./icons";
 
 // ASCII-only file (see Shell.tsx).
@@ -8,15 +8,15 @@ const SEP = String.fromCharCode(183);
 
 /* ---------------------------------------------------------------- top bar */
 
-export function TopBar({ role, userId, counts, preview, onMenu, onSearch, onControls, onSwitchUser }: {
+export function TopBar({ role, userName, counts, preview, onMenu, onSearch, onControls, onSignOut }: {
   role: AppRole;
-  userId: string;
+  userName: string;
   counts: Record<CountKey, number>;
   preview?: string;
   onMenu: () => void;
   onSearch: () => void;
   onControls: () => void;
-  onSwitchUser: (id: string) => void;
+  onSignOut?: () => void;
 }) {
   const showAlerts = canSee(role, "alerts");
   return (
@@ -41,12 +41,10 @@ export function TopBar({ role, userId, counts, preview, onMenu, onSearch, onCont
             {counts.alerts ? <b>{counts.alerts}</b> : null}
           </Link>
         ) : null}
-        <label className="hx-role">
-          <span className="hx-hide-sm">Role</span>
-          <select value={userId} onChange={(e) => onSwitchUser(e.target.value)} aria-label="Sign in as">
-            {STAFF.map((s) => <option key={s.id} value={s.id}>{s.label} {SEP} {s.name}</option>)}
-          </select>
-        </label>
+        <span className="hx-role">
+          <span className="hx-hide-sm">{ROLES[role].label} {SEP} </span>{userName}
+        </span>
+        {onSignOut ? <button type="button" className="btn" onClick={onSignOut}>Sign out</button> : null}
         <button type="button" className="hx-icon-btn" onClick={onControls} aria-label="Workspace settings" title="Workspace settings">
           <Icon name="more" size={18} />
         </button>

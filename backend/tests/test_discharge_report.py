@@ -2,11 +2,12 @@
 timeline, viewable by every role."""
 
 from __future__ import annotations
+from .helpers import as_user
 
 
 def test_a_doctor_generates_the_report_from_the_record(client):
     for user in ("u_arjun", "u_kiran", "u_meera"):
-        r = client.post("/api/discharge/report", headers={"X-User-Id": user})
+        r = client.post("/api/discharge/report", headers=as_user(user))
         assert r.status_code == 200, r.text
     page = client.get(f"/api/documents/{r.json()['document_id']}/file").text
     dts = ["Pain score", "Site", "Intervention if pain score is four and above", "Consultant, unit and bed",
@@ -28,7 +29,7 @@ def test_a_doctor_generates_the_report_from_the_record(client):
 
 def test_nurses_view_but_cannot_generate(client):
     client.post("/api/discharge/report")
-    nurse = {"X-User-Id": "u_anita"}
+    nurse = as_user("u_anita")
     assert client.post("/api/discharge/report", headers=nurse).status_code == 403
     reports = client.get("/api/discharge/reports", headers=nurse).json()["reports"]
     assert reports and client.get(f"/api/documents/{reports[0]['document_id']}/file", headers=nurse).status_code == 200

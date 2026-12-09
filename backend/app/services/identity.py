@@ -1,8 +1,9 @@
 """Who is acting, which patient they are open on, and what that actor may do.
 
-The demo has no passwords. The browser sends ``X-User-Id`` and ``X-Patient-Id``; a middleware
-stores them in a per-request context so routes and services can read them without a request
-object. Staff roles are Admin (Dr. Meera Shah, role id ``doctor``, holds every action), Senior
+SEC-01/SEC-02: the acting person comes only from a signed-in session (``services.auth``); there is
+no default user, and ``X-User-Id`` is never read. The browser still sends ``X-Patient-Id`` to say
+which patient is open. A middleware stores both in a per-request context so routes and services can
+read them without a request object. Background jobs act as ``SCHEDULER``, never as a person. Staff roles are Admin (Dr. Meera Shah, role id ``doctor``, holds every action), Senior
 doctor, Junior doctor and Nurse; the last three work the tasks given to their role. The patient
 is Ravi.
 
@@ -32,6 +33,8 @@ class User:
     home: str  # page this user lands on
 
 
+# The demo staff. Seeded as accounts only when demo sign-in is on (development); also the task
+# assignee names used by ward-round task routing.
 USERS = [
     # Admin ("doctor" role id, kept for compatibility): holds every action and hands out tasks.
     User("u_meera", "Dr. Meera Shah", "doctor", "/timeline"),
@@ -44,7 +47,6 @@ ROLE_LABELS = {"doctor": "Admin", "senior_doctor": "Senior doctor", "junior_doct
 TASK_ROLES = ("senior_doctor", "junior_doctor", "nurse")
 DIRECTORY = {user.id: user for user in USERS}
 TASK_ASSIGNEES = {user.role: user for user in USERS if user.role in TASK_ROLES}
-DEFAULT_USER_ID = "u_meera"
 DEFAULT_PATIENT_ID = "pat_ravi"
 
 
@@ -56,6 +58,8 @@ SYSTEM_ACTORS = {
     "sys_hms": User("sys_hms", "Hospital system link", SYSTEM_ROLE, "/dashboard"),
 }
 HOSPITAL_LINK = SYSTEM_ACTORS["sys_hms"]
+# Background jobs. Not in SYSTEM_ACTORS, so no request can name it, and its role holds no permission.
+SCHEDULER = User("sys_scheduler", "MediBytes scheduler", "system", "/")
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 
 # action -> roles allowed. Every action is the doctor's, except ingest, which is the system's.
@@ -94,29 +98,31 @@ PERMISSIONS: dict[str, set[str]] = {
     "discharge_report": {"doctor", "senior_doctor", "junior_doctor"},
 }
 
-_user_id: ContextVar[str] = ContextVar("acting_user_id", default=DEFAULT_USER_ID)
+_user: ContextVar[User | None] = ContextVar("acting_user", default=None)
 _patient_id: ContextVar[str] = ContextVar("acting_patient_id", default=DEFAULT_PATIENT_ID)
 
 
-def set_context(user_id: str | None, patient_id: str | None) -> tuple[Token, Token]:
-    """Set the per-request actor and patient.
+def set_context(user: User | None, patient_id: str | None) -> tuple[Token, Token]:
+    """Set the per-request actor (None: nobody is signed in) and patient.
 
     Permissive about the patient on purpose: the cohort seed and the hospital dashboard pin
     cohort ids through here. Clinical routes refuse non-browsable patients through
     ``require_browsable_patient``.
     """
-    if user_id and user_id not in DIRECTORY:
-        raise ValueError(f"Unknown user {user_id}")
-    return _user_id.set(user_id or DEFAULT_USER_ID), _patient_id.set(patient_id or DEFAULT_PATIENT_ID)
+    return _user.set(user), _patient_id.set(patient_id or DEFAULT_PATIENT_ID)
 
 
 def reset_context(tokens: tuple[Token, Token]) -> None:
-    _user_id.reset(tokens[0])
+    _user.reset(tokens[0])
     _patient_id.reset(tokens[1])
 
 
 def acting_user() -> User:
-    return DIRECTORY[_user_id.get()]
+    """The signed-in person, a system actor, or 401: never a default user (SEC-02)."""
+    user = _user.get()
+    if user is None:
+        raise HTTPException(401, "Sign in required.")
+    return user
 
 
 def acting_name() -> str:

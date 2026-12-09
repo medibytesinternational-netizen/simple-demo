@@ -264,7 +264,6 @@ def update_draft(
     db: Session,
     draft: Draft,
     content: dict[str, Any],
-    editor: str | None = None,
 ) -> Draft:
     if draft.status == "approved":
         raise ValueError("Approved drafts cannot be edited")
@@ -342,7 +341,7 @@ def revise_draft(db: Session, draft: Draft) -> Draft:
     return revision
 
 
-def reject_draft(db: Session, draft: Draft, reason: str, actor: str | None = None) -> Draft:
+def reject_draft(db: Session, draft: Draft, reason: str) -> Draft:
     if len(reason.strip()) < 10:
         raise ValueError("A rejection reason of at least 10 characters is required")
     if draft.status == "approved":
@@ -410,7 +409,6 @@ def approve_draft(
     db: Session,
     draft: Draft,
     content: dict[str, Any] | None,
-    approver: str | None = None,
     override: dict[str, Any] | None = None,
 ) -> TimelineEvent | None:
     if draft.status == "approved" and draft.committed_event_id:
@@ -539,7 +537,6 @@ def accept_tasks(
     db: Session,
     draft: Draft,
     indices: list[int],
-    actor: str | None = None,
 ) -> list[Task]:
     if draft.feature != "F3":
         raise ValueError("Only round drafts produce proposed tasks")

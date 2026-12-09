@@ -6,9 +6,14 @@ assigns, read the raw transcript.
 
 from __future__ import annotations
 
+import logging
+
 import httpx
 
 from ..config import settings
+
+# SEC-15: the service address, exception types and the service's own error text go to this log, never to the client.
+log = logging.getLogger("medibytes.transcription")
 
 AUDIO_EXTENSIONS = {"wav", "flac", "mp3", "m4a", "ogg", "webm"}
 MAX_AUDIO_BYTES = 25 * 1024 * 1024
@@ -59,6 +64,11 @@ def _detail(response: httpx.Response) -> str:
 
 
 async def _request(method: str, path: str, *, files=None, timeout_seconds: float | None = None) -> tuple[int, dict]:
+    # SUS-04: the service has no authentication, so at least never send patient audio in clear text
+    # outside development.
+    if settings.production and not settings.medibytes_base_url.lower().startswith("https://"):
+        log.warning("Refusing to call the transcription service over a non-HTTPS address in production")
+        raise MediBytesRequestError(503, "The MediBytes transcription service is not set up correctly.")
     try:
         async with httpx.AsyncClient(
             base_url=settings.medibytes_base_url.rstrip("/"),
@@ -68,9 +78,8 @@ async def _request(method: str, path: str, *, files=None, timeout_seconds: float
     except httpx.TimeoutException as exc:
         raise MediBytesRequestError(504, "MediBytes transcription request timed out; check its status before retrying.") from exc
     except httpx.RequestError as exc:
-        raise MediBytesRequestError(
-            502, f"Could not reach the MediBytes Transcription API at {settings.medibytes_base_url} ({type(exc).__name__})."
-        ) from exc
+        log.warning("Could not reach the transcription service at %s: %s", settings.medibytes_base_url, type(exc).__name__)
+        raise MediBytesRequestError(502, "Could not reach the MediBytes transcription service. Try again shortly.") from exc
 
     try:
         body = response.json()
@@ -80,20 +89,21 @@ async def _request(method: str, path: str, *, files=None, timeout_seconds: float
         body = {}
     if not response.is_success:
         status = response.status_code
+        log.warning("Transcription service %s %s returned HTTP %s%s", method, path, status, _detail(response))
         if status == 404 and method == "GET":
             message = "MediBytes has no transcription job with this id."
         elif status == 404:
-            message = f"MediBytes has no {path} endpoint; check MEDIBYTES_BASE_URL."
+            message = "The MediBytes transcription service is not set up correctly."
         elif status == 413:
             message = "MediBytes rejected the recording: it is larger than 25 MB."
         elif status == 415:
-            message = f"MediBytes rejected the recording's file type{_detail(response)}. Use wav, flac, mp3, m4a, ogg or webm."
+            message = "MediBytes rejected the recording's file type. Use wav, flac, mp3, m4a, ogg or webm."
         elif status == 429:
             message = "MediBytes is busy with other recordings (4 at once). Try again in a couple of minutes."
         elif status == 503:
             message = "MediBytes transcription is switched off or temporarily unavailable."
         elif status == 400:
-            message = f"MediBytes could not read the upload{_detail(response)}."
+            message = "MediBytes could not read the upload."
         else:
             message = f"MediBytes transcription request failed (HTTP {status})."
         raise MediBytesRequestError(status, message)
@@ -101,7 +111,9 @@ async def _request(method: str, path: str, *, files=None, timeout_seconds: float
 
 
 async def upload_audio(filename: str, content_type: str, audio: bytes) -> dict:
-    status, body = await _request("POST", "/api/audio/jobs", files={"file": (filename, audio, content_type)})
+    # SUS-04: the browser's file name can carry a patient's name; the service only needs the extension.
+    neutral = "recording." + filename.rsplit(".", 1)[-1].lower()
+    status, body = await _request("POST", "/api/audio/jobs", files={"file": (neutral, audio, content_type)})
     if status != 202 or not body.get("job_id"):
         raise MediBytesRequestError(502, "MediBytes returned an invalid upload acknowledgement.")
     return body

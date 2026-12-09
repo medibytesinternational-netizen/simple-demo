@@ -98,8 +98,22 @@ class Settings:
     demo_mode: bool = _bool(os.getenv("MEDIBYTES_DEMO"))
     # SEC-08: browser origins allowed to make state-changing requests (and to read responses through CORS).
     allowed_origins: tuple[str, ...] = _allowed_origins(os.getenv("MEDIBYTES_ALLOWED_ORIGINS"))
+    # SEC-16: the interactive API docs and schema (/docs, /redoc, /openapi.json). Off unless set to 1/true/yes/on.
+    api_docs: bool = _bool(os.getenv("MEDIBYTES_API_DOCS"))
+    # SEC-01: "development" only when set exactly; unset or anything else is production (Secure cookie,
+    # no demo sign-in, and the app refuses to start with MEDIBYTES_DEMO on).
+    environment: str = "development" if os.getenv("MEDIBYTES_ENV", "").strip().lower() == "development" else "production"
     demo_user: str = "Dr. Meera Shah"
     demo_role: str = "Attending physician"
+
+    @property
+    def production(self) -> bool:
+        return self.environment != "development"
+
+    @property
+    def demo_login(self) -> bool:
+        """Quick demo sign-in (and the demo staff accounts): only MEDIBYTES_DEMO on in development."""
+        return self.demo_mode and not self.production
 
     @property
     def live_llm(self) -> bool:

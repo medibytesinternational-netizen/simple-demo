@@ -161,10 +161,11 @@ def apply_api_status(db: Session, job: TranscriptionJob, payload: dict[str, Any]
             _fail(job, "No speech was found in the recording.")
         elif state in {"failed", "cancelled"}:
             code = payload.get("error_code")
+            if payload.get("error_detail"):  # SEC-15: the service's own text is logged, not shown
+                medibytes_transcription.log.warning("Job %s failed (%s): %s", job.job_id, code or state, payload["error_detail"])
             _fail(
                 job,
                 medibytes_transcription.ERROR_MESSAGES.get(code)
-                or payload.get("error_detail")
                 or f"MediBytes could not process this recording ({code or state}).",
             )
         elif state in medibytes_transcription.RUNNING_STATES:

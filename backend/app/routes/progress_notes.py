@@ -51,6 +51,11 @@ def progress_tables(db: Session = Depends(get_db)):
 def progress_report(role: str | None = None, db: Session = Depends(get_db)):
     if role is not None and role not in progress.ROLES:
         raise HTTPException(422, "Role must be doctor or nurse")
+    # SEC-10: only someone who may write every table in the report may store it (the "all" report
+    # therefore needs both the doctor and the nurse writer rights).
+    for table_role in [role] if role else progress.ROLES:
+        if not progress.may_write(table_role):
+            raise HTTPException(403, f"{acting_name()} may not make the {table_role} progress report")
     patient, encounter, _ = _state(db)
     table = progress.rows(db, patient.id, role)
     if not table:

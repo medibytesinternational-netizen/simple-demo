@@ -25,6 +25,14 @@ Copy-Item .env.example .env    # add OPENAI_API_KEY and MediBytes server-side cr
 .\.venv\Scripts\python -m uvicorn app.main:app --reload --port 8000
 ```
 
+Sign-in (SEC-01): every API request needs a session. For local development set `MEDIBYTES_ENV=development` in `backend/.env`; with `MEDIBYTES_DEMO=1` as well, the sign-in page offers the four demo staff. Otherwise create accounts with the operator CLI (passwords are typed at a hidden prompt):
+
+```powershell
+.\.venv\Scripts\python -m app.scripts.users add <username> "<display name>" <doctor|senior_doctor|junior_doctor|nurse>
+.\.venv\Scripts\python -m app.scripts.users set-password|disable|enable <username>
+.\.venv\Scripts\python -m app.scripts.users list
+```
+
 ### 2. Frontend
 
 In a second terminal:
@@ -220,6 +228,10 @@ frontend/
 ## API snapshot
 
 Every `POST`/`PUT`/`PATCH`/`DELETE` needs the header `X-MediBytes-Client: web` and, if the caller sends an `Origin`, an allowed origin (`MEDIBYTES_ALLOWED_ORIGINS`); otherwise 403 (SEC-08). The frontend sends the header on every request.
+
+Every `/api` request except `/api/health`, `/api/auth/*` and the hospital link's `/api/ingest/*` (system key, SEC-04) needs a signed-in session cookie, otherwise 401 (SEC-01). `X-User-Id` is ignored. Sessions end after 8 hours or 30 idle minutes. Five failed sign-ins for one username from one address pause that pair for up to 15 minutes, and one address is capped at 50 failures (429, SEC-13). Behind a proxy, set `FORWARDED_ALLOW_IPS` (see `backend/.env.example`) so these limits see real client addresses.
+
+The interactive API docs (`/docs`, `/redoc`, `/openapi.json`) are served only when `MEDIBYTES_API_DOCS=1` (SEC-16). Request bodies over 26 MB are refused with 413 (SEC-12).
 
 - `GET /api/meta` — patient, encounter, demo clock, LLM mode
 - `GET /api/modules` — canonical F1–F16 registry with workspace, human gate and endpoints

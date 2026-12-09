@@ -249,7 +249,9 @@ def test_a_failed_live_call_falls_back_with_a_reason_and_no_repair(client, monke
     assert repairs == []
     llm = result["llm"]
     assert llm["fallback"] is True and llm["mode"] == "cached"
-    assert "TimeoutError" in llm["fallback_reason"]
+    # SEC-15: a plain reason; the exception class and its text stay in the server log only.
+    assert llm["fallback_reason"] == "The AI model call failed, so the note was written by rules from the transcript."
+    assert "TimeoutError" not in llm["fallback_reason"]
     assert "sk-secret" not in llm["fallback_reason"], "the model's error text must not reach the page"
     assert "wheeze" in result["draft"]["content"]["chief_complaints"][0]["text"]
 

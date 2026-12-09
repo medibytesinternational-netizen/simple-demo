@@ -14,7 +14,7 @@ from app import config
 from app.config import DEV_ORIGINS, _allowed_origins
 from app.main import app
 
-from .helpers import CLIENT_HEADERS, SYSTEM_HEADERS, snapshot
+from .helpers import CLIENT_HEADERS, NO_SESSION, SYSTEM_HEADERS, as_user, snapshot
 from .test_sec04_integration_identity import INGEST, _body, _lab
 
 WEB = CLIENT_HEADERS
@@ -26,8 +26,9 @@ ACAO = "access-control-allow-origin"
 
 @pytest.fixture()
 def raw(client):
-    """A client with no default headers (as a cross-site page would send), on the same app and temp DB."""
-    return TestClient(app)
+    """A client with only the signed-in user's cookie, which a browser attaches even to a cross-site
+    request (the CSRF case), and no other default headers; same app and temp DB."""
+    return TestClient(app, headers=as_user("u_meera"))
 
 
 def _refused(response) -> None:
@@ -102,9 +103,9 @@ def test_reads_are_not_refused_but_a_foreign_origin_cannot_read_them(raw):
 
 
 def test_identity_error_is_readable_by_an_allowed_origin(raw):
-    # CORS is now the outermost layer, so the identity middleware's 400 carries CORS headers too.
-    response = raw.get("/api/meta", headers={"X-User-Id": "u_nobody", "Origin": DEV})
-    assert response.status_code == 400
+    # CORS is now the outermost layer, so the identity middleware's 401 (no session) carries CORS headers too.
+    response = raw.get("/api/meta", headers={**NO_SESSION, "Origin": DEV})
+    assert response.status_code == 401
     assert response.headers[ACAO] == DEV
 
 

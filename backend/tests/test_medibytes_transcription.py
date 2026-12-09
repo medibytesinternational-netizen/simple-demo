@@ -12,7 +12,7 @@ BASE = "https://product-production-b091.up.railway.app"
 
 
 def _mock(monkeypatch, handler):
-    monkeypatch.setattr(client, "settings", SimpleNamespace(medibytes_base_url=BASE, medibytes_timeout_seconds=90))
+    monkeypatch.setattr(client, "settings", SimpleNamespace(medibytes_base_url=BASE, medibytes_timeout_seconds=90, production=False))
     real_client = httpx.AsyncClient
     monkeypatch.setattr(client.httpx, "AsyncClient", lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs))
 
@@ -32,7 +32,8 @@ def test_upload_sends_only_the_file_field_with_no_credentials(monkeypatch):
     assert response["job_id"] == "job-1"
     assert request.method == "POST" and str(request.url) == f"{BASE}/api/audio/jobs"
     assert "authorization" not in request.headers
-    assert body.count("Content-Disposition") == 1 and 'name="file"; filename="consultation.wav"' in body
+    # SUS-04: a neutral name upstream (the browser's file name can carry patient details); extension kept.
+    assert body.count("Content-Disposition") == 1 and 'name="file"; filename="recording.wav"' in body
     assert "audio-bytes" in body
 
 
@@ -67,18 +68,22 @@ def test_an_upload_that_returns_no_job_id_is_refused(monkeypatch):
     "status,expected",
     [(415, "file type"), (413, "25 MB"), (429, "busy"), (503, "switched off"), (400, "could not read the upload")],
 )
-def test_documented_upload_errors_have_plain_messages(monkeypatch, status, expected):
+def test_documented_upload_errors_have_plain_messages(monkeypatch, caplog, status, expected):
     _mock(monkeypatch, lambda _r: httpx.Response(status, json={"detail": "unsupported format: .mp4"}))
-    with pytest.raises(client.MediBytesRequestError) as failure:
+    with caplog.at_level("WARNING", logger="medibytes.transcription"), pytest.raises(client.MediBytesRequestError) as failure:
         asyncio.run(client.upload_audio("a.wav", "audio/wav", b"x"))
     assert failure.value.status_code == status and expected in str(failure.value)
+    # SEC-15: the service's own error text is logged for diagnosis, never passed on to the client.
+    assert "unsupported format" not in str(failure.value) and "unsupported format" in caplog.text
 
 
-def test_a_missing_upload_endpoint_points_at_the_base_url(monkeypatch):
+def test_a_missing_upload_endpoint_is_logged_not_described_to_the_client(monkeypatch, caplog):
     _mock(monkeypatch, lambda _r: httpx.Response(404, json={"detail": "Not Found"}))
-    with pytest.raises(client.MediBytesRequestError) as failure:
+    with caplog.at_level("WARNING", logger="medibytes.transcription"), pytest.raises(client.MediBytesRequestError) as failure:
         asyncio.run(client.upload_audio("a.wav", "audio/wav", b"x"))
-    assert "MEDIBYTES_BASE_URL" in str(failure.value) and "/api/audio/jobs" in str(failure.value)
+    # SEC-15: no setting names or service paths in the message; the path is in the server log.
+    assert "MEDIBYTES_BASE_URL" not in str(failure.value) and "/api/audio/jobs" not in str(failure.value)
+    assert "/api/audio/jobs" in caplog.text
 
 
 def test_an_unknown_job_is_reported_as_a_missing_job(monkeypatch):
@@ -99,15 +104,17 @@ def test_network_timeout_has_a_retryable_timeout_status(monkeypatch):
     assert "check its status" in str(failure.value)
 
 
-def test_connection_failure_names_the_host_and_the_cause(monkeypatch):
+def test_connection_failure_hides_the_host_and_the_cause_from_the_client(monkeypatch, caplog):
     def refuse(request):
         raise httpx.ConnectError("refused", request=request)
 
     _mock(monkeypatch, refuse)
-    with pytest.raises(client.MediBytesRequestError) as failure:
+    with caplog.at_level("WARNING", logger="medibytes.transcription"), pytest.raises(client.MediBytesRequestError) as failure:
         asyncio.run(client.get_job("job-5"))
     assert failure.value.status_code == 502
-    assert BASE in str(failure.value) and "ConnectError" in str(failure.value)
+    # SEC-15: the address and exception type go to the server log only.
+    assert BASE not in str(failure.value) and "ConnectError" not in str(failure.value)
+    assert BASE in caplog.text and "ConnectError" in caplog.text
 
 
 @pytest.mark.parametrize(

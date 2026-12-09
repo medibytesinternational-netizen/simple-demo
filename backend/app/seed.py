@@ -11,6 +11,7 @@ from .config import settings
 from .models import (
     Alert,
     AuditEntry,
+    audit_maintenance,
     BillLineItem,
     ClaimReview,
     Document,
@@ -34,6 +35,7 @@ DEMO_NOW = settings.demo_now
 ADMISSION = datetime(2026, 10, 18, 14, 10, 0)
 
 
+@audit_maintenance()
 def _clear(db: Session) -> None:
     for model in (
         AuditEntry,
@@ -678,14 +680,15 @@ LEGACY_COHORT_IDS = ("pat_anita", "pat_joseph", "pat_meera", "pat_arun")
 
 
 def purge_legacy_cohort(db: Session) -> int:
-    """Delete the old cohort patients and every row that belongs to them. Returns patients removed."""
+    """Delete the old cohort patients and every row that belongs to them except their audit history
+    (SEC-11: audit entries are kept). Returns patients removed."""
     from .db import Base
 
     present = [pid for pid in LEGACY_COHORT_IDS if db.get(Patient, pid)]
     if not present:
         return 0
     for table in Base.metadata.sorted_tables:
-        if "patient_id" in table.c:
+        if "patient_id" in table.c and table.name != AuditEntry.__tablename__:
             db.execute(delete(table).where(table.c.patient_id.in_(present)))
     db.execute(delete(Patient).where(Patient.id.in_(present)))
     db.commit()
@@ -753,7 +756,8 @@ def repair_event_order(db: Session) -> int:
 
 
 def purge_patients_except(db: Session, keep: set[str]) -> list[str]:
-    """Delete every patient not in ``keep`` and every row and stored file that belongs to them.
+    """Delete every patient not in ``keep`` and every row and stored file that belongs to them, except
+    their audit history: SEC-11, audit entries are kept (the append-only guard would refuse it anyway).
 
     Files: their documents' stored files (uploads, signed notes) and the intake files attached to
     them or never attached. Returns the ids removed.
@@ -783,7 +787,7 @@ def purge_patients_except(db: Session, keep: set[str]) -> list[str]:
             if attached is None or attached in gone:
                 shutil.rmtree(folder, ignore_errors=True)
     for table in Base.metadata.sorted_tables:
-        if "patient_id" in table.c:
+        if "patient_id" in table.c and table.name != AuditEntry.__tablename__:
             db.execute(delete(table).where(table.c.patient_id.in_(gone)))
     db.execute(delete(Patient).where(Patient.id.in_(gone)))
     db.commit()
@@ -791,9 +795,13 @@ def purge_patients_except(db: Session, keep: set[str]) -> list[str]:
 
 
 def ensure_seed(db: Session) -> None:
+    """Startup: seed the demo only into an empty database, and only where demo sign-in is on (development
+    with MEDIBYTES_DEMO). SEC-19: production starts empty, and a database that already holds patients is
+    never cleared, even without the demo patient (reset_demo deletes every patient and audit entry)."""
     patient = db.get(Patient, "pat_ravi")
     if patient:
         purge_legacy_cohort(db)
         repair_event_order(db)
         return
-    reset_demo(db, "rehearsal")
+    if settings.demo_login and db.query(Patient.id).first() is None:
+        reset_demo(db, "rehearsal")

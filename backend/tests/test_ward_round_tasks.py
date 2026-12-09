@@ -5,10 +5,11 @@ investigation categories and the chart entry written when a task is finished.
 """
 
 from __future__ import annotations
+from .helpers import as_user
 
-CHIEF = {"X-User-Id": "u_meera"}
-SENIOR = {"X-User-Id": "u_arjun"}
-NURSE = {"X-User-Id": "u_anita"}
+CHIEF = as_user("u_meera")
+SENIOR = as_user("u_arjun")
+NURSE = as_user("u_anita")
 
 
 def _create(client, **body) -> dict:

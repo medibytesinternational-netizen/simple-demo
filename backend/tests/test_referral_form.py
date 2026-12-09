@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from .helpers import FakeMediBytesHTTP
+from .helpers import FakeMediBytesHTTP, as_user
 
-SENIOR = {"X-User-Id": "u_arjun"}
+SENIOR = as_user("u_arjun")
 
 
 def _dictate(client, monkeypatch, headers=SENIOR, speech=None):
@@ -12,7 +12,7 @@ def _dictate(client, monkeypatch, headers=SENIOR, speech=None):
     consent = client.post(
         "/api/patients/pat_ravi/consents",
         json={"consent_type": "consultation_capture", "granted": True, "note": "test"},
-        headers={"X-User-Id": "u_meera"},
+        headers=as_user("u_meera"),
     )
     assert consent.status_code == 200, consent.text
     meta = client.get("/api/meta", headers=headers).json()
@@ -83,6 +83,6 @@ def test_junior_doctors_and_nurses_cannot_refer(client, monkeypatch):
             "/api/notes/transcribe",
             files={"file": ("r.webm", b"abc", "audio/webm")},
             data={"feature": "F11"},
-            headers={"X-User-Id": user},
+            headers=as_user(user),
         )
         assert response.status_code == 403

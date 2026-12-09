@@ -6,7 +6,7 @@ from datetime import datetime
 
 import pytest
 
-from .helpers import inject_event
+from .helpers import inject_event, as_user
 
 WARD = "enc_ipd_1"  # Ward 4B, active
 ICU_CATEGORIES = {"ventilator", "infusion", "neuro", "lines"}
@@ -212,7 +212,7 @@ def test_empty_record_gives_empty_sheet_listing_what_is_missing(fresh):
 
 def test_the_doctor_can_record_readings(client):
     assert client.post("/api/icu/readings", json=reading(label="A")).status_code == 200
-    assert client.post("/api/icu/readings", json=reading(label="B"), headers={"X-User-Id": "u_meera"}).status_code == 200
+    assert client.post("/api/icu/readings", json=reading(label="B"), headers=as_user("u_meera")).status_code == 200
 
 
 def test_discharged_encounter_refuses_reading(client):

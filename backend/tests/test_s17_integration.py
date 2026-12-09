@@ -24,7 +24,7 @@ from app.models import Encounter, Patient, TimelineEvent
 from app.models_ext.s17_integration import IntegrationSync, OutboundMessage
 from app.services.timeline import get_state
 
-from .helpers import SYSTEM_HEADERS
+from .helpers import SYSTEM_HEADERS, as_user
 
 HMS = SYSTEM_HEADERS  # the system actor (id + key): not a user, not selectable
 SYSTEM = "demo-hms"
@@ -284,10 +284,11 @@ def test_units_reference_ranges_and_flags_map():
 
 def test_only_the_hospital_system_link_may_ingest(client):
     # The doctor, and a caller that names no system, are refused; the removed user id is rejected outright.
-    assert ingest(client, lab("o1", "Potassium", 4.0, "mmol/L"), headers={"X-User-Id": "u_meera"}).status_code == 403
+    assert ingest(client, lab("o1", "Potassium", 4.0, "mmol/L"), headers=as_user("u_meera")).status_code == 403
     assert ingest(client, lab("o1", "Potassium", 4.0, "mmol/L"), headers={}).status_code == 403
     assert ingest(client, lab("o1", "Potassium", 4.0, "mmol/L"), headers={"X-System-Id": "sys_other"}).status_code == 403
-    assert ingest(client, lab("o1", "Potassium", 4.0, "mmol/L"), headers={"X-User-Id": "u_hms"}).status_code == 400
+    # A removed user id in X-User-Id is ignored (SEC-01); without the system headers it is still refused.
+    assert ingest(client, lab("o1", "Potassium", 4.0, "mmol/L"), headers={"X-User-Id": "u_hms"}).status_code == 403
     assert fhir_events() == []
     assert ingest(client, lab("o1", "Potassium", 4.0, "mmol/L")).status_code == 200
     assert len(fhir_events()) == 1

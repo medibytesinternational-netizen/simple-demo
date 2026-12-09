@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..db import get_db, utcnow
-from ..models import Encounter, Patient
+from ..models import Encounter, Patient, UserAccount
 from ..config import settings
 from ..services import credits, intake
 from ..services.context import create_transcript_event
@@ -60,8 +60,14 @@ def allowed_actions(user=None) -> list[str]:
 
 
 @router.get("/users")
-def users():
-    return {"users": [user_dict(user) for user in USERS], "acting": user_dict(acting_user())}
+def users(db: Session = Depends(get_db)):
+    # SEC-01: the staff who have accounts (demo staff first, in their usual order), not a fixed list.
+    from ..services.auth import as_user
+
+    order = {user.id: i for i, user in enumerate(USERS)}
+    rows = db.scalars(select(UserAccount).where(UserAccount.disabled.is_(False))).all()
+    rows = sorted(rows, key=lambda r: (order.get(r.id, len(order)), r.display_name))
+    return {"users": [user_dict(as_user(r)) for r in rows], "acting": user_dict(acting_user())}
 
 
 @router.get("/patients")

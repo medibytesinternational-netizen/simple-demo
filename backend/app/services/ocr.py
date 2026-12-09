@@ -347,10 +347,9 @@ def run_ocr(db: Session, document: Document) -> dict[str, Any]:
     document.extracted = extracted
     fields = extracted.get("fields", [])
     low_confidence = any(float(field.get("confidence", 1)) < 0.8 for field in fields)
-    if not fields:
-        document.ocr_status = "needs_manual_entry"
-    else:
-        document.ocr_status = "needs_confirmation" if low_confidence else "reviewed"
+    # SUS-05: a reading, however confident, is not a review. Every document with values waits for a person
+    # (confirm a field, or commit); the per-field confidence still marks which values are uncertain.
+    document.ocr_status = "needs_confirmation" if fields else "needs_manual_entry"
     document.raw_text = extracted.get("raw_text", "")
     add_audit(
         db,

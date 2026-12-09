@@ -10,7 +10,6 @@ import inspect
 from dataclasses import replace
 
 import pytest
-from fastapi.routing import APIRoute
 from sqlalchemy import func, select
 
 from app import config
@@ -20,7 +19,7 @@ from app.main import app
 from app.models import Alert, AuditEntry, Patient, TimelineEvent
 from app.models_ext.s17_integration import IntegrationSync, OutboundMessage
 
-from .helpers import SYSTEM_HEADERS, TEST_INTEGRATION_KEY, TEST_INTEGRATION_KEY_SHA256
+from .helpers import SYSTEM_HEADERS, TEST_INTEGRATION_KEY, TEST_INTEGRATION_KEY_SHA256, api_routes, as_user
 
 FEED = "demo-hms"
 LINK_AUTHOR = "Hospital system link (FHIR)"
@@ -70,7 +69,10 @@ def _snapshot() -> dict:
 def _headers(**changes: str | None) -> dict:
     headers = dict(SYSTEM_HEADERS)
     for name, value in changes.items():
-        header = {"system_id": "X-System-Id", "system_key": "X-System-Key", "user_id": "X-User-Id"}[name]
+        if name == "user_id":  # a person's signed-in session (SEC-01) must not help a system request
+            headers.update(as_user(value))
+            continue
+        header = {"system_id": "X-System-Id", "system_key": "X-System-Key"}[name]
         if value is None:
             headers.pop(header, None)
         else:
@@ -262,19 +264,17 @@ def test_the_pull_command_uses_the_server_identity_without_key_or_allowlist(clie
 
 
 # ---------------------------------------------------------------- every route behind `ingest`
-def _ingest_routes() -> list[APIRoute]:
+def _ingest_routes() -> list:
     """Routes whose dependencies include require("ingest"), found by inspecting the closures."""
     found = []
-    for route in app.routes:
-        if not isinstance(route, APIRoute):
-            continue
+    for path, route in api_routes(app):
         stack = list(route.dependant.dependencies)
         while stack:
             dependency = stack.pop()
             call = dependency.call
             if call is not None and getattr(call, "__qualname__", "") == "require.<locals>.check":
                 if inspect.getclosurevars(call).nonlocals.get("action") == "ingest":
-                    found.append(route)
+                    found.append((path, route))
                     break
             stack.extend(dependency.dependencies)
     return found
@@ -282,13 +282,13 @@ def _ingest_routes() -> list[APIRoute]:
 
 def test_every_ingest_route_is_known_and_key_protected(client):
     routes = _ingest_routes()
-    assert {route.path for route in routes} == {INGEST, RETRY}
-    for route in routes:
+    assert {path for path, _route in routes} == {INGEST, RETRY}
+    for path, route in routes:
         for method in route.methods:
             before = _snapshot()
-            assert client.request(method, route.path, json=_body(_lab("r1"))).status_code == 403
-            assert client.request(method, route.path, json=_body(_lab("r1")),
+            assert client.request(method, path, json=_body(_lab("r1"))).status_code == 403
+            assert client.request(method, path, json=_body(_lab("r1")),
                                   headers={"X-System-Id": "sys_hms"}).status_code == 401
-            assert client.request(method, route.path, json=_body(_lab("r1")),
+            assert client.request(method, path, json=_body(_lab("r1")),
                                   headers=_headers(system_key="wrong")).status_code == 401
-            assert _snapshot() == before, route.path
+            assert _snapshot() == before, path

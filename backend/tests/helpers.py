@@ -22,6 +22,37 @@ SYSTEM_HEADERS = {"X-System-Id": "sys_hms", "X-System-Key": TEST_INTEGRATION_KEY
 CLIENT_HEADERS = {"X-MediBytes-Client": "web"}
 # SEC-07: the demo reset runs only with this JSON confirmation body.
 RESET_CONFIRM = {"confirm": "RESET"}
+# SEC-01: test-only session tokens, one per demo staff member; conftest stores a session for each.
+TEST_SESSION_TOKENS = {uid: f"test-only-session-{uid}" for uid in ("u_meera", "u_arjun", "u_kiran", "u_anita")}
+
+
+def api_routes(app) -> list:
+    """(full path, APIRoute) for every route of ``app``, whether FastAPI keeps included routers flat
+    (0.115) or nested (later versions). Checked against the OpenAPI schema, so a change in FastAPI's
+    internals fails here instead of leaving a route-walking security test with nothing to check."""
+    from fastapi.routing import APIRoute
+
+    def walk(routes, prefix):
+        for route in routes:
+            if isinstance(route, APIRoute):
+                yield prefix + route.path, route
+            elif hasattr(route, "original_router"):
+                yield from walk(route.original_router.routes, prefix + route.include_context.prefix)
+
+    found = list(walk(app.routes, ""))
+    schema = {(m.upper(), p) for p, ops in app.openapi()["paths"].items() for m in ops}
+    assert {(m, p) for p, r in found for m in r.methods - {"HEAD"}} == schema, "route walk disagrees with OpenAPI"
+    assert len(found) >= 100
+    return found
+
+
+# A request with no session cookie (overrides the test client's default sign-in).
+NO_SESSION = {"Cookie": ""}
+
+
+def as_user(user_id: str) -> dict:
+    """Headers that make one request as ``user_id`` (a demo staff member) through its session cookie."""
+    return {"Cookie": f"mb_session={TEST_SESSION_TOKENS[user_id]}"}
 
 ASTHMA = (
     "Doctor: Good morning, what brings you in today?\n"
@@ -153,7 +184,8 @@ class FakeMediBytesHTTP:
         self.jobs: dict[str, dict[str, Any]] = {}
         self.failure_status: int | None = None
         self.network_error = False
-        self.settings = SimpleNamespace(medibytes_base_url=self.BASE, medibytes_timeout_seconds=90)
+        # production=False: the fake service is plain HTTP, which only development allows (SUS-04).
+        self.settings = SimpleNamespace(medibytes_base_url=self.BASE, medibytes_timeout_seconds=90, production=False)
 
     def set_success(self, job_id: str, transcript: str | None = None) -> None:
         self.jobs[job_id].update(status="completed", transcript=transcript or self.TRANSCRIPT)
@@ -207,7 +239,9 @@ def snapshot():
     from app.db import Base, engine
 
     with engine.connect() as conn:
-        tables = {t.name: sorted(repr(tuple(r)) for r in conn.execute(t.select())) for t in Base.metadata.sorted_tables}
+        # user_sessions is left out: a signed-in request may refresh its own last-seen time (SEC-01).
+        tables = {t.name: sorted(repr(tuple(r)) for r in conn.execute(t.select()))
+                  for t in Base.metadata.sorted_tables if t.name != "user_sessions"}
     root = settings.uploads_dir
     files = sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()) if root.exists() else []
     return tables, files

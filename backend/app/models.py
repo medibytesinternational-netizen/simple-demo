@@ -1,5 +1,9 @@
-from sqlalchemy import Column, DateTime, Float, Integer, String, Text
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+from sqlalchemy import Boolean, Column, DateTime, Float, Integer, String, Text, event
 from sqlalchemy import JSON
+from sqlalchemy.orm import Session
 
 from .db import Base, utcnow
 
@@ -280,6 +284,70 @@ class AuditEntry(Base):
     after = Column(JSON, default=dict)
     meta = Column(JSON, default=dict)
     created_at = Column(DateTime, default=utcnow)
+
+
+# SEC-11: audit entries are append-only. Only code inside audit_maintenance() (demo reset and the startup
+# clean-ups in seed.py) may change or delete them. shortcut: enforced in the application only, so raw SQL
+# or another client can still alter the table; the PostgreSQL design adds database-level protection.
+_audit_maintenance: ContextVar[bool] = ContextVar("audit_maintenance", default=False)
+
+
+class AuditLogImmutable(RuntimeError):
+    pass
+
+
+@contextmanager
+def audit_maintenance():
+    token = _audit_maintenance.set(True)
+    try:
+        yield
+    finally:
+        _audit_maintenance.reset(token)
+
+
+@event.listens_for(Session, "before_flush")
+def _refuse_audit_edits(session, flush_context, instances):
+    if _audit_maintenance.get():
+        return
+    if any(isinstance(obj, AuditEntry) for obj in session.deleted):
+        raise AuditLogImmutable("Audit entries cannot be deleted")
+    if any(isinstance(obj, AuditEntry) and session.is_modified(obj) for obj in session.dirty):
+        raise AuditLogImmutable("Audit entries cannot be changed")
+
+
+@event.listens_for(Session, "do_orm_execute")
+def _refuse_audit_bulk_writes(state):
+    if (state.is_update or state.is_delete) and not _audit_maintenance.get():
+        table = getattr(state.statement, "table", None)
+        if getattr(table, "name", None) == AuditEntry.__tablename__:
+            raise AuditLogImmutable("Audit entries cannot be changed or deleted")
+
+
+class UserAccount(Base):
+    """SEC-01: a person who can sign in. Created and reset only by the operator CLI (or demo seeding)."""
+
+    __tablename__ = "users"
+
+    id = Column(String, primary_key=True)
+    username = Column(String, nullable=False, unique=True)
+    display_name = Column(String, nullable=False)
+    role = Column(String, nullable=False)
+    password_hash = Column(String)  # empty: cannot sign in with a password
+    disabled = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime, nullable=False)
+    updated_at = Column(DateTime, nullable=False)
+
+
+class UserSession(Base):
+    """SEC-01: a signed-in browser. Only the SHA-256 of the cookie token is stored."""
+
+    __tablename__ = "user_sessions"
+
+    token_hash = Column(String, primary_key=True)
+    user_id = Column(String, nullable=False, index=True)
+    created_at = Column(DateTime, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    last_seen_at = Column(DateTime, nullable=False)
 
 
 class CreditAccount(Base):

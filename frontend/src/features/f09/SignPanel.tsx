@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { get, post } from "../../api";
+import { post } from "../../api";
 import { useCan } from "../../session";
 import { Banner, Field, Panel } from "../../components/ui";
-import type { Draft, Meta } from "../../types";
+import type { Draft } from "../../types";
 import type { Readiness } from "./types";
 import { MIN_REASON, reasonOk, warningCount } from "./types";
 
@@ -11,7 +11,6 @@ import { MIN_REASON, reasonOk, warningCount } from "./types";
 export function SignPanel({ draft, readiness }: { draft: Draft; readiness: Readiness | undefined }) {
   const queryClient = useQueryClient();
   const canApprove = useCan("approve_draft");
-  const meta = useQuery<Meta>({ queryKey: ["meta"], queryFn: () => get<Meta>("/meta") });
   const [reason, setReason] = useState("");
   const [rejecting, setRejecting] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
@@ -23,7 +22,6 @@ export function SignPanel({ draft, readiness }: { draft: Draft; readiness: Readi
   const approve = useMutation({
     mutationFn: () =>
       post<any>(`/drafts/${draft.id}/approve`, {
-        approved_by: meta.data?.user.name || "Dr. Meera Shah",
         ...(needsReason ? { override: { reason: reason.trim() } } : {}),
       }),
     onSuccess: () => {
@@ -34,7 +32,7 @@ export function SignPanel({ draft, readiness }: { draft: Draft; readiness: Readi
   });
 
   const reject = useMutation({
-    mutationFn: () => post<any>(`/drafts/${draft.id}/reject`, { reason: rejectReason.trim(), actor: meta.data?.user.name }),
+    mutationFn: () => post<any>(`/drafts/${draft.id}/reject`, { reason: rejectReason.trim() }),
     onSuccess: () => {
       setError("");
       setRejecting(false);

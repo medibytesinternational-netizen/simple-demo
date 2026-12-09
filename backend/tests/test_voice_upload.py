@@ -14,9 +14,9 @@ from app.db import SessionLocal
 from app.models import AuditEntry, Encounter, Patient
 from app.services.medibytes_note import format_note_sections
 
-from .helpers import FakeMediBytesHTTP, discharge, text_pdf
+from .helpers import FakeMediBytesHTTP, discharge, text_pdf, as_user
 
-DOCTOR = {"X-User-Id": "u_meera"}
+DOCTOR = as_user("u_meera")
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend" / "src"
 MB = 1024 * 1024
 TRANSCRIPT = FakeMediBytesHTTP.TRANSCRIPT
@@ -152,7 +152,7 @@ def test_audio_upload_is_multipart_associated_and_charged_once(fresh, medibytes)
     assert response.status_code == 200, response.text
     body = response.json()
     assert (body["audio_id"], body["job_status"], body["transcript"], body["job_id"]) == ("consult-1", "queued", None, "job-1")
-    assert medibytes.calls[0] == ("consult.webm", "video/webm", audio)
+    assert medibytes.calls[0] == ("recording.webm", "video/webm", audio)  # SUS-04: neutral name upstream
     assert before - _balance(fresh) == 2
 
     # Repeating a request with the same id returns the existing queued job without another upload.
@@ -165,7 +165,7 @@ def test_audio_upload_is_multipart_associated_and_charged_once(fresh, medibytes)
 def test_a_recording_without_an_extension_is_named_from_its_type(fresh, medibytes):
     _consent(fresh)
     assert _post(fresh, "consultation", _wav(), "audio/webm;codecs=opus").status_code == 200
-    assert medibytes.calls[0][0] == "consultation.webm"
+    assert medibytes.calls[0][0] == "recording.webm"  # extension from the type; neutral name (SUS-04)
 
 
 def test_server_generates_unique_audio_ids(fresh, medibytes):
@@ -271,11 +271,15 @@ def test_failed_job_reports_the_reason_in_plain_words(fresh, medibytes, code, ex
     assert result["job_status"] == "failed" and expected in result["job_error"]
 
 
-def test_failed_job_with_an_unknown_code_falls_back_to_the_detail(fresh, medibytes):
+def test_failed_job_with_an_unknown_code_gets_a_plain_message(fresh, medibytes, caplog):
     _consent(fresh)
     _post(fresh, audio_id="odd-1")
     medibytes.set_status("job-1", "failed", error_code="something_new", error_detail="Disk full upstream")
-    assert _poll(fresh, "odd-1").json()["job_error"] == "Disk full upstream"
+    with caplog.at_level("WARNING", logger="medibytes.transcription"):
+        error = _poll(fresh, "odd-1").json()["job_error"]
+    # SEC-15: the service's own detail is logged, not shown.
+    assert error == "MediBytes could not process this recording (something_new)."
+    assert "Disk full upstream" in caplog.text
 
 
 def test_cancelled_job_fails_locally(fresh, medibytes):
@@ -320,7 +324,8 @@ def test_an_upload_that_could_not_reach_mediybytes_is_uploaded_again_on_retry(fr
     _consent(fresh)
     medibytes.network_error = True
     failed = _post(fresh, audio_id="net-1")
-    assert failed.status_code == 502 and "ConnectError" in failed.json()["detail"]
+    assert failed.status_code == 502 and "Could not reach" in failed.json()["detail"]
+    assert "ConnectError" not in failed.json()["detail"]  # SEC-15: the exception type is logged only
     row = _jobs(fresh)[0]
     assert row["job_id"] is None and row["job_status"] == "queued"
     medibytes.network_error = False

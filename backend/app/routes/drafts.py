@@ -79,7 +79,7 @@ def draft_patch(draft_id: str, body: DraftPatchRequest, db: Session = Depends(ge
     draft = _owned(db.get(Draft, draft_id), "Draft")
     if not can("edit_draft") and not _can_write_progress_draft(draft):
         raise HTTPException(403, f"{acting_user().name} may not edit this draft")
-    update_draft(db, draft, body.content, body.editor)
+    update_draft(db, draft, body.content)
     db.commit()
     return draft_to_dict(draft)
 
@@ -132,7 +132,7 @@ def draft_approve(draft_id: str, body: ApproveRequest, db: Session = Depends(get
     draft = _owned(db.get(Draft, draft_id), "Draft")
     if not can("approve_draft") and not _can_write_progress_draft(draft):
         raise HTTPException(403, f"{acting_user().name} may not approve this draft")
-    event = approve_draft(db, draft, body.content, body.approved_by, override=body.override)
+    event = approve_draft(db, draft, body.content, override=body.override)
     patient, encounter, state = _state(db, draft.encounter_id)
     created_alerts = evaluate_rules(db, patient, encounter, state)
     db.commit()
@@ -157,7 +157,7 @@ def draft_revise(draft_id: str, db: Session = Depends(get_db)):
 @router.post("/drafts/{draft_id}/reject", dependencies=[Depends(require("reject_draft"))])
 def draft_reject(draft_id: str, body: RejectRequest, db: Session = Depends(get_db)):
     draft = _owned(db.get(Draft, draft_id), "Draft")
-    reject_draft(db, draft, body.reason, body.actor)
+    reject_draft(db, draft, body.reason)
     db.commit()
     return draft_to_dict(draft)
 
@@ -167,6 +167,6 @@ def draft_accept_tasks(draft_id: str, body: AcceptTasksRequest, db: Session = De
     draft = db.get(Draft, draft_id)
     if not draft:
         raise HTTPException(404, "Draft not found")
-    tasks = accept_tasks(db, draft, body.indices, body.actor)
+    tasks = accept_tasks(db, draft, body.indices)
     db.commit()
     return {"tasks": [_task_dict(task) for task in tasks]}

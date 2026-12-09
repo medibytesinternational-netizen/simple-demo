@@ -4,8 +4,9 @@ A doctor can stop a drug by an order or by a reconciliation decision; both leave
 """
 
 from __future__ import annotations
+from .helpers import as_user
 
-DOCTOR = {"X-User-Id": "u_meera"}
+DOCTOR = as_user("u_meera")
 REASON = "Stopped after the ward round review"
 
 

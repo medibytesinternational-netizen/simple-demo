@@ -1,14 +1,15 @@
 import { useEffect, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiError, get, post, session } from "../api";
+import { ApiError, SIGNED_OUT_EVENT, get, post, session, type SignedInUser } from "../api";
 import type { AppState, Credits, Meta } from "../types";
 import { EvidenceDrawer } from "./Evidence";
 import { Modal } from "./Modal";
 import { Launchpad } from "./Launchpad";
 import { NotForRole, PatientBar, Sidebar, TopBar } from "./Chrome";
 import { findActive, isPatientRoute } from "./modules";
-import { DEFAULT_STAFF_ID, ROLES, STAFF, canSee, currentRole, staffById } from "./roles";
+import { ROLES, STAFF, appRole, canSee } from "./roles";
+import { SignIn } from "./SignIn";
 import { DEMO_MODE, PREVIEW_LABEL } from "../demo/config";
 
 // This file stays ASCII-only: a backend test reads it with the platform default encoding.
@@ -18,16 +19,49 @@ const COLLAPSE_KEY = "mb.nav.collapsed";
 // Documents still waiting for a person to confirm what OCR read.
 const AWAITING_REVIEW = new Set(["needs_confirmation", "pending", "needs_manual_entry"]);
 
-// A browser that last ran with an older staff list may hold a user id that no longer exists; drop it
-// once at load. A stale patient id is handled below: the server refuses it and the shell falls back.
-if (!STAFF.some((s) => s.id === (session.user() || DEFAULT_STAFF_ID))) session.setUser(null);
+// The UI preview has no server and no sign-in; it shows the Admin view of the bundled data.
+const PREVIEW_USER: SignedInUser = { id: STAFF[0].id, name: STAFF[0].name, role: STAFF[0].role, home: "/dashboard" };
+const ME_KEY = ["auth-me"];
 
 function readCollapsed() {
   try { return window.localStorage.getItem(COLLAPSE_KEY) === "1"; } catch { return false; }
 }
 const isNarrow = () => window.matchMedia("(max-width: 900px)").matches;
 
+/** SEC-01: nothing of the workspace renders until the server confirms a session (GET /auth/me). */
 export function Shell() {
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const me = useQuery<{ user: SignedInUser } | null>({
+    queryKey: ME_KEY, queryFn: () => get("/auth/me"), retry: false, staleTime: Infinity, enabled: !DEMO_MODE,
+  });
+
+  // Signed out (sign-out, or any 401 from an ended session): forget every cached answer.
+  const signedOut = () => {
+    queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== ME_KEY[0] });
+    queryClient.setQueryData(ME_KEY, null);
+  };
+  useEffect(() => {
+    window.addEventListener(SIGNED_OUT_EVENT, signedOut);
+    return () => window.removeEventListener(SIGNED_OUT_EVENT, signedOut);
+  });
+
+  const user = DEMO_MODE ? PREVIEW_USER : me.data?.user ?? null;
+  session.setUser(user);
+  if (!DEMO_MODE && me.isPending) return <div className="page" role="status"><span className="spinner" /></div>;
+  if (!user) {
+    return <SignIn onSignedIn={(next) => {
+      queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== ME_KEY[0] });
+      queryClient.setQueryData(ME_KEY, { user: next });
+      navigate(ROLES[appRole(next.role)].home);
+    }} />;
+  }
+  return <Workspace key={user.id} user={user} onSignOut={() => {
+    post("/auth/logout").catch(() => undefined).finally(signedOut);
+  }} />;
+}
+
+function Workspace({ user, onSignOut }: { user: SignedInUser; onSignOut: () => void }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
@@ -36,7 +70,7 @@ export function Shell() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(readCollapsed);
-  const [role, setRole] = useState(currentRole);
+  const role = appRole(user.role);
 
   const meta = useQuery<Meta>({ queryKey: ["meta"], queryFn: () => get<Meta>("/meta"), refetchInterval: 30000 });
   const patientId = meta.data?.patient.id;
@@ -94,7 +128,6 @@ export function Shell() {
   const counts = { alerts: openAlerts, overdue, documents, labs };
   const inPatient = isPatientRoute(location.pathname);
   const allowed = !active || canSee(role, active.id);
-  const userId = session.user() || DEFAULT_STAFF_ID;
 
   const toggleNav = () => {
     if (isNarrow()) { setNavOpen((v) => !v); return; }
@@ -110,19 +143,13 @@ export function Shell() {
 
       <TopBar
         role={role}
-        userId={userId}
+        userName={user.name}
         counts={counts}
         preview={DEMO_MODE ? PREVIEW_LABEL : undefined}
         onMenu={toggleNav}
         onSearch={() => setSearchOpen(true)}
         onControls={() => setResetOpen(true)}
-        onSwitchUser={(id) => {
-          const next = staffById(id);
-          session.setUser(next.id === DEFAULT_STAFF_ID ? null : next.id);
-          setRole(next.app);
-          queryClient.clear();
-          navigate(ROLES[next.app].home);
-        }}
+        onSignOut={DEMO_MODE ? undefined : onSignOut}
       />
 
       <div className={`hx-body${collapsed ? " nav-collapsed" : ""}`}>

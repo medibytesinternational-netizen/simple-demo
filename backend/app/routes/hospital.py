@@ -75,7 +75,7 @@ def hospital_dashboard(db: Session = Depends(get_db)):
 
     # The claim block is about the demo patient, not whoever X-Patient-Id names: this view is
     # hospital-wide. Pin the patient (keeping the acting user) while it is computed.
-    tokens = identity.set_context(identity.acting_user().id, identity.DEFAULT_PATIENT_ID)
+    tokens = identity.set_context(identity.acting_user(), identity.DEFAULT_PATIENT_ID)
     try:
         primary = dashboard(None, db)
     finally:

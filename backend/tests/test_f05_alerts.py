@@ -11,9 +11,9 @@ import pytest
 from app.db import SessionLocal
 from app.models import Alert, AuditEntry
 
-from .helpers import generate_note, inject_event, inject_lab
+from .helpers import generate_note, inject_event, inject_lab, as_user
 
-DOCTOR = {"X-User-Id": "u_meera"}
+DOCTOR = as_user("u_meera")
 DISMISS = {"category": "known_and_accepted", "reason": "Reviewed and accepted by the team"}
 
 

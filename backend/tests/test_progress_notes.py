@@ -2,20 +2,20 @@
 
 from __future__ import annotations
 
-from .helpers import FakeMediBytesHTTP
+from .helpers import FakeMediBytesHTTP, as_user
 
 
 def _consent(client, headers):
     response = client.post(
         "/api/patients/pat_ravi/consents",
         json={"consent_type": "consultation_capture", "granted": True, "note": "test"},
-        headers={"X-User-Id": "u_meera"},
+        headers=as_user("u_meera"),
     )
     assert response.status_code == 200, response.text
 
 
 def _record(client, fake, role="", headers=None, texts=("Afebrile since morning", "Tolerating oral feeds")):
-    headers = headers or {"X-User-Id": "u_meera"}
+    headers = headers or as_user("u_meera")
     _consent(client, headers)
     meta = client.get("/api/meta", headers=headers).json()
     transcript = ". ".join(texts) + "."
@@ -66,7 +66,7 @@ def test_every_days_entry_stays(client, monkeypatch):
 def test_doctors_and_nurses_share_one_table_with_their_names(client, monkeypatch):
     fake = FakeMediBytesHTTP().install(monkeypatch)
     doctor = _record(client, fake)
-    nurse = _record(client, fake, headers={"X-User-Id": "u_anita"})
+    nurse = _record(client, fake, headers=as_user("u_anita"))
     rows = client.get("/api/progress-notes").json()["entries"]
     assert [(r["event_id"], r["signed_by"]) for r in rows] == [
         (doctor["event_id"], "Dr. Meera Shah"), (nurse["event_id"], "Nurse Anita Rao")]
@@ -75,15 +75,15 @@ def test_doctors_and_nurses_share_one_table_with_their_names(client, monkeypatch
 def test_each_role_writes_only_its_own_table(client, monkeypatch):
     FakeMediBytesHTTP().install(monkeypatch)
     upload = {"file": ("p.webm", b"abc", "audio/webm")}
-    junior = {"X-User-Id": "u_kiran"}
-    nurse = {"X-User-Id": "u_anita"}
+    junior = as_user("u_kiran")
+    nurse = as_user("u_anita")
     _consent(client, junior)
     _consent(client, nurse)
     meta = client.get("/api/meta", headers=junior).json()
     url = f"/api/notes/transcribe?encounter_id={meta['encounter']['id']}"
     assert client.post(url, files=upload, data={"feature": "F4", "role": "nurse"}, headers=junior).status_code == 403
     assert client.post(url, files=upload, data={"feature": "F4", "role": "doctor"}, headers=nurse).status_code == 403
-    admin = {"X-User-Id": "u_meera"}
+    admin = as_user("u_meera")
     _consent(client, admin)
     response = client.post(url, files=upload, data={"feature": "F4", "role": "nurse"}, headers=admin)
     assert response.status_code == 200, response.text
@@ -93,7 +93,7 @@ def test_the_report_prints_the_hospital_format(client, monkeypatch):
     fake = FakeMediBytesHTTP().install(monkeypatch)
     assert client.post("/api/progress-notes/report").status_code == 400
     doctor = _record(client, fake, texts=("Afebrile <b>since</b> morning",))
-    nurse = _record(client, fake, headers={"X-User-Id": "u_anita"}, texts=("Vitals stable",))
+    nurse = _record(client, fake, headers=as_user("u_anita"), texts=("Vitals stable",))
     made = client.post("/api/progress-notes/report")
     assert made.status_code == 200, made.text
     page = client.get(f"/api/documents/{made.json()['document_id']}/file").text

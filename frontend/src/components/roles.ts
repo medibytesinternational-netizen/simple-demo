@@ -4,14 +4,13 @@ import { session } from "../api";
 
 export type AppRole = "admin" | "senior" | "junior" | "nurse";
 
-/** Staff who can sign in. `role` is the server's role id; `app` is the role the UI uses. */
+/** The demo staff (task assignees). `role` is the server's role id; `app` is the role the UI uses. */
 export const STAFF = [
   { id: "u_meera", name: "Dr. Meera Shah", role: "doctor", app: "admin" as AppRole, label: "Admin" },
   { id: "u_arjun", name: "Dr. Arjun Rao", role: "senior_doctor", app: "senior" as AppRole, label: "Senior doctor" },
   { id: "u_kiran", name: "Dr. Kiran Patel", role: "junior_doctor", app: "junior" as AppRole, label: "Junior doctor" },
   { id: "u_anita", name: "Nurse Anita Rao", role: "nurse", app: "nurse" as AppRole, label: "Nurse" },
 ];
-export const DEFAULT_STAFF_ID = "u_meera";
 
 type RoleConfig = {
   label: string;
@@ -50,13 +49,14 @@ export const ROLES: Record<AppRole, RoleConfig> = {
   },
 };
 
-export function staffById(id: string | null | undefined) {
-  return STAFF.find((s) => s.id === id) || STAFF.find((s) => s.id === DEFAULT_STAFF_ID)!;
+/** The UI role for a server role id. Unknown roles get the narrowest page list. */
+export function appRole(serverRole: string | undefined): AppRole {
+  return STAFF.find((s) => s.role === serverRole)?.app || "nurse";
 }
 
 /** The signed-in role, read synchronously from the session so the nav never flashes. */
 export function currentRole(): AppRole {
-  return staffById(session.user()).app;
+  return appRole(session.user()?.role);
 }
 
 export function canSee(role: AppRole, itemId: string): boolean {

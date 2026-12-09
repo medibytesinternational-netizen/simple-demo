@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from sqlalchemy.orm import Session
 
 from .db import SessionLocal
+from .services import identity
 
 log = logging.getLogger("medibytes.background")
 
@@ -35,9 +36,11 @@ def register(name: str, fn: Callable[[Session], object], interval_seconds: float
 
 
 def run_job(name: str) -> object:
-    """Run one job now, in its own session. Commits on success, rolls back on error."""
+    """Run one job now, in its own session, as the scheduler (never as a person). Commits on success,
+    rolls back on error."""
     job = JOBS[name]
     db = SessionLocal()
+    tokens = identity.set_context(identity.SCHEDULER, None)
     try:
         result = job.fn(db)
         db.commit()
@@ -46,6 +49,7 @@ def run_job(name: str) -> object:
         db.rollback()
         raise
     finally:
+        identity.reset_context(tokens)
         db.close()
 
 

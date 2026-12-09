@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from typing import Any
@@ -37,6 +38,10 @@ def fallback_reason(call: LLMCall | None) -> str | None:
         if isinstance(entry, str) and entry.startswith(FALLBACK_PREFIX):
             return entry[len(FALLBACK_PREFIX):]
     return None
+
+
+# SEC-15: what the client is told when a draft cannot be generated; the details are logged and kept on the LLMCall.
+DRAFT_FAILED_MESSAGE = "The AI draft could not be generated. Try again, or write the note by hand."
 
 
 class DraftGenerationError(Exception):
@@ -333,7 +338,9 @@ def generate_draft(
             elif getattr(exc, "status_code", None) == 402 and settings.active_llm_provider == "huggingface":
                 reason = "Hugging Face Inference Providers has no available credits, so the note was written by rules from the transcript."
             else:
-                reason = f"The AI model call failed ({type(exc).__name__}), so the note was written by rules from the transcript."
+                # SEC-15: the exception class stays in the stored errors and the log, not in the shown reason.
+                logging.getLogger("medibytes.llm").warning("Live %s draft failed: %s", feature, type(exc).__name__)
+                reason = "The AI model call failed, so the note was written by rules from the transcript."
             content = cached_draft(feature, context)
         if reason:
             errors.append(FALLBACK_PREFIX + reason)

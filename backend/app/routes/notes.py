@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 import uuid
 
@@ -16,7 +17,7 @@ from ..services.drafts import (
     create_draft,
     draft_to_dict,
 )
-from ..services.llm import DraftGenerationError, fallback_reason, generate_draft
+from ..services.llm import DRAFT_FAILED_MESSAGE, DraftGenerationError, fallback_reason, generate_draft
 from ..services.report_templates import generate_report_template
 from ..services.timeline import (
     require_open_encounter,
@@ -36,6 +37,7 @@ from .common import (
 )
 
 router = APIRouter()
+log = logging.getLogger("medibytes.llm")
 
 MAX_AUDIO_BYTES = medibytes_transcription.MAX_AUDIO_BYTES
 AUDIO_EXTENSIONS = medibytes_transcription.AUDIO_EXTENSIONS
@@ -229,7 +231,8 @@ def generate_note(
             content, llm_call = generate_draft(db, body.feature, context)
     except DraftGenerationError as exc:
         db.rollback()
-        raise HTTPException(502, str(exc)) from exc
+        log.warning("Draft generation failed (llm call %s): %s", exc.llm_call_id, exc)
+        raise HTTPException(502, DRAFT_FAILED_MESSAGE) from exc
     draft = create_draft(
         db,
         feature=body.feature,

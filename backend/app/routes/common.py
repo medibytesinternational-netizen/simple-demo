@@ -38,29 +38,24 @@ class NoteGenerateRequest(BaseModel):
 
 class DraftPatchRequest(BaseModel):
     content: dict[str, Any]
-    editor: str | None = None
 
 
 class ApproveRequest(BaseModel):
     content: dict[str, Any] | None = None
-    approved_by: str | None = None
     # A reason for approving past a warning (for example open safety alerts at discharge).
     override: dict[str, Any] | None = None
 
 
 class RejectRequest(BaseModel):
     reason: str = Field(min_length=10)
-    actor: str | None = None
 
 
 class AcceptTasksRequest(BaseModel):
     indices: list[int]
-    actor: str | None = None
 
 
 class DismissRequest(BaseModel):
     reason: str = Field(min_length=10)
-    actor: str | None = None
 
 
 class TaskCreateRequest(BaseModel):
@@ -75,16 +70,13 @@ class TaskCreateRequest(BaseModel):
 
 class TaskUpdateRequest(BaseModel):
     status: Literal["proposed", "accepted", "acknowledged", "in_progress", "completed", "cancelled"]
-    actor: str | None = None
 
 
 class TaskAssignRequest(BaseModel):
     assigned_to: str = ""
-    actor: str | None = None
 
 
 class TaskActionRequest(BaseModel):
-    actor: str | None = None
     reason: str | None = None
 
 
@@ -95,26 +87,22 @@ class ReferralGenerateRequest(BaseModel):
 
 class ReferralCompleteRequest(BaseModel):
     response_summary: str = ""
-    actor: str | None = None
 
 
 class ConsentRequest(BaseModel):
     consent_type: Literal["consultation_capture", "audio_recording", "treatment"] = "consultation_capture"
     granted: bool = True
-    actor: str | None = None
     note: str = ""
 
 
 class VerifyAllergyRequest(BaseModel):
     substance: str = Field(min_length=2)
-    actor: str | None = None
     source_event_id: str | None = None
 
 
 class ConfirmFieldRequest(BaseModel):
     index: int
     value: str | None = None
-    actor: str | None = None
 
 
 class DocumentRequestGenerateRequest(BaseModel):

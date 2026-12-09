@@ -15,7 +15,8 @@ router = APIRouter(prefix="/api")
 #   hospital:    /hospital/dashboard, /dashboard, /demo/status, /demo/reset
 #   platform:    /users, /patients, /credits, /credits/packs
 #   integration: /ingest/fhir, /integrations/status, /integrations/outbox/retry
-HOSPITAL_LEVEL_MODULES = {"hospital", "platform", "integration"}
+#   auth:        /auth/login, /auth/logout, /auth/me (and demo sign-in in development)
+HOSPITAL_LEVEL_MODULES = {"hospital", "platform", "integration", "auth"}
 
 for _info in sorted(pkgutil.iter_modules(__path__), key=lambda info: info.name):
     if _info.name == "common":

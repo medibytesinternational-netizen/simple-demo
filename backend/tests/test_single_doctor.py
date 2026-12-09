@@ -17,7 +17,7 @@ from app.db import SessionLocal, utcnow
 from app.models import Task
 from app.services import identity
 
-from .helpers import SYSTEM_HEADERS
+from .helpers import NO_SESSION, SYSTEM_HEADERS, as_user
 
 REMOVED = ["u_dev", "u_billing", "u_mgmt", "u_hms"]
 ROUTES = Path(identity.__file__).resolve().parents[1] / "routes"
@@ -35,9 +35,11 @@ def test_users_are_the_chief_a_senior_doctor_and_a_nurse(client):
 
 @pytest.mark.parametrize("user_id", [*REMOVED, "u_nobody", "sys_hms"])
 def test_an_unknown_or_removed_user_id_is_rejected(client, user_id):
-    headers = {"X-User-Id": user_id}
-    assert 400 <= client.get("/api/meta", headers=headers).status_code < 500
-    assert 400 <= client.post("/api/tasks", json={"title": "Nope"}, headers=headers).status_code < 500
+    # SEC-01/02: X-User-Id is not identity. Without a session it gets nothing; with one it changes nothing.
+    headers = {**NO_SESSION, "X-User-Id": user_id}
+    assert client.get("/api/meta", headers=headers).status_code == 401
+    assert client.post("/api/tasks", json={"title": "Nope"}, headers=headers).status_code == 401
+    assert client.get("/api/meta", headers={"X-User-Id": user_id}).json()["user"]["id"] == "u_meera"
     assert [t for t in client.get("/api/tasks").json()["tasks"] if t["title"] == "Nope"] == []
 
 
@@ -84,7 +86,7 @@ def test_the_doctor_can_do_work_that_used_to_belong_to_other_roles(fresh):
 def test_ingest_belongs_to_the_system_link_not_the_doctor(client):
     body = {"system": "demo-hms", "bundle": {"resourceType": "Patient"}}
     assert client.post("/api/ingest/fhir", json=body).status_code == 403
-    assert client.post("/api/ingest/fhir", json=body, headers={"X-User-Id": "u_meera"}).status_code == 403
+    assert client.post("/api/ingest/fhir", json=body, headers=as_user("u_meera")).status_code == 403
     assert client.post("/api/ingest/fhir", json=body, headers={"X-System-Id": "sys_nobody"}).status_code == 403
     # Naming the system actor is not enough: it must also send its key (SEC-04).
     assert client.post("/api/ingest/fhir", json=body, headers={"X-System-Id": "sys_hms"}).status_code == 401
@@ -95,11 +97,12 @@ def test_ingest_belongs_to_the_system_link_not_the_doctor(client):
     assert client.post("/api/integrations/outbox/retry", headers=SYSTEM_HEADERS).status_code == 200
 
 
-def test_the_system_actor_is_not_a_selectable_user():
+def test_the_system_actor_is_not_a_selectable_user(client):
     assert "sys_hms" not in identity.DIRECTORY
     assert "sys_hms" in identity.SYSTEM_ACTORS
-    with pytest.raises(ValueError):
-        identity.set_context("sys_hms", None)
+    # SEC-01: no account, so no session can be opened as it, and it is not listed as staff.
+    assert client.post("/api/auth/demo-login", json={"user_id": "sys_hms"}, headers=NO_SESSION).status_code == 401
+    assert "sys_hms" not in [u["id"] for u in client.get("/api/users").json()["users"]]
 
 
 def _insert_completed(assigned_to: str) -> str:

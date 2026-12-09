@@ -13,7 +13,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from fastapi.routing import APIRoute
 from sqlalchemy import select
 
 from app.db import SessionLocal
@@ -31,7 +30,7 @@ from app.models import (
     TimelineEvent,
 )
 
-from .helpers import SHORT_VISIT, generate_note, snapshot as _snapshot
+from .helpers import SHORT_VISIT, api_routes, generate_note, snapshot as _snapshot
 
 A_ID = "pat_ravi"
 
@@ -276,8 +275,8 @@ NOT_PATIENT_RECORDS = {("GET", "/api/intake/{intake_id}"), ("GET", "/api/audit/{
 
 def test_every_record_id_route_is_classified():
     found = {
-        (method, route.path)
-        for route in app.routes if isinstance(route, APIRoute) and "{" in route.path and "{patient_id}" not in route.path
+        (method, path)
+        for path, route in api_routes(app) if "{" in path and "{patient_id}" not in path
         for method in route.methods
     }
     assert found == COVERED | ALREADY_OWNED | NOT_PATIENT_RECORDS

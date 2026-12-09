@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from app.services.investigation_mentions import find_orders
 
-from .helpers import FakeMediBytesHTTP
+from .helpers import FakeMediBytesHTTP, as_user
 from .test_progress_notes import _record
 
 
@@ -42,7 +42,7 @@ def test_the_same_study_is_not_raised_twice(client, monkeypatch):
 
 def test_a_nurse_note_raises_nothing(client, monkeypatch):
     fake = FakeMediBytesHTTP().install(monkeypatch)
-    _record(client, fake, headers={"X-User-Id": "u_anita"}, texts=("Doctor asked to get CT abdomen",))
+    _record(client, fake, headers=as_user("u_anita"), texts=("Doctor asked to get CT abdomen",))
     assert _auto(client) == []
 
 

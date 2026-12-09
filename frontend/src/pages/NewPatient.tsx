@@ -147,9 +147,9 @@ export function NewPatientPage() {
           noteDocumentId = signed.event?.document_id;
         }
         if (item.kind === "document" && item.document_id) {
+          // SUS-05: values read from a document wait for a person to check them on the Documents page.
           const doc = await get<{ ocr_status: string; filename: string }>(`/documents/${item.document_id}`);
-          if (doc.ocr_status === "reviewed") await post(`/documents/${item.document_id}/commit`);
-          else toCheck.push(doc.filename);
+          toCheck.push(doc.filename);
         }
       }
       queryClient.clear();

@@ -11,8 +11,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from tests.helpers import inject_event, inject_lab
+from .helpers import as_user
 
-DOCTOR = {"X-User-Id": "u_meera"}
+DOCTOR = as_user("u_meera")
 
 ORDER_KEYS = {"drug", "dose", "route", "frequency", "indication", "kind", "status", "reason", "action", "ordered_by"}
 ADMIN_KEYS = {"drug", "dose", "route", "status", "given_at", "order_event_id", "note", "recorded_by"}

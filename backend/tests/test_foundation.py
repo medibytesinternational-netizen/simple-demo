@@ -8,13 +8,9 @@ from app import background
 from app.db import SessionLocal
 from app.services import credits
 
-from .helpers import SHORT_VISIT, discharge, generate_note
+from .helpers import NO_SESSION, SHORT_VISIT, as_user, discharge, generate_note
 
 DOCTOR = "u_meera"
-
-
-def as_user(user_id: str) -> dict:
-    return {"X-User-Id": user_id}
 
 
 # ---------- roles ----------
@@ -25,8 +21,11 @@ def test_default_user_is_the_attending_physician(client):
     assert me["demo_user"] == "Dr. Meera Shah"
 
 
-def test_unknown_user_is_rejected(client):
-    assert client.get("/api/meta", headers=as_user("u_nobody")).status_code == 400
+def test_x_user_id_is_ignored_and_no_session_is_refused(client):
+    # SEC-01/02: the header names nobody; only the session cookie does, and no cookie is a 401.
+    assert client.get("/api/meta", headers={"X-User-Id": "u_nobody"}).json()["user"]["id"] == "u_meera"
+    assert client.get("/api/meta", headers={**as_user("u_anita"), "X-User-Id": "u_meera"}).json()["user"]["id"] == "u_anita"
+    assert client.get("/api/meta", headers={**NO_SESSION, "X-User-Id": "u_meera"}).status_code == 401
 
 
 def test_meta_reports_what_the_user_may_do(client):

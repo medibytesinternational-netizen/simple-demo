@@ -1,9 +1,10 @@
 """Patient progress: overall (OPD to discharge) and daily (tasks and notes for one day)."""
 
 from __future__ import annotations
+from .helpers import as_user
 
 URL = "/api/patients/pat_ravi/progress"
-NURSE = {"X-User-Id": "u_anita"}
+NURSE = as_user("u_anita")
 
 
 def _checks(body) -> dict[str, dict]:

@@ -15,6 +15,7 @@ from sqlalchemy import select
 
 from app.db import SessionLocal, utcnow
 from app.models import AuditEntry, Task
+from .helpers import as_user
 
 DOCTOR_NAME = "Dr. Meera Shah"
 NURSE_NAME = "Nurse Anita Rao"
@@ -112,7 +113,7 @@ def test_the_doctor_acknowledges_a_task_assigned_to_the_nurse(client, route):
 
 def test_the_explicit_doctor_header_behaves_the_same(client):
     task = _make(client)
-    response = client.post(f"/api/tasks/{task['id']}/acknowledge", headers={"X-User-Id": "u_meera"})
+    response = client.post(f"/api/tasks/{task['id']}/acknowledge", headers=as_user("u_meera"))
     assert response.status_code == 200
     assert response.json()["acknowledged_by"] == NURSE_NAME
     _on_behalf(_audit(task["id"], "task_acknowledged")[0])

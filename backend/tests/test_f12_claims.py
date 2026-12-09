@@ -13,9 +13,9 @@ import pytest
 from app.db import SessionLocal
 from app.models import BillLineItem, Document, TimelineEvent
 
-from .helpers import discharge, inject_event
+from .helpers import discharge, inject_event, as_user
 
-DOCTOR = {"X-User-Id": "u_meera"}
+DOCTOR = as_user("u_meera")
 OVERRIDE = {"reason": "Test discharge with open alerts"}
 NOTE_TYPES = ["admission_note", "progress_note", "round_note", "consult_note", "nursing_note"]
 

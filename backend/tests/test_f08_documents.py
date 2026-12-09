@@ -57,8 +57,9 @@ def test_foreign_pdf_values_come_through_with_units_and_ranges(client):
         "88", "mL/min/1.73m2", "> 90")
     assert all(f["confidence"] == 0.92 and f["page"] == 1 for f in by_name.values())
     assert "3.1" not in {f["value"] for f in by_name.values()}  # none of the seeded values
-    assert body["ocr_status"] == "confirmed"
-    assert body["auto_committed"] is True
+    # SUS-05: read, not reviewed; nothing is committed until a person does it.
+    assert body["ocr_status"] == "needs_confirmation"
+    assert body["auto_committed"] is False
 
 
 def test_collected_date_is_read_from_the_report_else_the_upload_date(client):
@@ -158,7 +159,9 @@ def test_manual_entry_rules(client):
 
 def test_second_commit_is_refused_and_adds_no_events(client):
     doc = upload(client, "lab.pdf", text_pdf(LAB), "application/pdf").json()
-    assert len(events_of(client, doc["id"])) == 3  # a clean lab report is committed by the upload itself
+    assert events_of(client, doc["id"]) == []  # SUS-05: the upload writes nothing to the timeline
+    assert client.post(f"/api/documents/{doc['id']}/commit").status_code == 200
+    assert len(events_of(client, doc["id"])) == 3
     assert client.post(f"/api/documents/{doc['id']}/commit").status_code == 409
     assert len(events_of(client, doc["id"])) == 3
 
@@ -193,7 +196,7 @@ def test_radiology_pdf_commits_one_document_review_event(client):
     pdf = text_pdf(["CHEST X-RAY", "Findings: Clear lung fields.", "Impression: No acute cardiopulmonary disease."])
     doc = upload(client, "xr.pdf", pdf, "application/pdf", "radiology_report").json()
     assert [(f["name"], f["confidence"]) for f in doc["extracted"]["fields"]] == [("Findings", 0.8), ("Impression", 0.8)]
-    assert doc["ocr_status"] == "reviewed"
+    assert doc["ocr_status"] == "needs_confirmation"  # SUS-05: waits for a person
     result = client.post(f"/api/documents/{doc['id']}/commit")
     assert result.status_code == 200, result.text
     reviews = events_of(client, doc["id"], "document_review")

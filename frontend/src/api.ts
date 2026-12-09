@@ -9,8 +9,9 @@ export class ApiError extends Error {
   }
 }
 
-const USER_KEY = "mb_user";
 const PATIENT_KEY = "mb_patient";
+// Before SEC-01 the chosen user was kept here and sent as X-User-Id; drop what an old build left behind.
+try { window.localStorage.removeItem("mb_user"); } catch { /* storage blocked */ }
 
 function stored(key: string): string | null {
   try {
@@ -29,10 +30,18 @@ function store(key: string, value: string | null) {
   }
 }
 
+/** The signed-in user, as the server reported it (GET /auth/me). The session itself is an HttpOnly
+ * cookie the page cannot read; this copy only decides what the UI shows. */
+export type SignedInUser = { id: string; name: string; role: string; home: string };
+let signedIn: SignedInUser | null = null;
+
+/** Fired when the server answers 401: the session ended, so the shell shows the sign-in page. */
+export const SIGNED_OUT_EVENT = "mb:signed-out";
+
 export const session = {
-  user: () => stored(USER_KEY),
+  user: () => signedIn,
+  setUser: (user: SignedInUser | null) => { signedIn = user; },
   patient: () => stored(PATIENT_KEY),
-  setUser: (id: string | null) => store(USER_KEY, id),
   setPatient: (id: string | null) => store(PATIENT_KEY, id),
 };
 
@@ -52,11 +61,10 @@ async function previewRequest<T>(path: string, options: RequestInit): Promise<T>
 /** A request to the API with the session headers; a failed response throws an ApiError with the server's reason. */
 export async function apiFetch(path: string, options: RequestInit = {}): Promise<Response> {
   const headers = new Headers(options.headers || {});
-  const user = session.user();
   const patient = session.patient();
   // SEC-08: the server refuses state-changing requests without this header (a cross-site page cannot add it).
+  // Who is acting comes from the session cookie the browser attaches (SEC-01), never from a header.
   headers.set("X-MediBytes-Client", "web");
-  if (user) headers.set("X-User-Id", user);
   if (patient) headers.set("X-Patient-Id", patient);
   if (options.body && !(options.body instanceof FormData)) {
     headers.set("Content-Type", "application/json");
@@ -82,6 +90,7 @@ export async function apiFetch(path: string, options: RequestInit = {}): Promise
     }
     // A non-JSON 5xx comes from the dev proxy when the FastAPI server is not running.
     if (!fromBackend && response.status >= 500) detail = BACKEND_UNREACHABLE;
+    if (response.status === 401 && !path.startsWith("/auth/")) window.dispatchEvent(new Event(SIGNED_OUT_EVENT));
     throw new ApiError(String(detail), response.status);
   }
   return response;

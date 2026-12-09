@@ -9,9 +9,9 @@ from __future__ import annotations
 from app.db import SessionLocal
 from app.models import Document, DocumentRequest
 
-from .helpers import text_pdf
+from .helpers import text_pdf, as_user
 
-DOCTOR = {"X-User-Id": "u_meera"}
+DOCTOR = as_user("u_meera")
 
 CRITICAL = ["CITY LAB REPORT", "Collected: 03 Sep 2026 07:40", "Sodium 118 mmol/L (135-145)", "Potassium 6.8 mmol/L (3.5-5.1)"]
 
@@ -32,9 +32,11 @@ def _r3(client, status=None):
     return [a for a in rows if a["rule_id"] == "R3" and (status is None or a["status"] == status)]
 
 
-def _commit_critical(client):
-    doc = _upload(client, CRITICAL)  # a clean lab report is committed by the upload itself
-    return doc, doc
+def _commit_critical(client, lines=CRITICAL):
+    doc = _upload(client, lines)  # SUS-05: the upload only reads it; a doctor commits it
+    body = client.post(f"/api/documents/{doc['id']}/commit", headers=DOCTOR)
+    assert body.status_code == 200, body.text
+    return doc, body.json()
 
 
 def _add_document(doc_id, doc_type, patient_id="pat_ravi", status="reviewed"):
@@ -102,7 +104,7 @@ def test_confirmed_ocr_labs_are_unreviewed_and_raise_r3_alerts_citing_the_lab_ev
 
 def test_a_normal_confirmed_lab_is_unreviewed_but_raises_no_alert(client):
     before = {a["id"] for a in _r3(client)}
-    doc = _upload(client, ["Sodium 140 mmol/L (135-145)"])
+    _, doc = _commit_critical(client, ["Sodium 140 mmol/L (135-145)"])
     assert doc["labs"][0]["payload"]["review_status"] == "unreviewed"
     assert doc["labs"][0]["payload"]["flag"] == "normal"
     assert [a for a in _r3(client) if a["id"] not in before] == []
