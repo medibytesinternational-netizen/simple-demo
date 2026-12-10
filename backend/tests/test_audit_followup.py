@@ -523,6 +523,54 @@ def test_only_a_refusal_is_final(client, monkeypatch, status, final):
         assert db.get(OutboundMessage, "out_f11").status == ("failed" if final else "queued")
 
 
+def _fail_once_after(db, attempts_before):
+    """One failed delivery (503) of out_f11 after attempts_before earlier failures; returns the result counts."""
+    from app.db import utcnow
+    from app.integrations import outbox
+
+    message = _queued_message(db)
+    message.attempts = attempts_before
+    db.commit()
+    return outbox.deliver(db, transport=lambda *a: (503, ""), now=utcnow())
+
+
+@pytest.mark.parametrize("attempts_before, gives_up", [(178, False), (179, True)])
+def test_the_outbox_gives_up_on_the_180th_failed_attempt(client, monkeypatch, attempts_before, gives_up):
+    from app.models import AuditEntry
+    from app.models_ext.s17_integration import OutboundMessage
+
+    monkeypatch.setenv("FHIR_BASE_URL", "https://hms.example/fhir")
+    with SessionLocal() as db:
+        result = _fail_once_after(db, attempts_before)
+        message = db.get(OutboundMessage, "out_f11")
+        audits = [entry.after for entry in db.query(AuditEntry).filter_by(action="fhir_message_failed", entity_id="out_f11")]
+        if gives_up:  # attempt 180 of 180: stop, about seven days after the first try
+            assert (message.status, message.attempts, message.next_attempt_at) == ("failed", 180, None)
+            assert (result["failed"], result["requeued"]) == (1, 0)
+            assert audits == [{"error": "HTTP 503", "attempts": 180, "gave_up": True}]
+        else:  # attempt 179: still inside the limit, so it backs off and stays queued
+            assert (message.status, message.attempts, message.next_attempt_at is not None) == ("queued", 179, True)
+            assert (result["failed"], result["requeued"]) == (0, 1)
+            assert audits == []
+
+
+def test_a_manual_retry_restarts_a_message_that_gave_up(client, monkeypatch):
+    from app.db import utcnow
+    from app.integrations import outbox
+    from app.models_ext.s17_integration import OutboundMessage
+
+    monkeypatch.setenv("FHIR_BASE_URL", "https://hms.example/fhir")
+    with SessionLocal() as db:
+        _fail_once_after(db, 179)
+        assert db.get(OutboundMessage, "out_f11").status == "failed"
+        assert outbox.retry(db) == {"requeued": 1}
+        db.commit()
+        message = db.get(OutboundMessage, "out_f11")
+        assert (message.status, message.attempts, message.last_error) == ("queued", 0, None)
+        assert outbox.deliver(db, transport=lambda *a: (201, ""), now=utcnow())["sent"] == 1  # due again at once
+        assert db.get(OutboundMessage, "out_f11").status == "sent"
+
+
 @pytest.mark.parametrize("url, token", [
     ("http://hms.example/fhir", "tok-secret"),
     ("http://nurse:pw@hms.example/fhir", ""),

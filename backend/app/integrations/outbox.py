@@ -3,7 +3,8 @@
 A message is ``sent`` only after the hospital system answered 2xx. With ``FHIR_BASE_URL`` unset the
 message is ``not_configured`` and stays visible; nothing pretends to send. Failures back off from
 30 seconds, doubling, to one hour (the stored ``next_attempt_at``), so a dropped link mid-shift
-loses nothing: the local record keeps working and the queue drains when the link returns.
+loses nothing: the local record keeps working and the queue drains when the link returns. After
+180 failed attempts (about seven days) a message is marked ``failed``; a manual retry restarts it.
 """
 
 from __future__ import annotations
@@ -31,6 +32,8 @@ from ..services.timeline import add_audit, new_id
 ACTOR = "Outbox delivery"
 FIRST_DELAY_SECONDS = 30
 MAX_DELAY_SECONDS = 3600
+# 180 attempts: about one hour of doubling delays, then hourly, so a message gives up about seven days in.
+GIVE_UP_AFTER_ATTEMPTS = 180
 TIMEOUT_SECONDS = 15
 
 Transport = Callable[[str, bytes, dict[str, str], float], "tuple[int, str]"]
@@ -300,15 +303,19 @@ def deliver(db: Session, transport: Transport | None = None, now: datetime | Non
                 error = f"HTTP {status}"
                 permanent = 400 <= status < 500 and status not in {408, 429}
             message.last_error = error
-            # F-11: only a refusal (4xx) is final. A dropped link or a 5xx keeps retrying at the one-hour cap,
-            # however long the outage, so an overnight outage does not fail the night's orders.
-            if permanent:
+            # F-11: a refusal (4xx) is final at once. A dropped link or a 5xx keeps retrying at the one-hour cap,
+            # so an overnight outage does not fail the night's orders, but gives up after GIVE_UP_AFTER_ATTEMPTS
+            # (about seven days) so a message that can never go stops retrying; a manual retry() restarts it.
+            gave_up = not permanent and message.attempts >= GIVE_UP_AFTER_ATTEMPTS
+            if permanent or gave_up:
                 message.status = "failed"
                 message.next_attempt_at = None
                 result["failed"] += 1
+                after = {"error": error, "attempts": message.attempts}
+                if gave_up:
+                    after["gave_up"] = True
                 add_audit(db, "fhir_message_failed", "outbound_message", message.id, message.patient_id,
-                          actor_type="system", actor_name=ACTOR,
-                          after={"error": error, "attempts": message.attempts})
+                          actor_type="system", actor_name=ACTOR, after=after)
             else:
                 message.next_attempt_at = now + timedelta(seconds=backoff_seconds(message.attempts))
                 result["requeued"] += 1
