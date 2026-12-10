@@ -103,6 +103,29 @@ def test_allergy_contradiction_ignores_notes_that_do_not_say_no_allergies(client
     assert _by_id(_prep(client), "contradiction_allergy") == []
 
 
+@pytest.mark.parametrize("body, current", [
+    ("Penicillin rash. Previously recorded as no known allergies at OPD.", False),  # a report of an old record
+    ("Penicillin rash. Allergy status was documented as no known allergies on admission.", False),
+    ("Not documented as no known allergies.", False),
+    ("Never recorded as no known allergies.", False),
+    ("No known allergies.", True),
+    ("Previously recorded as no known allergies at OPD; no known allergies confirmed today.", True),
+])
+def test_only_a_current_no_known_allergies_statement_contradicts_the_allergy_record(client, body, current):
+    from app.routes.common import _state
+    from app.services.rules import _findings
+
+    _quiet_allergy(client)
+    note_id = _note("nursing_note", body)
+    claim = _by_id(_prep(client), "contradiction_allergy")
+    db = SessionLocal()
+    try:
+        r5 = [f.key for f in _findings(db, *_state(db)) if f.rule_id == "R5"]
+    finally:
+        db.close()
+    assert (len(claim), r5) == ((1, [f"rule:R5:{note_id}"]) if current else (0, []))
+
+
 def test_allergy_contradiction_clears_when_the_note_is_superseded(client):
     _quiet_allergy(client)
     note_id = _note("consult_note", "No known drug allergies.")

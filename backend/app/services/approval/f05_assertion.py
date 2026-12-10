@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from ..wording import states_now
 from . import ApprovalContext, payload_builder
 
 NO_ALLERGY_PATTERN = re.compile(r"no known (drug )?allergies|nkda|\bnka\b", re.IGNORECASE)
@@ -28,7 +29,8 @@ def claim_texts(value: Any, out: list[str] | None = None) -> list[str]:
 
 
 def says_no_known_allergies(payload: Any) -> bool:
-    return any(NO_ALLERGY_PATTERN.search(text) for text in claim_texts(payload))
+    """A claim says it now; "previously recorded as NKDA" or "not documented as NKA" does not count."""
+    return any(states_now(text, NO_ALLERGY_PATTERN) for text in claim_texts(payload))
 
 
 @payload_builder("F1")

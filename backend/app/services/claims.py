@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from ..models import BillLineItem, Document, DocumentRequest, Encounter, Patient
 from .leakage import leakage
 from .timeline import list_events
+from .wording import NEGATION_BEFORE_RE, states_now  # NEGATION_BEFORE_RE is re-exported for rules.py
 
 # Note types that can assert "no known allergies"; shared by the claim pack and rule R5.
 ALLERGY_NOTE_TYPES = [
@@ -22,7 +23,6 @@ ALLERGY_NOTE_TYPES = [
 ]
 NO_ALLERGY_RE = re.compile(r"no known (drug )?allergies", re.IGNORECASE)
 HOLD_VERBS = r"(?:stop|hold|withhold|discontinue)"
-NEGATION_BEFORE_RE = re.compile(r"(?:\bnot|n't|\bnever|\bno)\s+(?:to\s+|be\s+)?$", re.IGNORECASE)
 
 
 def _claim_texts(payload: dict[str, Any]) -> list[str]:
@@ -50,7 +50,7 @@ def no_known_allergies_quote(event: Any) -> str | None:
     """The sentence where an approved note asserts no known allergies, or None. One rule for claims and R5."""
     if event.type not in ALLERGY_NOTE_TYPES:
         return None
-    quote = next((s for s in _sentences(event) if NO_ALLERGY_RE.search(s)), None)
+    quote = next((s for s in _sentences(event) if states_now(s, NO_ALLERGY_RE)), None)  # not "previously recorded as"
     if quote is not None:
         return quote
     payload = event.payload or {}

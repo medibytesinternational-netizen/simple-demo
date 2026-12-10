@@ -236,6 +236,25 @@ def test_no_known_allergies_wording_is_matched_and_nothing_else():
         assert not says_no_known_allergies(claim(text)), text
 
 
+def test_historical_or_negated_no_known_allergies_wording_is_not_a_current_statement():
+    from app.services.approval.f05_assertion import says_no_known_allergies
+
+    def claim(text):
+        return {"plan": [{"text": text, "source_segment_ids": ["seg_1"]}]}
+
+    for text in ("Penicillin rash. Previously recorded as no known allergies at OPD.",
+                 "Was documented as NKDA at triage.",
+                 "Not documented as no known allergies.",
+                 "Never recorded as no known allergies.",
+                 "Wasn't recorded as NKA."):
+        assert not says_no_known_allergies(claim(text)), text
+    for text in ("No known allergies.",
+                 "Previously recorded as NKDA at OPD; no known allergies confirmed today.",
+                 "Allergies were reviewed and recorded as no known allergies.",  # today's review, said now
+                 "Allergy history recorded as no known allergies."):
+        assert says_no_known_allergies(claim(text)), text
+
+
 def test_assertion_builder_is_registered_for_every_note_feature():
     from app.services.approval import PAYLOAD_BUILDERS
     from app.services.approval.f05_assertion import mark_no_known_allergies
