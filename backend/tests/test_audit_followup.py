@@ -139,6 +139,79 @@ def test_trust_is_per_address_and_expires(monkeypatch):
     assert throttle.retry_after("10.0.0.1", "kiran") > 0  # a week later, trust has lapsed
 
 
+def _trusted_staff(throttle, address, count):
+    names = [f"staff{i}" for i in range(count)]
+    for name in names:
+        throttle.succeeded(address, name)
+    return names
+
+
+def test_failures_across_trusted_usernames_are_capped_per_address(monkeypatch, caplog):
+    throttle, now = _throttle(monkeypatch)
+    nat = "203.0.113.7"
+    names = _trusted_staff(throttle, nat, 21)
+    with caplog.at_level("WARNING", logger="medibytes.auth"):
+        throttle.failed(nat, names[0])  # the oldest failure, 100 s before the check
+        now["t"] += 60
+        for name in names[:20]:  # 20 trusted names x 3 = 60 failures, each name under its own limit of 5
+            for _ in range(3 if name != names[0] else 2):
+                throttle.failed(nat, name)
+    now["t"] += 40
+    wait = throttle.retry_after(nat, names[20])  # a trusted name with no failures of its own
+    assert wait == throttle.WINDOW - 100 + 1  # until the oldest of those failures leaves the 15-minute window
+    alerts = [r.getMessage() for r in caplog.records if "trusted" in r.getMessage()]
+    assert alerts == [f"Sign-in failures for trusted usernames from {nat} reached {throttle.PER_ADDRESS_TRUSTED} "
+                      "in 15 minutes; further attempts from this address are paused"]  # once, no username, no password
+
+
+def test_unknown_usernames_do_not_use_up_the_trusted_allowance(monkeypatch):
+    throttle, _now = _throttle(monkeypatch)
+    nat = "203.0.113.7"
+    throttle.succeeded(nat, "dr.meera")
+    for i in range(throttle.PER_ADDRESS_TRUSTED + 20):
+        throttle.failed(nat, f"ghost{i}")
+    assert throttle.retry_after(nat, "dr.meera") == 0
+    assert throttle.retry_after(nat, "ghost.next") > 0  # the ordinary address cap still holds for them
+
+
+def test_the_trusted_cap_is_per_address(monkeypatch):
+    throttle, _now = _throttle(monkeypatch)
+    names = _trusted_staff(throttle, "10.0.0.1", 25)
+    for name in names:
+        for _ in range(2):
+            throttle.failed("10.0.0.1", name)  # 50 trusted failures at 10.0.0.1
+    throttle.succeeded("10.0.0.2", "staff0")
+    assert throttle.retry_after("10.0.0.1", "staff0") > 0
+    assert throttle.retry_after("10.0.0.2", "staff0") == 0
+
+
+def test_the_per_username_limit_is_unchanged_by_the_trusted_cap(monkeypatch):
+    throttle, _now = _throttle(monkeypatch)
+    throttle.succeeded("10.0.0.9", "kiran")
+    for _ in range(throttle.PER_USER_AND_ADDRESS - 1):
+        throttle.failed("10.0.0.9", "kiran")
+        throttle.failed("10.0.0.9", "new.registrar")
+    assert throttle.retry_after("10.0.0.9", "kiran") == 0  # 4 of 5
+    assert throttle.retry_after("10.0.0.9", "new.registrar") == 0
+    throttle.failed("10.0.0.9", "kiran")
+    throttle.failed("10.0.0.9", "new.registrar")
+    assert throttle.retry_after("10.0.0.9", "kiran") == throttle.WINDOW + 1  # the fifth pauses, trusted or not
+    assert throttle.retry_after("10.0.0.9", "new.registrar") == throttle.WINDOW + 1
+
+
+def test_trusted_failures_older_than_the_window_stop_counting(monkeypatch):
+    throttle, now = _throttle(monkeypatch)
+    names = _trusted_staff(throttle, "10.0.0.1", 26)
+    for name in names[:25]:
+        for _ in range(2):
+            throttle.failed("10.0.0.1", name)
+    assert throttle.retry_after("10.0.0.1", names[25]) == throttle.WINDOW + 1
+    now["t"] += throttle.WINDOW - 1
+    assert throttle.retry_after("10.0.0.1", names[25]) == 2  # still inside the window
+    now["t"] += 1
+    assert throttle.retry_after("10.0.0.1", names[25]) == 0  # all 50 have expired
+
+
 def test_unknown_usernames_never_earn_trust_over_http(client, monkeypatch):
     from app.services import auth
 

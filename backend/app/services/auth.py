@@ -137,7 +137,9 @@ class LoginThrottle:
     G3: the per-address cap does not pause a username that signed in successfully from that address in the
     last TRUST_FOR, so one person failing many sign-ins behind a shared hospital address cannot lock out
     staff who already work from there. The per-username-and-address limit still applies to everyone, and an
-    unknown username never succeeds, so it never earns the exemption.
+    unknown username never succeeds, so it never earns the exemption. Failures against trusted usernames
+    from one address share their own cap, PER_ADDRESS_TRUSTED, so the exemption cannot be used to try a
+    few guesses on each of many staff accounts.
     shortcut: kept in process memory, so it is per worker and reset by a restart; move it to a shared
     store (database or cache) before running more than one worker.
     """
@@ -145,6 +147,7 @@ class LoginThrottle:
     WINDOW = 15 * 60
     PER_USER_AND_ADDRESS = 5
     PER_ADDRESS = 50
+    PER_ADDRESS_TRUSTED = 50
     TRUST_FOR = 7 * 24 * 60 * 60
     MAX_KEYS = 10_000
 
@@ -176,8 +179,8 @@ class LoginThrottle:
         now = self._now()
         with self._lock:
             keys = self._keys(address, username)
-            if self._is_trusted(address, username, now):
-                keys = keys[:1]  # only the per-username-and-address limit
+            if self._is_trusted(address, username, now):  # trusted names share their own address cap
+                keys = [keys[0], (("trusted_address", address), self.PER_ADDRESS_TRUSTED)]
             waits = [self.WINDOW - (now - times[0]) for key, limit in keys
                      if len(times := self._recent(key, now)) >= limit]
         return max(1, int(max(waits)) + 1) if waits else 0
@@ -191,6 +194,13 @@ class LoginThrottle:
                 self._trusted = {k: t for k, t in self._trusted.items() if now - t < self.TRUST_FOR}
             for key, _limit in self._keys(address, username):
                 self._failures.setdefault(key, self._recent(key, now)).append(now)
+            if self._is_trusted(address, username, now):
+                key = ("trusted_address", address)
+                times = self._failures.setdefault(key, self._recent(key, now))
+                times.append(now)
+                if len(times) == self.PER_ADDRESS_TRUSTED:
+                    log.warning("Sign-in failures for trusted usernames from %s reached %d in 15 minutes; "
+                                "further attempts from this address are paused", address, self.PER_ADDRESS_TRUSTED)
 
     def succeeded(self, address: str, username: str) -> None:
         with self._lock:
