@@ -57,7 +57,8 @@ export function Shell() {
     }} />;
   }
   return <Workspace key={user.id} user={user} onSignOut={() => {
-    post("/auth/logout").catch(() => undefined).finally(signedOut);
+    // A deliberate sign-out forgets the open patient, so the next person at this computer starts clean.
+    post("/auth/logout").catch(() => undefined).finally(() => { session.setPatient(null); signedOut(); });
   }} />;
 }
 

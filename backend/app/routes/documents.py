@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -22,7 +22,7 @@ from ..models import (
     TimelineEvent,
 )
 from ..services.note_document import GENERATED_KIND
-from ..services.ocr import DOC_TYPES, new_document, run_ocr, sample_svg
+from ..services.ocr import DOC_TYPES, _confidence, new_document, run_ocr, sample_svg
 from ..services.rules import evaluate_rules
 from ..services.timeline import (
     add_audit,
@@ -109,8 +109,24 @@ def documents_list(encounter_id: str | None = None, include_generated: bool = Fa
     }
 
 
+MAX_DOCUMENT_BYTES = 12 * 1024 * 1024
+MAX_STORED_NAME = 100
+
+
+def _stored_name(filename: str | None) -> str:
+    """A safe, bounded file name: a very long name made the disk write fail (F-02)."""
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", filename or "upload.png")
+    if len(safe) <= MAX_STORED_NAME:
+        return safe
+    stem, dot, ext = safe.rpartition(".")
+    ext = ext[:10] if dot and stem else ""
+    return safe[: MAX_STORED_NAME - len(ext) - 1] + "." + ext if ext else safe[:MAX_STORED_NAME]
+
+
+# F-07: a plain def, so FastAPI runs it in its thread pool; the OCR model call (up to 60 s) and PDF parsing
+# no longer hold the event loop that every other request, /api/health included, waits on.
 @router.post("/documents/upload", dependencies=[Depends(require("upload_document"))])
-async def document_upload(
+def document_upload(
     file: UploadFile = File(...),
     doc_type: str = Form("lab_report"),
     db: Session = Depends(get_db),
@@ -119,25 +135,31 @@ async def document_upload(
         raise HTTPException(400, f"Document type must be one of: {', '.join(DOC_TYPES)}")
     mime = upload_mime(file.content_type, file.filename, default="image/png")  # before any charge or write
     patient, encounter, _ = _state(db)
-    contents = await file.read()
-    if len(contents) > 12 * 1024 * 1024:
+    contents = file.file.read(MAX_DOCUMENT_BYTES + 1)  # F-06: never more than the limit in memory
+    if len(contents) > MAX_DOCUMENT_BYTES:
         raise HTTPException(400, "File too large (max 12 MB)")
     credits.charge(db, CREDIT_OPERATION[doc_type], feature="F8")
-    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", file.filename or "upload.png")
+    safe = _stored_name(file.filename)
     stored = settings.uploads_dir / f"{uuid.uuid4().hex[:10]}_{safe}"
     stored.write_bytes(contents)
-    document = new_document(
-        db,
-        patient_id=patient.id,
-        encounter_id=encounter.id,
-        filename=safe,
-        path=str(stored),
-        mime=mime,
-        image_kind="file",
-        doc_type=doc_type,
-    )
-    run_ocr(db, document)
-    db.commit()
+    try:
+        document = new_document(
+            db,
+            patient_id=patient.id,
+            encounter_id=encounter.id,
+            filename=safe,
+            path=str(stored),
+            mime=mime,
+            image_kind="file",
+            doc_type=doc_type,
+        )
+        run_ocr(db, document)
+        db.commit()
+    except BaseException:
+        # F-25: no database row, so no orphan file either (the charge rolls back with the session).
+        db.rollback()
+        stored.unlink(missing_ok=True)
+        raise
     # SUS-05: what was read stays pending until a person with confirm_document commits it; nothing goes on
     # the timeline or raises an alert at upload. The auto-commit keys stay in the response (always empty).
     outcome = {"auto_committed": False, "auto_commit_error": None, "labs": [], "events": [], "new_alerts": []}
@@ -193,6 +215,8 @@ def document_file(document_id: str, db: Session = Depends(get_db)):
 @router.post("/documents/{document_id}/confirm-field", dependencies=[Depends(require("confirm_document"))])
 def document_confirm_field(document_id: str, body: ConfirmFieldRequest, db: Session = Depends(get_db)):
     document = _get_document(db, document_id)
+    if document.ocr_status == "confirmed":  # F-08: a committed document is closed; reopening it duplicated labs
+        raise HTTPException(409, "This document is already on the timeline")
     extracted = document.extracted or {}
     fields = extracted.get("fields", [])
     if body.index < 0 or body.index >= len(fields):
@@ -203,7 +227,7 @@ def document_confirm_field(document_id: str, body: ConfirmFieldRequest, db: Sess
     fields[body.index]["confirmed"] = True
     document.extracted = {**extracted, "fields": [dict(field) for field in fields]}
     flag_modified(document, "extracted")
-    if all(float(field.get("confidence", 1)) >= 0.8 for field in fields):
+    if all(_confidence(field.get("confidence", 1)) >= 0.8 for field in fields):
         document.ocr_status = "reviewed"
     add_audit(
         db,
@@ -246,7 +270,7 @@ def document_add_field(document_id: str, body: ManualFieldRequest, db: Session =
     document.extracted = {**extracted, "document_type": document.doc_type, "fields": fields}
     flag_modified(document, "extracted")
     document.ocr_status = (
-        "reviewed" if all(float(field.get("confidence", 1)) >= 0.8 for field in fields) else "needs_confirmation"
+        "reviewed" if all(_confidence(field.get("confidence", 1)) >= 0.8 for field in fields) else "needs_confirmation"
     )
     add_audit(
         db,
@@ -269,12 +293,22 @@ def _commit_document(db: Session, document: Document, actor: str) -> list[Timeli
     fields = (document.extracted or {}).get("fields", [])
     if not fields:
         raise ValueError("Nothing to commit. Type the values from the original first.")
-    pending = [field for field in fields if float(field.get("confidence", 1)) < 0.8]
+    pending = [field for field in fields if _confidence(field.get("confidence", 1)) < 0.8]
     if pending:
         raise ValueError(
             "Confirm low-confidence fields before committing: "
             + ", ".join(str(field.get("name")) for field in pending)
         )
+    # P-01: claim the document in the database, so a second commit running at the same moment (or a stale
+    # copy) finds it confirmed and writes nothing, instead of a second set of lab results.
+    claimed = db.execute(
+        update(Document)
+        .where(Document.id == document.id, Document.ocr_status != "confirmed")
+        .values(ocr_status="confirmed")
+        .execution_options(synchronize_session=False)
+    )
+    if claimed.rowcount != 1:
+        raise HTTPException(409, "This document is already on the timeline")
     doc_type = document.doc_type or "lab_report"
     common = dict(
         patient_id=document.patient_id,

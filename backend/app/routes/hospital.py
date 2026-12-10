@@ -348,7 +348,6 @@ def demo_status(db: Session = Depends(get_db)):
         "events": len(list_events(db, patient.id, encounter.id, approved_only=True, limit=1000)),
         "mode": settings.effective_llm_mode,
         "demo_now": clock.now().replace(microsecond=0).isoformat(),
-        "server_now": clock.real_utcnow().replace(microsecond=0).isoformat(),
     }
 
 

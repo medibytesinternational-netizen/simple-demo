@@ -20,6 +20,7 @@ import { ContradictionList } from "./ContradictionList";
 import { openReviewCopy } from "./openReviewCopy";
 import { TpaState } from "./TpaState";
 import type { F12Contradiction } from "./types";
+import { formatHospitalDateTime } from "../../dates";
 
 type BilledItem = ClaimPrep["billed_items"][number];
 type UnderbilledItem = ClaimPrep["underbilled_items"][number];
@@ -303,7 +304,7 @@ export function ClaimReviewView({
             <Panel
               className="cr-gap cr-tone-warning"
               title={GAP_TERMS.not_billed.title}
-              sub="Found in the care record by its name, with no bill line of the same name."
+              sub="Found in the care record, with no bill line for its tariff code."
               actions={data ? <Pill tone={data.unbilled_procedures.length ? "warning" : "neutral"}>{data.unbilled_procedures.length}</Pill> : null}
             >
               {data?.unbilled_procedures.length ? <p className="cr-next"><strong>What to do:</strong> {GAP_TERMS.not_billed.action}</p> : null}
@@ -312,7 +313,7 @@ export function ClaimReviewView({
                 rows={data?.unbilled_procedures || []}
                 rowKey={(item) => item.event_id}
                 loading={isLoading}
-                empty={<EmptyState icon="check" title="None found">Every recorded procedure has a bill line.</EmptyState>}
+                empty={<EmptyState icon="check" title="None found">Every recorded service has a bill line.</EmptyState>}
                 columns={[
                   {
                     key: "procedure",
@@ -333,7 +334,7 @@ export function ClaimReviewView({
             <Panel
               className="cr-gap cr-tone-warning"
               title={GAP_TERMS.charged_less.title}
-              sub="The bill line's amount is below the expected amount recorded on the same line."
+              sub="The bill line's amount is below the tariff price for what was recorded."
               actions={data ? <Pill tone={data.underbilled_items.length ? "warning" : "neutral"}>{data.underbilled_items.length}</Pill> : null}
             >
               {data?.underbilled_items.length ? <p className="cr-next"><strong>What to do:</strong> {GAP_TERMS.charged_less.action}</p> : null}
@@ -416,7 +417,7 @@ export function ClaimReviewView({
                   <div className="check-row" key={review.id}>
                     <span className="check-label">
                       <span className="mono small">{review.id}</span>
-                      {review.prepared_at ? <span className="small muted cr-when"> · {new Date(review.prepared_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}</span> : null}
+                      {review.prepared_at ? <span className="small muted cr-when"> · {formatHospitalDateTime(review.prepared_at, "en-IN", { dateStyle: "medium", timeStyle: "short" })}</span> : null}
                     </span>
                     <Pill tone={review.status === "review_ready" ? "success" : "warning"}>{statusLabel(review.status)}</Pill>
                   </div>

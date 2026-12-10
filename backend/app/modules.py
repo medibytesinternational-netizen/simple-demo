@@ -21,7 +21,6 @@ MODULES: list[dict[str, Any]] = [
             "/api/patients/{patient_id}/consents",
             "/api/notes/transcribe",
             "/api/notes/transcriptions",
-            "/api/transcriptions/callback",
             "/api/notes/generate",
             "/api/drafts/{draft_id}/approve",
         ],

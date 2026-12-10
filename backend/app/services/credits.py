@@ -9,7 +9,7 @@ Decisions the PRD leaves open, made here so they can be changed in one place:
 
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from ..db import utcnow
@@ -55,12 +55,19 @@ def charge(
     """Spend the credits for one operation. Call it before the operation does its work."""
     units = SCHEDULE[operation]
     account = _account(db)
-    if account.balance < units:
+    # P-04: subtract in the database, not from a value read earlier, so two charges at the same moment both
+    # count; the WHERE clause is the balance check.
+    spent = db.execute(
+        update(CreditAccount)
+        .where(CreditAccount.id == account.id, CreditAccount.balance >= units)
+        .values(balance=CreditAccount.balance - units, updated_at=utcnow())
+        .execution_options(synchronize_session=False)
+    )
+    db.refresh(account)
+    if spent.rowcount != 1:
         raise CreditsExhausted(
             f"{operation.replace('_', ' ').capitalize()} needs {units} credits; {account.balance} left. Add a pack to continue."
         )
-    account.balance -= units
-    account.updated_at = utcnow()
     entry = CreditEntry(
         id=new_id("crd"),
         operation=operation,
@@ -108,10 +115,13 @@ def add_pack(db: Session, size: int) -> dict:
     if size not in PACKS:
         raise ValueError(f"Packs are {', '.join(str(p) for p in PACKS)} credits")
     account = _account(db)
-    account.pack_size += size
-    account.balance += size
-    account.updated_at = utcnow()
-    db.flush()
+    db.execute(  # P-04: added in the database, as in charge()
+        update(CreditAccount)
+        .where(CreditAccount.id == account.id)
+        .values(pack_size=CreditAccount.pack_size + size, balance=CreditAccount.balance + size, updated_at=utcnow())
+        .execution_options(synchronize_session=False)
+    )
+    db.refresh(account)
     return status(db)
 
 

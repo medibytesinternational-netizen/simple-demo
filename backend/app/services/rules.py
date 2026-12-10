@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from ..db import utcnow
 from ..models import Alert, Encounter, Patient, TimelineEvent
-from .claims import HOLD_VERBS, NEGATION_BEFORE_RE, _sentences
+from .claims import ALLERGY_NOTE_TYPES, HOLD_VERBS, NEGATION_BEFORE_RE, _sentences, no_known_allergies_quote
 from .timeline import add_audit, new_id
 
 # Deterministic rules only. Nothing in this module calls a model.
@@ -28,9 +28,6 @@ INTERACTION_PAIRS = (
     (("warfarin",), ("ibuprofen", "naproxen", "diclofenac", "aspirin")),
     (("simvastatin",), ("clarithromycin", "erythromycin")),
 )
-
-# Notes that can contradict the recorded allergy state.
-ALLERGY_NOTE_TYPES = ["admission_note", "progress_note", "nursing_note", "round_note", "consult_note"]
 
 KEY_PREFIX = "rule:"
 
@@ -220,23 +217,22 @@ def _findings(db: Session, patient: Patient, encounter: Encounter, state: dict[s
             )
 
     # R4: interacting pair active.
-    for left, right in INTERACTION_PAIRS:
-        left_name = next((name for name in left if name in drugs), None)
-        right_name = next((name for name in right if name in drugs), None)
-        if left_name and right_name:
-            left_drug, right_drug = drugs[left_name], drugs[right_name]
-            found.append(
-                Finding(
-                    "R4",
-                    f"rule:R4:{left_name}+{right_name}",
-                    "critical",
-                    f"Interacting pair active: {left_drug['drug']} + {right_drug['drug']}",
-                    f"{left_drug['drug']} and {right_drug['drug']} are both active. "
-                    "This pair increases bleeding risk, particularly with concurrent renal impairment.",
-                    "Review the pair, stop the NSAID where possible, and document the decision.",
-                    [left_drug["event_id"], right_drug["event_id"]],
-                )
+    # F-20: every interacting pair is its own finding.
+    pairs = [(l, r) for left, right in INTERACTION_PAIRS for l in left if l in drugs for r in right if r in drugs]
+    for left_name, right_name in pairs:
+        left_drug, right_drug = drugs[left_name], drugs[right_name]
+        found.append(
+            Finding(
+                "R4",
+                f"rule:R4:{left_name}+{right_name}",
+                "critical",
+                f"Interacting pair active: {left_drug['drug']} + {right_drug['drug']}",
+                f"{left_drug['drug']} and {right_drug['drug']} are both active. "
+                "This pair increases bleeding risk, particularly with concurrent renal impairment.",
+                "Review the pair, stop the NSAID where possible, and document the decision.",
+                [left_drug["event_id"], right_drug["event_id"]],
             )
+        )
 
     # R5: a documented note contradicts the patient's recorded allergy state.
     if patient.allergies:
@@ -260,14 +256,7 @@ def _findings(db: Session, patient: Patient, encounter: Encounter, state: dict[s
             .order_by(TimelineEvent.occurred_at.desc())
         ).all()
         for note in notes:
-            payload = note.payload or {}
-            if payload.get("format") == "opd_v2":
-                # In the OPD format an empty Allergies heading means "not discussed", not "none".
-                from .approval.f05_assertion import says_no_known_allergies
-
-                if not says_no_known_allergies({"allergies": payload.get("allergies") or []}):
-                    continue
-            elif not (payload.get("allergies") == [] or payload.get("assertion") == "no_known_allergies"):
+            if no_known_allergies_quote(note) is None:
                 continue
             found.append(
                 Finding(

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 
@@ -15,33 +14,6 @@ NOTE_SECTIONS = (
     ("general_instructions", "General instructions"),
 )
 NOTE_FIELDS = tuple(field for field, _ in NOTE_SECTIONS)
-
-
-class MediBytesNoteError(ValueError):
-    """The response string does not match the documented HIMS note contract."""
-
-
-def parse_note_response(response: str) -> dict[str, str]:
-    """Parse the documented one-row JSON array without filling empty sections."""
-    if not isinstance(response, str) or not response.strip():
-        raise MediBytesNoteError("MediBytes note response is empty")
-    try:
-        rows: Any = json.loads(response)
-    except (TypeError, json.JSONDecodeError):
-        raise MediBytesNoteError("MediBytes note response is not valid JSON") from None
-    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
-        raise MediBytesNoteError("MediBytes note response must be a JSON array containing one object")
-    row = rows[0]
-    missing = [field for field in NOTE_FIELDS if field not in row]
-    extra = sorted(set(row) - set(NOTE_FIELDS))
-    if missing:
-        raise MediBytesNoteError(f"MediBytes note is missing section(s): {', '.join(missing)}")
-    if extra:
-        raise MediBytesNoteError(f"MediBytes note contains unsupported section(s): {', '.join(extra)}")
-    invalid = [field for field in NOTE_FIELDS if not isinstance(row[field], str)]
-    if invalid:
-        raise MediBytesNoteError(f"MediBytes note section(s) must be strings: {', '.join(invalid)}")
-    return {field: row[field] for field in NOTE_FIELDS}
 
 
 def format_note_sections(note: dict[str, str]) -> str:

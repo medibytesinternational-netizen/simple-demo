@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from .. import background
 from ..db import utcnow
-from ..models import Task
+from ..models import Task, TimelineEvent
 from .identity import TASK_ROLES, USERS, acting_name, acting_user
 from .timeline import add_audit, add_event
 
@@ -236,6 +236,8 @@ def change_status(db: Session, task: Task, new_status: str) -> Task:
 
 def escalate(db: Session, task: Task, reason: str) -> Task:
     """Manual escalation by the doctor (on behalf of the assignee); the reason was already checked."""
+    if task.status in CLOSED:  # F-19: a closed task has nobody left to chase; reopen it first
+        raise HTTPException(409, f"Task is {task.status}; reopen it before escalating")
     before = {"escalation_level": task.escalation_level or 0}
     task.escalation_level = min((task.escalation_level or 0) + 1, 2)
     task.escalated_at = utcnow()
@@ -267,7 +269,13 @@ def reopen(db: Session, task: Task, reason: str) -> Task:
         "status": task.status,
         "completed_at": task.completed_at.isoformat() if task.completed_at else None,
         "acknowledged_by": task.acknowledged_by,
+        "completion_event_id": task.completion_event_id,
     }
+    # F-19: the chart must stop saying "completed"; supersede it the way a revised note is.
+    event = db.get(TimelineEvent, task.completion_event_id) if task.completion_event_id else None
+    if event and event.status == "approved":
+        event.status = "superseded"
+    task.completion_event_id = None
     task.status = "accepted"
     task.completed_at = None
     task.acknowledged_at = None

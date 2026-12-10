@@ -24,6 +24,11 @@ export function formatHospitalDateTime(
   return new Intl.DateTimeFormat(locale, { ...options, timeZone: HOSPITAL_TIME_ZONE }).format(parsed);
 }
 
+/** Day, month, year and time on the hospital clock; an unreadable value is shown as it came. */
+export function formatHospitalStamp(value: string | null | undefined): string {
+  return formatHospitalDateTime(value, "en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) || value || "";
+}
+
 export function formatHospitalDate(value: string | Date | null | undefined, locale = "en-GB"): string {
   return formatHospitalDateTime(value, locale, { day: "2-digit", month: "short", year: "numeric" });
 }

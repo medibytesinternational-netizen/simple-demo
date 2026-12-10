@@ -4,7 +4,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from .identity import TASK_ASSIGNEES, acting_name, current_patient_id
@@ -453,6 +453,21 @@ def approve_draft(
 
     for build in PAYLOAD_BUILDERS.get(draft.feature, []):
         build(ctx, event_payload)
+
+    # P-02: claim the draft in the database before writing anything. A second approval running at the same
+    # moment (another tab) finds it taken and returns the event the first one wrote, never a duplicate.
+    claimed = db.execute(
+        update(Draft)
+        .where(Draft.id == draft.id, Draft.status.notin_(["approved", "rejected"]))
+        .values(status="approved")
+        .execution_options(synchronize_session=False)
+    )
+    if claimed.rowcount != 1:
+        db.rollback()
+        db.refresh(draft)
+        if draft.status == "approved" and draft.committed_event_id:
+            return db.get(TimelineEvent, draft.committed_event_id)
+        raise ValueError("This draft was approved or rejected at the same moment; reload it")
 
     supersedes = None
     if event_type in SUPERSEDING_TYPES and not daily_log:

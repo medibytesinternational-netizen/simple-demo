@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 
 from ..services.identity import HOSPITAL_LINK
 from .ingest import ingest_bundle
-from .outbox import _NoRedirect
+from .outbox import LOOPBACK, _opener
 
 MAX_PAGES = 50
 TIMEOUT_SECONDS = 20
@@ -34,22 +34,27 @@ class PullError(RuntimeError):
     pass
 
 
-def _origin(url: str) -> tuple[str, int | None]:
+DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    """Scheme, host and port: a next page on http:// is a different server from one on https:// (G1)."""
     parts = urlsplit(url)
-    return (parts.hostname or "").lower(), parts.port
+    scheme = parts.scheme.lower()
+    return scheme, (parts.hostname or "").lower(), parts.port or DEFAULT_PORTS.get(scheme)
 
 
 def http_get_json(url: str) -> dict[str, Any]:
     headers = {"Accept": "application/fhir+json"}
     token = os.environ.get("FHIR_AUTH_TOKEN", "").strip()
+    parts = urlsplit(url)
     if token:
+        # The token never travels in clear text; plain http is accepted only on this machine.
+        if parts.scheme.lower() != "https" and (parts.hostname or "") not in LOOPBACK:
+            raise PullError("refusing to send the hospital system token over plain http; use https")
         headers["Authorization"] = f"Bearer {token}"
-    handlers: list[Any] = [_NoRedirect()]
-    if (urlsplit(url).hostname or "") in {"127.0.0.1", "localhost", "::1"}:
-        handlers.append(urllib.request.ProxyHandler({}))
-    opener = urllib.request.build_opener(*handlers)
     try:
-        with opener.open(urllib.request.Request(url, headers=headers), timeout=TIMEOUT_SECONDS) as response:
+        with _opener(url).open(urllib.request.Request(url, headers=headers), timeout=TIMEOUT_SECONDS) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         raise PullError(f"hospital system answered HTTP {exc.code}") from exc
@@ -118,13 +123,9 @@ def main(argv: list[str] | None = None) -> int:
     init_db()
     db = SessionLocal()
     try:
-        try:
-            result = pull(db, args.base_url, args.mrn, args.system)
-            db.commit()
-        except PullError as exc:
-            db.rollback()
-            print(json.dumps({"created": 0, "skipped": 0, "errors": 1, "details": [str(exc)]}))
-            return 1
+        # pull() turns every PullError into a recorded failure, so none reaches here.
+        result = pull(db, args.base_url, args.mrn, args.system)
+        db.commit()
     finally:
         db.close()
     print(json.dumps({k: result[k] for k in ("created", "skipped", "errors")}))

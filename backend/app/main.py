@@ -97,7 +97,13 @@ app.add_middleware(BodyLimit)  # registered first, so it runs innermost: CSRF an
 # require("ingest") route) prove themselves with its key instead (SEC-04); demo sign-in exists only in
 # development with MEDIBYTES_DEMO on.
 PUBLIC_API = {"/api/health", "/api/auth/login", "/api/auth/logout", "/api/auth/demo-users", "/api/auth/demo-login"}
-SYSTEM_KEY_API = ("/api/ingest/", "/api/integrations/outbox/retry")
+SYSTEM_KEY_API = ("/api/ingest/",)  # every route under this prefix is a link route
+SYSTEM_KEY_PATHS = {"/api/integrations/outbox/retry"}  # exact paths only (G4): nothing nested under them
+
+
+def system_key_path(path: str) -> bool:
+    """True for the hospital link's routes, which prove themselves with the system key, not a session."""
+    return path.startswith(SYSTEM_KEY_API) or path in SYSTEM_KEY_PATHS
 
 
 @app.middleware("http")
@@ -108,7 +114,7 @@ async def identity_middleware(request: Request, call_next):
     with SessionLocal() as db:
         user = auth.session_user(db, request.cookies.get(auth.COOKIE))
     if (user is None and path.startswith("/api/") and path not in PUBLIC_API
-            and not path.startswith(SYSTEM_KEY_API)):
+            and not system_key_path(path)):
         return JSONResponse(status_code=401, content={"detail": "Sign in required."})
     tokens = identity.set_context(user, request.headers.get("x-patient-id"))
     try:

@@ -9,12 +9,6 @@ export function useCan(action: string): boolean {
   return !!meta.data?.allowed_actions?.includes(action);
 }
 
-/** The acting user's role. Always "doctor" while there is one staff role; no page branches on it. */
-export function useRole(): string {
-  const meta = useQuery<Meta>({ queryKey: ["meta"], queryFn: () => get<Meta>("/meta"), refetchInterval: 30000 });
-  return meta.data?.user?.role ?? "";
-}
-
 /** The patient currently open: Ravi, the one browsable patient. */
 export function usePatientId(): string {
   const meta = useQuery<Meta>({ queryKey: ["meta"], queryFn: () => get<Meta>("/meta"), refetchInterval: 30000 });

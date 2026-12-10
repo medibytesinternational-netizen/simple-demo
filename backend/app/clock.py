@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from .config import settings
+from .dates import HOSPITAL_TIMEZONE
 
 # The demo runs on a fixed clinical clock, but actions still need to advance
 # in a natural order. Anchor the demo clock at the configured demo time and
@@ -18,7 +19,9 @@ def real_utcnow() -> datetime:
 def now() -> datetime:
     """The time a record is stamped with: the real current time, or the demo scenario clock."""
     if settings.clock_mode != "demo":
-        return datetime.now()
+        # F-05: records are naive hospital wall-clock times; the server's own zone (UTC in the container)
+        # must not decide them.
+        return datetime.now(HOSPITAL_TIMEZONE).replace(tzinfo=None)
     return _demo_start + (real_utcnow() - _real_start)
 
 

@@ -129,11 +129,15 @@ def patient_mrn(patient: dict[str, Any]) -> str:
 def _patient_index(bundle: dict[str, Any]) -> dict[str, str]:
     """Every way a resource may point at a bundled Patient, mapped to its MRN."""
     index: dict[str, str] = {}
-    for entry in bundle.get("entry") or []:
-        resource = entry.get("resource") or {}
-        if resource.get("resourceType") != "Patient":
+    entries = bundle.get("entry") if isinstance(bundle, dict) else None
+    for entry in entries if isinstance(entries, list) else []:
+        resource = entry.get("resource") if isinstance(entry, dict) else None
+        if not isinstance(resource, dict) or resource.get("resourceType") != "Patient":
             continue
-        mrn = patient_mrn(resource)
+        try:  # F-12: a malformed Patient is skipped here and reported by bundle_to_events
+            mrn = patient_mrn(resource)
+        except (AttributeError, TypeError, ValueError, KeyError):
+            continue
         if resource.get("id"):
             index[f"Patient/{resource['id']}"] = mrn
         if entry.get("fullUrl"):
@@ -391,45 +395,54 @@ def bundle_to_events(bundle: dict[str, Any], system: str, mrn: str | None = None
     skipped: list[dict[str, str]] = []
     errors: list[dict[str, str]] = []
     patients: list[dict[str, str]] = []
-    for entry in bundle.get("entry") or []:
-        resource = entry.get("resource")
-        if not isinstance(resource, dict):
-            errors.append({"resource": "?", "reason": "entry has no resource"})
-            continue
-        kind = resource.get("resourceType", "?")
-        label = _ref(resource)
-        if kind == "Patient":
-            patients.append({"id": str(resource.get("id", "")), "mrn": patient_mrn(resource)})
-            continue
-        mapper = MAPPERS.get(kind)
-        if mapper is None:
-            skipped.append({"resource": label, "reason": f"unsupported resource type {kind}"})
-            continue
-        if not resource.get("id"):
-            errors.append({"resource": label, "reason": "resource has no id"})
-            continue
-        patient_key = _subject_mrn(resource, index, mrn)
-        if not patient_key:
-            errors.append({"resource": label, "reason": "resource names no patient"})
-            continue
-        item, reason = mapper(resource, system)
-        if item is None:
-            skipped.append({"resource": label, "reason": reason or "not mapped"})
-            continue
-        item.setdefault("effects", {})
-        version = (resource.get("meta") or {}).get("versionId")
-        item.update(
-            {
-                "resource": label,
-                "resource_type": kind,
-                "mrn": patient_key,
-                "source": source_label(system),
-                "external_id": f"{system}:{kind}/{resource['id']}",
-                "version": str(version) if version is not None else None,
-            }
-        )
-        if item["type"]:
-            item["payload"]["external_id"] = item["external_id"]
-            item["payload"]["external_version"] = item["version"]
-        items.append(item)
+    entries = bundle.get("entry") if isinstance(bundle, dict) else None
+    if entries is not None and not isinstance(entries, list):
+        return {"items": [], "skipped": [], "errors": [{"resource": "Bundle", "reason": "entry is not a list"}],
+                "patients": []}
+    for entry in entries or []:
+        label = "?"
+        try:  # F-12: one malformed resource is reported on its own; the rest of the bundle still goes in
+            resource = entry.get("resource")
+            if not isinstance(resource, dict):
+                errors.append({"resource": "?", "reason": "entry has no resource"})
+                continue
+            kind = resource.get("resourceType", "?")
+            label = _ref(resource)
+            if kind == "Patient":
+                patients.append({"id": str(resource.get("id", "")), "mrn": patient_mrn(resource)})
+                continue
+            mapper = MAPPERS.get(kind)
+            if mapper is None:
+                skipped.append({"resource": label, "reason": f"unsupported resource type {kind}"})
+                continue
+            if not resource.get("id"):
+                errors.append({"resource": label, "reason": "resource has no id"})
+                continue
+            patient_key = _subject_mrn(resource, index, mrn)
+            if not patient_key:
+                errors.append({"resource": label, "reason": "resource names no patient"})
+                continue
+            item, reason = mapper(resource, system)
+            if item is None:
+                skipped.append({"resource": label, "reason": reason or "not mapped"})
+                continue
+            item.setdefault("effects", {})
+            version = (resource.get("meta") or {}).get("versionId")
+            item.update(
+                {
+                    "resource": label,
+                    "resource_type": kind,
+                    "mrn": patient_key,
+                    "source": source_label(system),
+                    "external_id": f"{system}:{kind}/{resource['id']}",
+                    "version": str(version) if version is not None else None,
+                }
+            )
+            if item["type"]:
+                item["payload"]["external_id"] = item["external_id"]
+                item["payload"]["external_version"] = item["version"]
+            items.append(item)
+        except (AttributeError, TypeError, ValueError, KeyError) as exc:
+            errors.append({"resource": label if isinstance(label, str) else "?",
+                           "reason": f"malformed resource ({type(exc).__name__})"})
     return {"items": items, "skipped": skipped, "errors": errors, "patients": patients}

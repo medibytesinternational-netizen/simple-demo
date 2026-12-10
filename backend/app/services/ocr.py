@@ -324,6 +324,15 @@ def _live_extract(document: Document, path: Path, is_image: bool) -> dict[str, A
     return data if data.get("fields") else None
 
 
+def _confidence(value: Any) -> float:
+    """A model's confidence as 0..1; anything else (null, "high", NaN) counts as uncertain (F-25)."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return min(max(number, 0.0), 1.0) if number == number else 0.0
+
+
 def run_ocr(db: Session, document: Document) -> dict[str, Any]:
     mode = settings.effective_llm_mode
     doc_type = document.doc_type or "lab_report"
@@ -344,9 +353,16 @@ def run_ocr(db: Session, document: Document) -> dict[str, Any]:
         pages = _pdf_pages(path) if (is_pdf and document.image_kind == "file") else []
         extracted = parse_report(doc_type, pages, fallback_date)
     extracted.setdefault("document_type", doc_type)
+    # F-25: model output is untrusted shape; keep only field objects and give each a numeric confidence.
+    raw_fields = extracted.get("fields")
+    fields = [field for field in raw_fields if isinstance(field, dict)] if isinstance(raw_fields, list) else []
+    for field in fields:
+        field["confidence"] = _confidence(field.get("confidence"))
+    extracted["fields"] = fields
+    if not isinstance(extracted.get("raw_text", ""), str):
+        extracted["raw_text"] = ""
     document.extracted = extracted
-    fields = extracted.get("fields", [])
-    low_confidence = any(float(field.get("confidence", 1)) < 0.8 for field in fields)
+    low_confidence = any(field["confidence"] < 0.8 for field in fields)
     # SUS-05: a reading, however confident, is not a review. Every document with values waits for a person
     # (confirm a field, or commit); the per-field confidence still marks which values are uncertain.
     document.ocr_status = "needs_confirmation" if fields else "needs_manual_entry"

@@ -22,6 +22,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import background
+from ..dates import HOSPITAL_TIMEZONE
 from ..db import utcnow
 from ..models import Referral, TimelineEvent
 from ..models_ext.s17_integration import IntegrationSync, OutboundMessage
@@ -30,7 +31,6 @@ from ..services.timeline import add_audit, new_id
 ACTOR = "Outbox delivery"
 FIRST_DELAY_SECONDS = 30
 MAX_DELAY_SECONDS = 3600
-MAX_ATTEMPTS = 10
 TIMEOUT_SECONDS = 15
 
 Transport = Callable[[str, bytes, dict[str, str], float], "tuple[int, str]"]
@@ -83,9 +83,12 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+
+
 def _opener(url: str) -> urllib.request.OpenerDirector:
     handlers: list[Any] = [_NoRedirect()]
-    if (urlsplit(url).hostname or "") in {"127.0.0.1", "localhost", "::1"}:
+    if (urlsplit(url).hostname or "") in LOOPBACK:
         handlers.append(urllib.request.ProxyHandler({}))
     return urllib.request.build_opener(*handlers)
 
@@ -101,7 +104,8 @@ def urllib_transport(url: str, body: bytes, headers: dict[str, str], timeout: fl
 
 # ---------------------------------------------------------------- building messages
 def _stamp() -> str:
-    return utcnow().isoformat() + "Z"
+    # F-05: utcnow() is the hospital wall clock (naive IST), so say so instead of calling it UTC ("Z").
+    return utcnow().replace(tzinfo=HOSPITAL_TIMEZONE).isoformat()
 
 
 def _subject(patient) -> dict[str, Any]:
@@ -229,21 +233,35 @@ def _mark_referral_delivered(db: Session, message: OutboundMessage, now: datetim
         referral.status = "sent"
 
 
+def _create_once(payload: dict[str, Any]) -> dict[str, str]:
+    """P-06 / F-11: FHIR conditional create. If a send succeeded but our commit failed, the re-send matches the
+    resource already created from the same event instead of making a second one (server must support it)."""
+    ids = payload.get("identifier")
+    for ident in ids if isinstance(ids, list) else []:
+        if isinstance(ident, dict) and ident.get("system") == "urn:medibytes:event" and ident.get("value"):
+            return {"If-None-Exist": f"identifier=urn:medibytes:event|{ident['value']}"}
+    return {}
+
+
 def deliver(db: Session, transport: Transport | None = None, now: datetime | None = None) -> dict[str, int]:
     """Try every message that is due. Returns counts of what happened."""
     send = transport or urllib_transport
     now = now or utcnow()
     result = {"sent": 0, "requeued": 0, "failed": 0, "not_configured": 0}
     url = base_url()
-    if not url:
+    target, auth = _clean_target(url) if url else ("", {})
+    # G1 (outbox side): credentials never travel in clear text; plain http is accepted only on this machine.
+    insecure = bool(auth) and urlsplit(target).scheme != "https" and (urlsplit(target).hostname or "") not in LOOPBACK
+    if not url or insecure:
+        reason = ("No hospital system address is configured." if not url else
+                  "The hospital system address is not https, so its credentials were not sent.")
         for message in db.scalars(select(OutboundMessage).where(OutboundMessage.status == "queued")):
             message.status = "not_configured"
-            message.last_error = "No hospital system address is configured."
+            message.last_error = reason
             result["not_configured"] += 1
         db.commit()
         return result
 
-    target, auth = _clean_target(url)
     for message in db.scalars(select(OutboundMessage).where(OutboundMessage.status == "not_configured")):
         message.status = "queued"
         message.last_error = None
@@ -263,7 +281,8 @@ def deliver(db: Session, transport: Transport | None = None, now: datetime | Non
         error: str | None = None
         permanent = False
         try:
-            status, _ = send(f"{target}/{message.resource_type}", json.dumps(message.payload).encode(), headers, TIMEOUT_SECONDS)
+            status, _ = send(f"{target}/{message.resource_type}", json.dumps(message.payload).encode(),
+                             {**headers, **_create_once(message.payload)}, TIMEOUT_SECONDS)
         except Exception as exc:  # a dropped link is an expected state, not a crash
             status, error = 0, f"network error: {type(exc).__name__}"
         if 200 <= status < 300:
@@ -281,7 +300,9 @@ def deliver(db: Session, transport: Transport | None = None, now: datetime | Non
                 error = f"HTTP {status}"
                 permanent = 400 <= status < 500 and status not in {408, 429}
             message.last_error = error
-            if permanent or message.attempts >= MAX_ATTEMPTS:
+            # F-11: only a refusal (4xx) is final. A dropped link or a 5xx keeps retrying at the one-hour cap,
+            # however long the outage, so an overnight outage does not fail the night's orders.
+            if permanent:
                 message.status = "failed"
                 message.next_attempt_at = None
                 result["failed"] += 1

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -23,6 +24,9 @@ class FhirIngestRequest(BaseModel):
     mrn: str | None = None  # only for a bundle that has no Patient resource
 
 
+INGEST_LOCK = threading.Lock()
+
+
 @router.post("/ingest/fhir")
 def ingest_fhir(body: FhirIngestRequest, actor: User = Depends(require("ingest")), db: Session = Depends(get_db)):
     system = body.system.strip()
@@ -31,8 +35,13 @@ def ingest_fhir(body: FhirIngestRequest, actor: User = Depends(require("ingest")
         raise HTTPException(403, "This feed name is not allowed for the hospital system link")
     if body.bundle.get("resourceType") != "Bundle":
         raise HTTPException(400, "The body must contain a FHIR Bundle")
-    result = ingest_bundle(db, system, body.bundle, body.mrn, actor=actor)
-    db.commit()
+    # P-05: a re-sent bundle arriving while the first is still being written must see the first one's rows;
+    # check-then-insert and the commit run one bundle at a time.
+    # shortcut: a lock in this process, which is enough with one worker (the Dockerfile runs one); use a
+    # database unique key on (source, external id, version) before running more than one worker.
+    with INGEST_LOCK:
+        result = ingest_bundle(db, system, body.bundle, body.mrn, actor=actor)
+        db.commit()
     return result
 
 

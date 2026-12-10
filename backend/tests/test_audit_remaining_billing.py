@@ -1,0 +1,99 @@
+"""Audit F-15 and F-16: the claim pack and the other checks must give one answer for the same record."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from app.db import SessionLocal
+from app.models import BillLineItem, Encounter, TimelineEvent
+from app.routes.common import _state
+from app.services.leakage import leakage
+from app.services.revenue import claim_prep
+from app.services.rules import _findings
+
+from .helpers import inject_event
+
+
+def _both():
+    db = SessionLocal()
+    try:
+        patient, encounter, state = _state(db)
+        return claim_prep(db, patient, encounter, state), leakage(db, patient, encounter, state)
+    finally:
+        db.close()
+
+
+def _assert_same(prep: dict, leak: dict) -> None:
+    unbilled = sorted((f["code"], f["procedure"]) for f in leak["findings"] if f["billing_status"] == "unbilled")
+    under = sorted(
+        (f["code"], f["billed_amount"], f["expected_amount"], f["variance"])
+        for f in leak["findings"] if f["billing_status"] == "underbilled"
+    )
+    assert sorted((i["code"], i["procedure"]) for i in prep["unbilled_procedures"]) == unbilled
+    assert sorted(
+        (i["code"], i["billed_amount"], i["expected_amount"], i["variance"]) for i in prep["underbilled_items"]
+    ) == under
+    assert prep["underbilled_amount"] == round(sum(v for *_, v in under), 2)
+
+
+def test_claim_pack_and_leakage_report_the_same_gaps_for_the_seeded_patient(client):
+    prep, leak = _both()
+    assert prep["unbilled_procedures"] and prep["underbilled_items"]
+    _assert_same(prep, leak)
+
+
+def test_claim_pack_follows_the_tariff_not_the_typed_line_price(client):
+    db = SessionLocal()
+    try:
+        # Two whole bed-days at the ROOM2 tariff (3500) = 7000; the line's typed expected 9000 must not count.
+        enc = db.get(Encounter, "enc_ipd_1")
+        enc.admitted_at, enc.discharged_at = datetime(2026, 10, 18, 9, 0), datetime(2026, 10, 20, 10, 0)
+        room = db.get(BillLineItem, "bill_room")
+        room.amount, room.expected_amount = 6000, 9000
+        db.commit()
+    finally:
+        db.close()
+    prep, leak = _both()
+    _assert_same(prep, leak)
+    room_rows = [i for i in prep["underbilled_items"] if i["code"] == "ROOM2"]
+    assert [(i["expected_amount"], i["variance"]) for i in room_rows] == [(7000, 1000)]
+
+
+def test_expected_amount_of_zero_is_not_treated_as_missing(client):
+    db = SessionLocal()
+    try:
+        db.get(BillLineItem, "bill_nursing").expected_amount = 0  # billed 1500
+        db.commit()
+    finally:
+        db.close()
+    prep, _ = _both()
+    assert prep["expected_total_amount"] == 8000 + 4200 + 0 + 2400  # not 1500 for the nursing line
+
+
+def test_nursing_summary_saying_no_known_allergies_raises_both_the_billing_conflict_and_r5(client):
+    db = SessionLocal()
+    try:  # set the seeded contradicting note aside so only the injected summary can fire
+        db.get(TimelineEvent, "evt_seed_nursing_contradiction").status = "superseded"
+        db.commit()
+    finally:
+        db.close()
+    note_id = inject_event(
+        type="nursing_summary",
+        title="Nursing shift summary",
+        body_text="Stable overnight. No known allergies.",
+        payload={},
+        source="test_feed",
+        author_type="human",
+        author_name="Test nurse",
+        occurred_at=datetime(2026, 10, 20, 9, 0),
+    )
+    db = SessionLocal()
+    try:
+        patient, encounter, state = _state(db)
+        assert patient.allergies
+        prep = claim_prep(db, patient, encounter, state)
+        r5 = [f for f in _findings(db, patient, encounter, state) if f.rule_id == "R5"]
+    finally:
+        db.close()
+    assert [c["evidence_event_ids"][1] for c in prep["contradictions"] if c["id"].startswith("contradiction_allergy")] == [note_id]
+    assert [(f.key, f.severity) for f in r5] == [(f"rule:R5:{note_id}", "critical")]

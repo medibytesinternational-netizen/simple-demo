@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import uuid
@@ -143,7 +144,8 @@ async def consultation_transcription_status(
     status_error = await refresh_transcription_status(db, job)
     result = job_to_dict(db, job, status_check_error=status_error)
     result["can_retry_upload"] = job.job_status == "failed" and not job.transcript_event_id
-    draft = create_report_draft(db, job)
+    # F-07: drafting calls the model (up to 45 s); run it off the event loop so other requests keep moving.
+    draft = await asyncio.to_thread(create_report_draft, db, job)
     if draft:
         result["draft"] = draft_to_dict(draft)
     return result
@@ -159,7 +161,7 @@ async def legacy_transcription_status(
     patient, encounter = _patient_encounter(db, encounter_id)
     job = get_job(db, audio_id, patient, encounter)
     status_error = await refresh_transcription_status(db, job)
-    draft = create_report_draft(db, job)
+    draft = await asyncio.to_thread(create_report_draft, db, job)  # F-07, as above
     result = {"status": job.job_status, "error": job.job_error, "status_check_error": status_error}
     if draft:
         result["draft"] = draft_to_dict(draft)

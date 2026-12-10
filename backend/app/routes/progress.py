@@ -178,7 +178,9 @@ def daily_progress(db: Session, patient, encounter, day: date) -> dict[str, Any]
         "author": e.author_name,
         "at": e.occurred_at.isoformat() if e.occurred_at else None,
         "state": "verified" if e.status == "approved" else "pending",
-    } for e in sorted(events, key=lambda e: e.occurred_at or now) if _day(e.occurred_at) == day]
+    } for e in sorted(events, key=lambda e: e.occurred_at or now)
+        # A superseded entry (a revised note, or the completion of a task since reopened) is not pending work.
+        if _day(e.occurred_at) == day and e.status != "superseded"]
 
     drafts = list(db.scalars(select(Draft).where(Draft.patient_id == patient.id, Draft.encounter_id == encounter.id)))
     for d in drafts:

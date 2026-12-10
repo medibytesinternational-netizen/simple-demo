@@ -11,7 +11,6 @@ export type Meta = {
   patient: Patient;
   encounter: Encounter;
   demo_now: string;
-  server_now: string;
   llm_mode: "live" | "cached";
   model: string;
   live_available: boolean;

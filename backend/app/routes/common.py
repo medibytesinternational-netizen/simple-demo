@@ -18,6 +18,7 @@ from ..models import (
     TimelineEvent,
 )
 from ..services.identity import current_patient_id
+from ..services.ocr import _confidence
 from ..services.timeline import (
     add_audit,
     add_event,
@@ -297,7 +298,7 @@ def _audit_dict(entry: AuditEntry) -> dict[str, Any]:
 
 def _document_to_labs(db: Session, document: Document, actor: str) -> list[TimelineEvent]:
     fields = (document.extracted or {}).get("fields", [])
-    pending = [field for field in fields if float(field.get("confidence", 1)) < 0.8]
+    pending = [field for field in fields if _confidence(field.get("confidence", 1)) < 0.8]
     if pending:
         raise ValueError(
             "Confirm low-confidence fields before committing: "

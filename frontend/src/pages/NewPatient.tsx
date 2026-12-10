@@ -7,6 +7,7 @@ import { VoiceInput } from "../components/VoiceInput";
 import { OPD_HEARD_SECTIONS } from "../features/f01/opdFormat";
 import { useCan } from "../session";
 import { DEMO_MODE, PREVIEW_WRITE_MESSAGE } from "../demo/config";
+import { formatHospitalStamp } from "../dates";
 
 const MAX_REPORT_BYTES = 12 * 1024 * 1024;
 
@@ -202,7 +203,7 @@ export function NewPatientPage() {
   const recording = intakes.find((x) => x.kind === "audio");
   const docs = intakes.filter((x) => x.kind === "document");
   const report = recording?.preview;
-  const today = new Date().toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  const today = formatHospitalStamp(new Date().toISOString()); // F-22: the hospital's clock, not the browser's
   const me = meta.data?.user?.name || "";
 
   return (

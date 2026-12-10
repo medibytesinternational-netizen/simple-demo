@@ -155,14 +155,6 @@ def test_reconciliation_module_holds_no_fixed_patient_text():
         assert literal not in source, literal
 
 
-def test_interaction_pairs_match_the_safety_rules():
-    from app.services.reconciliation import INTERACTION_PAIRS, LOCAL_INTERACTION_PAIRS
-    from app.services import rules
-
-    assert INTERACTION_PAIRS == rules.INTERACTION_PAIRS
-    assert LOCAL_INTERACTION_PAIRS == rules.INTERACTION_PAIRS
-
-
 def test_discrepancy_ids_are_stable_and_start_open(client):
     first = recon(client)
     second = recon(client)
@@ -420,13 +412,21 @@ def give(client, event_id, headers=DOCTOR, **body):
 
 def test_a_given_dose_is_recorded_with_the_exact_payload(fresh):
     order_id = start_paracetamol(fresh)
-    response = give(fresh, order_id, given_at="2026-10-20T09:30:00", note="Taken with water")
+    # A time after the order and not in the future (F-24 refuses either); the clock started at 09:00.
+    from app.db import SessionLocal
+    from app.models import TimelineEvent
+
+    given_at = "2026-10-20T09:00:00"
+    with SessionLocal() as db:
+        ordered = db.get(TimelineEvent, order_id).occurred_at
+    given_at = max(given_at, ordered.replace(microsecond=0).isoformat())
+    response = give(fresh, order_id, given_at=given_at, note="Taken with water")
     assert response.status_code == 200, response.text
     event = response.json()["event"]
     assert event["type"] == "medication_administration" and event["author_type"] == "human"
     assert event["payload"] == {
         "drug": "Paracetamol", "dose": "500 mg", "route": "PO", "status": "given",
-        "given_at": "2026-10-20T09:30:00", "order_event_id": order_id, "note": "Taken with water",
+        "given_at": given_at, "order_event_id": order_id, "note": "Taken with water",
         "recorded_by": "Dr. Meera Shah",
     }
     assert set(event["payload"]) == ADMIN_KEYS

@@ -1,6 +1,7 @@
 import { Fragment, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { get, patch, post } from "../api";
+import { useSingleFlight } from "../singleFlight";
 import { formatHospitalDateTime } from "../dates";
 import type { AppTask, Meta } from "../types";
 import { useEvidence } from "../components/Evidence";
@@ -113,6 +114,7 @@ export function TasksPage() {
     onSuccess: done("Task reopened."),
     onError: failed,
   });
+  const once = useSingleFlight();
   const busy = create.isPending || status.isPending || urgent.isPending || escalate.isPending || reopen.isPending;
 
   // The server already filters by role and returns queue order (bumped, urgent, earliest due).
@@ -126,12 +128,12 @@ export function TasksPage() {
 
   const actions = (t: AppTask) => {
     const out: JSX.Element[] = [];
-    if (t.status === "proposed" && isChief) out.push(<button key="a" className="btn btn-sm" onClick={() => status.mutate({ id: t.id, to: "accepted" })}>Accept</button>);
-    if (t.status === "accepted") out.push(<button key="k" className="btn btn-sm" onClick={() => status.mutate({ id: t.id, to: "acknowledged" })}>Acknowledge</button>);
-    if (t.status === "acknowledged") out.push(<button key="s" className="btn btn-sm" onClick={() => status.mutate({ id: t.id, to: "in_progress" })}>Start</button>);
-    if (t.status === "acknowledged" || t.status === "in_progress") out.push(<button key="c" className="btn btn-sm btn-primary" onClick={() => status.mutate({ id: t.id, to: "completed" })}>Complete</button>);
+    if (t.status === "proposed" && isChief) out.push(<button key="a" className="btn btn-sm" disabled={busy} onClick={() => once(() => status.mutateAsync({ id: t.id, to: "accepted" }))}>Accept</button>);
+    if (t.status === "accepted") out.push(<button key="k" className="btn btn-sm" disabled={busy} onClick={() => once(() => status.mutateAsync({ id: t.id, to: "acknowledged" }))}>Acknowledge</button>);
+    if (t.status === "acknowledged") out.push(<button key="s" className="btn btn-sm" disabled={busy} onClick={() => once(() => status.mutateAsync({ id: t.id, to: "in_progress" }))}>Start</button>);
+    if (t.status === "acknowledged" || t.status === "in_progress") out.push(<button key="c" className="btn btn-sm btn-primary" disabled={busy} onClick={() => once(() => status.mutateAsync({ id: t.id, to: "completed" }))}>Complete</button>);
     if (isOpen(t) && isChief && !(isUrgent(t) && all.filter(isOpen)[0]?.id === t.id)) {
-      out.push(<button key="u" className="btn btn-sm tk-urgent-btn" onClick={() => urgent.mutate(t.id)} title="Mark urgent and move to the top of the queue">Urgent</button>);
+      out.push(<button key="u" className="btn btn-sm tk-urgent-btn" disabled={busy} onClick={() => once(() => urgent.mutateAsync(t.id))} title="Mark urgent and move to the top of the queue">Urgent</button>);
     }
     if (isOpen(t) && isChief) out.push(<button key="e" className="btn btn-sm" onClick={() => setReasonFor({ id: t.id, mode: "escalate" })}>Escalate</button>);
     if (t.status === "completed" && t.completion_event_id) out.push(<button key="v" className="btn btn-sm" onClick={() => showEvent(t.completion_event_id!)}>In chart</button>);

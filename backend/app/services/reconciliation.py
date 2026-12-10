@@ -10,16 +10,7 @@ import hashlib
 import json
 from typing import Any
 
-# The same two pairs the safety rules use. Kept here as a fallback so this module still works
-# if the rules module renames its list; a test checks the two lists agree.
-LOCAL_INTERACTION_PAIRS = (
-    (("warfarin",), ("ibuprofen", "naproxen", "diclofenac", "aspirin")),
-    (("simvastatin",), ("clarithromycin", "erythromycin")),
-)
-try:
-    from .rules import INTERACTION_PAIRS
-except ImportError:  # pragma: no cover
-    INTERACTION_PAIRS = LOCAL_INTERACTION_PAIRS
+from .rules import INTERACTION_PAIRS
 
 # The safety rule for metformin (R1) uses the same threshold.
 METFORMIN_EGFR_LIMIT = 30
@@ -218,11 +209,10 @@ def reconciliation(state: dict[str, Any], decisions: list[dict[str, Any]] | None
     for med in home:
         on_list.setdefault(str(med["drug"]).lower(), med)
     on_list.update(current_by_drug)
-    for left, right in INTERACTION_PAIRS:
-        left_name = next((name for name in left if name in on_list), None)
-        right_name = next((name for name in right if name in on_list), None)
-        if not left_name or not right_name:
-            continue
+    # F-20: every interacting pair, not only the first drug found on each side (warfarin with ibuprofen
+    # AND aspirin is two discrepancies).
+    pairs = [(l, r) for left, right in INTERACTION_PAIRS for l in left if l in on_list for r in right if r in on_list]
+    for left_name, right_name in pairs:
         left_med, right_med = on_list[left_name], on_list[right_name]
         add(
             ident=f"disc_{_slug(left_name)}_{_slug(right_name)}",

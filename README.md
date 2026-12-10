@@ -43,7 +43,7 @@ npm install
 npm run dev
 ```
 
-Open **http://localhost:5173**.
+Open **http://localhost:5173**. Frontend tests: `npm test` (Vitest, no browser needed).
 
 ### Production-style single server
 
@@ -229,7 +229,7 @@ frontend/
 
 Every `POST`/`PUT`/`PATCH`/`DELETE` needs the header `X-MediBytes-Client: web` and, if the caller sends an `Origin`, an allowed origin (`MEDIBYTES_ALLOWED_ORIGINS`); otherwise 403 (SEC-08). The frontend sends the header on every request.
 
-Every `/api` request except `/api/health`, `/api/auth/*` and the hospital link's `/api/ingest/*` (system key, SEC-04) needs a signed-in session cookie, otherwise 401 (SEC-01). `X-User-Id` is ignored. Sessions end after 8 hours or 30 idle minutes. Five failed sign-ins for one username from one address pause that pair for up to 15 minutes, and one address is capped at 50 failures (429, SEC-13). Behind a proxy, set `FORWARDED_ALLOW_IPS` (see `backend/.env.example`) so these limits see real client addresses.
+Every `/api` request except `/api/health`, `/api/auth/*` and the hospital link's `/api/ingest/*` (system key, SEC-04) needs a signed-in session cookie, otherwise 401 (SEC-01). `X-User-Id` is ignored. Sessions end after 8 hours or 30 idle minutes. Five failed sign-ins for one username from one address pause that pair for up to 15 minutes, and one address is capped at 50 failures (429, SEC-13). A username that signed in successfully from that address in the last 7 days is exempt from the address cap (its own five-try limit still applies), so one bad actor on a shared hospital network cannot lock out every staff member (G3). Behind a proxy, set `FORWARDED_ALLOW_IPS` (see `backend/.env.example`) so these limits see real client addresses.
 
 The interactive API docs (`/docs`, `/redoc`, `/openapi.json`) are served only when `MEDIBYTES_API_DOCS=1` (SEC-16). Request bodies over 26 MB are refused with 413 (SEC-12).
 

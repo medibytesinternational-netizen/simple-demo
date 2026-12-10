@@ -5,6 +5,7 @@ import { VoiceInput } from "../../components/VoiceInput";
 import { currentRole } from "../../components/roles";
 import type { Draft } from "../../types";
 import { referralStatusLabel } from "./rules";
+import { formatHospitalStamp } from "../../dates";
 
 const TYPES: [string, string][] = [
   ["immediate", "Immediate (within one hour)"],
@@ -15,11 +16,7 @@ const HEADER: [string, string][] = [["name", "Name"], ["sex", "Sex"], ["ward", "
 
 const textOf = (v: any) => String(v && typeof v === "object" ? v.text ?? "" : v ?? "").trim();
 const authored = (text: string) => ({ text, source_event_ids: [], source_segment_ids: [], confidence: 1, human_authored: true });
-const when = (iso?: string) => {
-  if (!iso) return "";
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(undefined, { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
-};
+const when = (iso?: string) => formatHospitalStamp(iso); // F-23: hospital time, not the browser's
 
 /** Dictate a referral, check the filled form (part one), approve it to sign and store it on the timeline. */
 async function dictate(audio: Blob, filename?: string): Promise<Draft> {

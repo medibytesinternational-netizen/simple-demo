@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
+import threading
 
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..db import get_db, utcnow
@@ -99,9 +102,19 @@ def _next_mrn(db: Session) -> str:
     return f"MB-{max(numbers, default=1000) + 1}"
 
 
+# P-03: the duplicate check, the new record number and the insert happen one registration at a time.
+# shortcut: one lock per server process (Docker runs --workers 1); before more workers, rely on DB constraints only.
+REGISTER_LOCK = threading.Lock()
+
+
 @router.post("/patients", dependencies=[Depends(require("register_patient"))])
 def register_patient(body: PatientCreate, db: Session = Depends(get_db)):
     """Register a patient and open an OPD visit, so recordings and documents have a home."""
+    with REGISTER_LOCK:
+        return _register(body, db)
+
+
+def _register(body: PatientCreate, db: Session):
     name = " ".join(body.name.split())
     allergies = [a.strip() for a in body.allergies if a.strip()]
     for intake_id in dict.fromkeys(body.intake_ids):
@@ -142,7 +155,12 @@ def register_patient(body: PatientCreate, db: Session = Depends(get_db)):
         status="active",
     )
     db.add_all([patient, encounter])
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        # P-03: the unique MRN index refused a number another registration took at the same moment.
+        db.rollback()
+        raise HTTPException(409, "Another registration took that record number at the same moment. Save again.") from None
     allergy_text = ", ".join(allergies) if allergies else "No known drug allergies"
     event = add_event(
         db,
@@ -198,12 +216,13 @@ def _intake_out(meta: dict) -> dict:
     }
 
 
+# F-07: a plain def (thread pool), because reading the document may parse a PDF and call the model.
 @router.post("/intake/document", dependencies=[Depends(require("register_patient"))])
-async def intake_document(file: UploadFile = File(...), doc_type: str = Form("auto"), db: Session = Depends(get_db)):
+def intake_document(file: UploadFile = File(...), doc_type: str = Form("auto"), db: Session = Depends(get_db)):
     """An old prescription or discharge summary: read the patient's details from it."""
     if doc_type != "auto" and doc_type not in intake.DOC_TYPES:
         raise HTTPException(422, "Unknown document type")
-    contents = await file.read(INTAKE_DOC_BYTES + 1)
+    contents = file.file.read(INTAKE_DOC_BYTES + 1)
     if len(contents) > INTAKE_DOC_BYTES:
         raise HTTPException(413, "File too large (max 12 MB)")
     if not contents:
@@ -291,9 +310,11 @@ async def intake_status(intake_id: str, db: Session = Depends(get_db)):
             from ..services.transcription import job_to_dict
             result = job_to_dict(db, job)
             note = result.get("note_content") or {}
-            content, _ = generate_report_template(db, "F1", note, result.get("needs_review") or [], "")
+            # F-07: both may call the model; keep them off the event loop.
+            content, _ = await asyncio.to_thread(
+                generate_report_template, db, "F1", note, result.get("needs_review") or [], "")
             # Details the patient stated aloud (name, age, allergies) pre-fill the registration form.
-            fields, method = intake.extract("audio", job.raw_response or "")
+            fields, method = await asyncio.to_thread(intake.extract, "audio", job.raw_response or "")
             meta.update(
                 status="ready",
                 note_content=note,

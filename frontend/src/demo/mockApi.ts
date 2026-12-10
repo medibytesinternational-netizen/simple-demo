@@ -53,7 +53,3 @@ export async function mockRequest(method: string, path: string): Promise<any> {
   if (method.toUpperCase() !== "GET") throw new PreviewError(PREVIEW_WRITE_MESSAGE, 403);
   return clone(lookup(path));
 }
-
-export function previewPatients(): Record<string, any> {
-  return clone(data.__patients__ || {});
-}

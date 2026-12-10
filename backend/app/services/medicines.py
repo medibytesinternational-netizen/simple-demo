@@ -22,7 +22,7 @@ from ..models import Encounter, Patient, TimelineEvent
 from ..dates import parse_hospital_datetime
 from ..models_ext.f06_decisions import ReconciliationDecision
 from .identity import acting_name
-from .reconciliation import reconciliation
+from .reconciliation import _same, reconciliation
 from .timeline import add_audit, add_event, get_encounter, get_patient, get_state, new_id, require_open_encounter
 
 DECISIONS = ("continue", "hold", "stop", "change")
@@ -209,7 +209,7 @@ def place_order(
         if not any(given.values()):
             raise ValueError("Give at least one of dose, route, frequency or indication to change.")
         values = {key: given[key] or str(active.get(key, "") or "") for key in ORDER_FIELDS}
-        if all(_norm(values[key]) == _norm(str(active.get(key, "") or "")) for key in ORDER_FIELDS):
+        if all(_same(values[key], str(active.get(key, "") or "")) for key in ORDER_FIELDS):
             raise ValueError("The change is the same as the active order.")
         name = active["drug"]
 
@@ -252,13 +252,12 @@ def place_order(
     return event
 
 
-def _norm(value: str) -> str:
-    return "".join(value.lower().split())
-
-
 # --------------------------------------------------------------------------
 # Administrations
 # --------------------------------------------------------------------------
+GIVEN_AT_SKEW = timedelta(minutes=5)  # clocks on the ward and the server differ a little
+
+
 def _parse_time(value: str | None) -> datetime:
     if not value:
         return clock.now()
@@ -290,6 +289,11 @@ def record_administration(
     if active is None:
         raise ValueError("That is not the current active order for this medicine, so no dose can be recorded against it.")
     when = _parse_time(given_at)
+    # F-24: a dose cannot be given in the future or before it was ordered (it would count toward billing).
+    if when > clock.now() + GIVEN_AT_SKEW:
+        raise ValueError("The time given is in the future. Record the time the dose was actually given.")
+    if order.occurred_at and when < order.occurred_at - GIVEN_AT_SKEW:
+        raise ValueError("The time given is before this medicine was ordered.")
     actor = acting_name()
     event = add_event(
         db,

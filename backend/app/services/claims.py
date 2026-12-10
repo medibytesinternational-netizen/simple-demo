@@ -8,17 +8,18 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..models import BillLineItem, Document, DocumentRequest, Encounter, Patient
+from .leakage import leakage
 from .timeline import list_events
 
-# Note types that can assert "no known allergies" (any approved note, not one seeded shape).
-ALLERGY_NOTE_TYPES = {
+# Note types that can assert "no known allergies"; shared by the claim pack and rule R5.
+ALLERGY_NOTE_TYPES = [
     "admission_note",
     "progress_note",
     "round_note",
     "consult_note",
     "nursing_note",
     "nursing_summary",
-}
+]
 NO_ALLERGY_RE = re.compile(r"no known (drug )?allergies", re.IGNORECASE)
 HOLD_VERBS = r"(?:stop|hold|withhold|discontinue)"
 NEGATION_BEFORE_RE = re.compile(r"(?:\bnot|n't|\bnever|\bno)\s+(?:to\s+|be\s+)?$", re.IGNORECASE)
@@ -43,6 +44,26 @@ def _sentences(event: Any) -> list[str]:
     for text in [event.body_text or "", *_claim_texts(event.payload or {})]:
         out.extend(part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+", text) if part.strip())
     return out
+
+
+def no_known_allergies_quote(event: Any) -> str | None:
+    """The sentence where an approved note asserts no known allergies, or None. One rule for claims and R5."""
+    if event.type not in ALLERGY_NOTE_TYPES:
+        return None
+    quote = next((s for s in _sentences(event) if NO_ALLERGY_RE.search(s)), None)
+    if quote is not None:
+        return quote
+    payload = event.payload or {}
+    if payload.get("format") == "opd_v2":
+        # In the OPD format an empty Allergies heading means "not discussed", not "none".
+        from .approval.f05_assertion import says_no_known_allergies
+
+        listed = says_no_known_allergies({"allergies": payload.get("allergies") or []})
+    else:
+        listed = payload.get("allergies") == []
+    if listed or payload.get("assertion") == "no_known_allergies":
+        return (_sentences(event) or [event.title])[0]
+    return None
 
 
 def _evidence(event: Any, quote: str | None) -> dict[str, Any]:
@@ -138,11 +159,17 @@ def claim_prep(
                 }
             )
 
-    billed_text = " ".join(str(item.description).lower() for item in bill)
+    # Unbilled and underbilled come from the leakage check (tariff code and price) so both reports agree.
+    leak_findings = leakage(db, patient, encounter, state)["findings"]
     unbilled = [
-        item
-        for item in documented_procedures
-        if str(item["procedure"]).lower() not in billed_text
+        {
+            "procedure": item["procedure"],
+            "code": item["code"],
+            "event_id": (item["evidence_event_ids"] or [item["id"]])[0],
+            "evidence_event_ids": item["evidence_event_ids"],
+        }
+        for item in leak_findings
+        if item["billing_status"] == "unbilled"
     ]
     unsupported = [
         {
@@ -158,17 +185,17 @@ def claim_prep(
     ]
     underbilled = [
         {
-            "id": item.id,
-            "code": item.code,
-            "description": item.description,
-            "billed_amount": item.amount,
-            "expected_amount": item.expected_amount,
-            "variance": round((item.expected_amount or 0) - item.amount, 2),
-            "documentation_event_ids": item.documentation_event_ids or [],
-            "evidence_event_ids": [bill_event.id] if bill_event else [],
+            "id": item["id"],
+            "code": item["code"],
+            "description": item["procedure"],
+            "billed_amount": item["billed_amount"],
+            "expected_amount": item["expected_amount"],
+            "variance": item["variance"],
+            "documentation_event_ids": item["evidence_event_ids"],
+            "evidence_event_ids": item["evidence_event_ids"],
         }
-        for item in bill
-        if item.expected_amount is not None and item.expected_amount > item.amount
+        for item in leak_findings
+        if item["billing_status"] == "underbilled"
     ]
 
     event_by_id = {event.id: event for event in all_events}
@@ -184,11 +211,7 @@ def claim_prep(
     allergy_events = [event for event in events if event.type == "allergy_record"]
     asserting_notes: list[tuple[Any, str]] = []
     for event in events:
-        if event.type not in ALLERGY_NOTE_TYPES:
-            continue
-        quote = next((s for s in _sentences(event) if NO_ALLERGY_RE.search(s)), None)
-        if quote is None and (event.payload or {}).get("assertion") == "no_known_allergies":
-            quote = (_sentences(event) or [event.title])[0]
+        quote = no_known_allergies_quote(event)
         if quote is not None:
             asserting_notes.append((event, quote))
     if allergy_events:
@@ -289,7 +312,7 @@ def claim_prep(
             )
 
     total = sum(item.amount for item in bill)
-    expected_total = sum(item.expected_amount or item.amount for item in bill)
+    expected_total = sum(item.amount if item.expected_amount is None else item.expected_amount for item in bill)
     status = "review_ready" if not missing and not unsupported and not contradictions else "on_hold"
     if contradictions:
         status = "needs_clarification"

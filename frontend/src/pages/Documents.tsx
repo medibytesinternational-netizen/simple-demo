@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { get, post, storedFileUrl } from "../api";
+import { useSingleFlight } from "../singleFlight";
 import { DEMO_MODE } from "../demo/config";
 import { formatHospitalDate, formatHospitalDateTime } from "../dates";
 import type { DocumentRequest, DocumentSummary, Draft, InvestigationRequest } from "../types";
@@ -182,6 +183,7 @@ export function DocumentsPage() {
     },
     onError: (err: any) => setError(String(err?.message || err)),
   });
+  const once = useSingleFlight();
   const exportRequest = useMutation({
     mutationFn: (id: string) => post(`/document-requests/${id}/export`),
     onSuccess: () => queryClient.invalidateQueries(),
@@ -590,7 +592,7 @@ export function DocumentsPage() {
                   cell: (request) => (
                     <div className="doc-row-actions">
                       {["approved", "overdue"].includes(request.status) ? (
-                        <button className="btn btn-sm" onClick={() => exportRequest.mutate(request.id)}>Mark exported</button>
+                        <button className="btn btn-sm" onClick={() => once(() => exportRequest.mutateAsync(request.id))} disabled={exportRequest.isPending}>Mark exported</button>
                       ) : null}
                       {request.status !== "matched" ? (
                         <>

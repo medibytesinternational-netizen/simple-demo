@@ -6,15 +6,13 @@ import { VoiceInput } from "../../components/VoiceInput";
 import { DraftReview } from "../../components/DraftReview";
 import { currentRole } from "../../components/roles";
 import type { Draft } from "../../types";
+import { formatHospitalStamp } from "../../dates";
 
 type Order = { study: string; request_type: string; request_id: string; priority: string };
 type Row = { event_id: string; time: string; notes: string; signed_by: string; signed_role: string; orders?: Order[] };
 type Table = { entries: Row[]; can_write: string[] };
 
-const when = (iso: string) => {
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(undefined, { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
-};
+const when = (iso: string) => formatHospitalStamp(iso); // F-23: hospital time, not the browser's
 
 /** Daily progress notes: doctors and nurses dictate entries into one table, signed in their name. */
 export function ProgressNotes() {
@@ -32,7 +30,15 @@ export function ProgressNotes() {
   const canWrite = !table.isSuccess || table.data.can_write.length > 0;
   const [saved, setSaved] = useState("");
   const [error, setError] = useState("");
-  const [draft, setDraft] = useState<Draft | null>(null);
+  // F-17: keep only the id and read the draft from the server, so approving, rejecting or editing it in
+  // DraftReview (which refreshes every query) shows the new state instead of a stale local copy.
+  const [draftId, setDraftId] = useState<string | null>(null);
+  const draftQuery = useQuery<Draft>({
+    queryKey: ["draft", draftId],
+    queryFn: () => get<Draft>(`/drafts/${encodeURIComponent(draftId!)}`),
+    enabled: !!draftId,
+  });
+  const draft = draftQuery.data ?? null;
 
   const recordConsent = useMutation({
     mutationFn: () => post(`/patients/${meta.data!.patient.id}/consents?encounter_id=${encodeURIComponent(meta.data!.encounter.id)}`, {
@@ -46,7 +52,8 @@ export function ProgressNotes() {
     setSaved("");
     const made = await generateVoiceDraft(audio, filename || "progress.webm", "F4");
     await queryClient.invalidateQueries();
-    setDraft(made);
+    queryClient.setQueryData(["draft", made.id], made);
+    setDraftId(made.id);
     setSaved("Progress note draft is ready for review.");
   };
 

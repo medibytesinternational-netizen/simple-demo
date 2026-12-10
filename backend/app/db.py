@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime
 
 from sqlalchemy import create_engine
@@ -100,3 +101,20 @@ def init_db() -> None:
 
     Base.metadata.create_all(bind=engine)
     _ensure_sqlite_columns()
+    _ensure_unique_mrn()
+
+
+def _ensure_unique_mrn() -> None:
+    """P-03: two registrations at the same moment must not share a medical record number. Added as an index,
+    so existing databases get it without a migration; if one already holds duplicates, nothing is changed
+    and the duplicates are reported instead of being touched."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
+
+    try:
+        with engine.begin() as connection:
+            connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_patients_mrn ON patients (mrn)"))
+    except (IntegrityError, OperationalError, ProgrammingError) as exc:
+        logging.getLogger("medibytes.db").warning(
+            "Medical record numbers are not unique in this database, so the unique index was not added: %s",
+            type(exc).__name__)

@@ -1,13 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { get, openStoredFile, post } from "../../api";
 import { currentRole } from "../../components/roles";
+import { formatHospitalStamp } from "../../dates";
 
 type Report = { event_id: string; document_id: string; time: string; by: string };
 
-const when = (iso: string) => {
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(undefined, { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
-};
+const when = (iso: string) => formatHospitalStamp(iso); // F-23: hospital time, not the browser's
 
 /** Discharge summary in the hospital format, generated from the whole record. Doctors generate; everyone views. */
 export function DischargeReport() {

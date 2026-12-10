@@ -134,6 +134,10 @@ class LoginThrottle:
     Over a limit, sign-in answers 429 until the oldest failure in the window expires: a pause, never a
     permanent lock, and the same answer whether or not the account exists. There is deliberately no
     per-username limit across addresses, which would let anyone pause a named clinician's sign-in.
+    G3: the per-address cap does not pause a username that signed in successfully from that address in the
+    last TRUST_FOR, so one person failing many sign-ins behind a shared hospital address cannot lock out
+    staff who already work from there. The per-username-and-address limit still applies to everyone, and an
+    unknown username never succeeds, so it never earns the exemption.
     shortcut: kept in process memory, so it is per worker and reset by a restart; move it to a shared
     store (database or cache) before running more than one worker.
     """
@@ -141,10 +145,12 @@ class LoginThrottle:
     WINDOW = 15 * 60
     PER_USER_AND_ADDRESS = 5
     PER_ADDRESS = 50
+    TRUST_FOR = 7 * 24 * 60 * 60
     MAX_KEYS = 10_000
 
     def __init__(self) -> None:
         self._failures: dict[tuple, deque] = {}
+        self._trusted: dict[tuple, float] = {}  # (address, username) -> last successful sign-in
         self._lock = threading.Lock()
 
     @staticmethod
@@ -161,11 +167,18 @@ class LoginThrottle:
             times.popleft()
         return times
 
+    def _is_trusted(self, address: str, username: str, now: float) -> bool:
+        last = self._trusted.get((address, username.strip().lower()))
+        return last is not None and now - last < self.TRUST_FOR
+
     def retry_after(self, address: str, username: str) -> int:
         """Seconds until a sign-in may be tried again; 0 when it may be tried now."""
         now = self._now()
         with self._lock:
-            waits = [self.WINDOW - (now - times[0]) for key, limit in self._keys(address, username)
+            keys = self._keys(address, username)
+            if self._is_trusted(address, username, now):
+                keys = keys[:1]  # only the per-username-and-address limit
+            waits = [self.WINDOW - (now - times[0]) for key, limit in keys
                      if len(times := self._recent(key, now)) >= limit]
         return max(1, int(max(waits)) + 1) if waits else 0
 
@@ -174,16 +187,20 @@ class LoginThrottle:
         with self._lock:
             if len(self._failures) > self.MAX_KEYS:  # bound memory: drop keys with nothing recent
                 self._failures = {k: v for k, v in self._failures.items() if self._recent(k, now)}
+            if len(self._trusted) > self.MAX_KEYS:
+                self._trusted = {k: t for k, t in self._trusted.items() if now - t < self.TRUST_FOR}
             for key, _limit in self._keys(address, username):
                 self._failures.setdefault(key, self._recent(key, now)).append(now)
 
     def succeeded(self, address: str, username: str) -> None:
         with self._lock:
             self._failures.pop(self._keys(address, username)[0][0], None)
+            self._trusted[(address, username.strip().lower())] = self._now()
 
     def reset(self) -> None:
         with self._lock:
             self._failures.clear()
+            self._trusted.clear()
 
 
 LOGIN_THROTTLE = LoginThrottle()

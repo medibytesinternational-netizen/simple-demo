@@ -105,14 +105,17 @@ def ingest_bundle(
             existing = events_for(patient).get(item["external_id"], [])
             supersedes = None
             if existing:
-                best = max(existing, key=lambda e: _version_number((e.payload or {}).get("external_version")) or -1)
-                old_version = _version_number((best.payload or {}).get("external_version"))
-                new_version = _version_number(item["version"])
-                if new_version is None or old_version is None or new_version <= old_version:
+                # F-03: FHIR version ids are opaque strings. A version not seen before is a correction, unless
+                # both sides are numbers and the new one is not higher (an older copy arriving late).
+                seen = {str(v) for e in existing if (v := (e.payload or {}).get("external_version")) is not None}
+                numbers = [n for v in seen if (n := _version_number(v)) is not None]
+                new_raw, new_version = item["version"], _version_number(item["version"])
+                if (new_raw is None or str(new_raw) in seen
+                        or (new_version is not None and numbers and new_version <= max(numbers))):
                     skipped.append({"resource": item["resource"], "outcome": "skipped",
                                     "reason": "already received at this version or newer"})
                     continue
-                supersedes = best
+                supersedes = max(existing, key=lambda e: (e.occurred_at, e.created_at))  # the current copy
             occurred = item["occurred_at"] or utcnow()
             if supersedes is not None:
                 occurred = max(occurred, supersedes.occurred_at + timedelta(seconds=1))

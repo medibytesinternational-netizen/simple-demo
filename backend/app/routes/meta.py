@@ -47,7 +47,6 @@ def meta(db: Session = Depends(get_db)):
         "patient": state["patient"],
         "encounter": state["encounter"],
         "demo_now": clock.now().replace(microsecond=0).isoformat(),
-        "server_now": clock.real_utcnow().replace(microsecond=0).isoformat(),
         "llm_mode": settings.effective_llm_mode,
         "model": settings.active_model,
         "live_available": settings.live_llm,

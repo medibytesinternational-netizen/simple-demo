@@ -13,21 +13,33 @@ const PATIENT_KEY = "mb_patient";
 // Before SEC-01 the chosen user was kept here and sent as X-User-Id; drop what an old build left behind.
 try { window.localStorage.removeItem("mb_user"); } catch { /* storage blocked */ }
 
-function stored(key: string): string | null {
+/*
+ * G2 / F-04: the open patient belongs to this tab. It is kept in sessionStorage, which no other tab can
+ * change, so opening patient B in a second tab can never make this tab write to B. localStorage only
+ * remembers the patient opened last, to start a brand-new tab on it; after that the tab keeps its own.
+ */
+let tabPatient: string | null | undefined; // fallback when storage is blocked: lasts until reload
+
+function readPatient(): string | null {
   try {
-    return window.localStorage.getItem(key);
+    const own = window.sessionStorage.getItem(PATIENT_KEY);
+    if (own !== null) return own || null; // "" = this tab has deliberately no patient open
+    let last: string | null = null;
+    try { last = window.localStorage.getItem(PATIENT_KEY); } catch { /* no shared memory */ }
+    window.sessionStorage.setItem(PATIENT_KEY, last ?? ""); // fixed for this tab from now on
+    return last;
   } catch {
-    return null;
+    return tabPatient ?? null;
   }
 }
 
-function store(key: string, value: string | null) {
+function writePatient(value: string | null) {
+  tabPatient = value;
+  try { window.sessionStorage.setItem(PATIENT_KEY, value ?? ""); } catch { /* kept in memory */ }
   try {
-    if (value) window.localStorage.setItem(key, value);
-    else window.localStorage.removeItem(key);
-  } catch {
-    // private window: the choice lasts until reload
-  }
+    if (value) window.localStorage.setItem(PATIENT_KEY, value);
+    else window.localStorage.removeItem(PATIENT_KEY);
+  } catch { /* new tabs start without a patient */ }
 }
 
 /** The signed-in user, as the server reported it (GET /auth/me). The session itself is an HttpOnly
@@ -41,8 +53,8 @@ export const SIGNED_OUT_EVENT = "mb:signed-out";
 export const session = {
   user: () => signedIn,
   setUser: (user: SignedInUser | null) => { signedIn = user; },
-  patient: () => stored(PATIENT_KEY),
-  setPatient: (id: string | null) => store(PATIENT_KEY, id),
+  patient: () => readPatient(),
+  setPatient: (id: string | null) => writePatient(id),
 };
 
 const BACKEND_UNREACHABLE =
@@ -153,12 +165,6 @@ export async function downloadStoredFile(documentId: string, filename: string) {
   const url = await storedFileUrl(documentId);
   Object.assign(document.createElement("a"), { href: url, download: filename }).click();
   setTimeout(() => URL.revokeObjectURL(url), 60_000); // after the browser has taken the file
-}
-
-export async function uploadDocument(file: File) {
-  const form = new FormData();
-  form.append("file", file);
-  return api<any>("/documents/upload", { method: "POST", body: form });
 }
 
 /** What intake read from a recording or an old document, for the new patient form. */
