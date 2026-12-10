@@ -279,7 +279,7 @@ export type ClaimPrep = {
     expected_amount?: number | null;
     documentation_event_ids: string[];
   }[];
-  unbilled_procedures: { procedure: string; code: string; event_id: string; evidence_event_ids: string[] }[];
+  unbilled_procedures: { procedure: string; code: string; id: string; event_id: string | null; evidence_event_ids: string[] }[];
   underbilled_items: {
     id: string;
     code: string;

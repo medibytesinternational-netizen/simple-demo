@@ -97,3 +97,29 @@ def test_nursing_summary_saying_no_known_allergies_raises_both_the_billing_confl
         db.close()
     assert [c["evidence_event_ids"][1] for c in prep["contradictions"] if c["id"].startswith("contradiction_allergy")] == [note_id]
     assert [(f.key, f.severity) for f in r5] == [(f"rule:R5:{note_id}", "critical")]
+
+
+def test_an_unbilled_service_with_no_source_event_has_no_made_up_event_id(client):
+    db = SessionLocal()
+    try:  # two whole bed-days, no room line on the bill, and no admission note or discharge summary to cite
+        enc = db.get(Encounter, "enc_ipd_1")
+        enc.admitted_at, enc.discharged_at = datetime(2026, 10, 18, 9, 0), datetime(2026, 10, 20, 10, 0)
+        db.delete(db.get(BillLineItem, "bill_room"))
+        for event in db.query(TimelineEvent).filter(
+            TimelineEvent.encounter_id == "enc_ipd_1", TimelineEvent.type.in_(["admission_note", "discharge_summary"])
+        ):
+            event.status = "superseded"
+        db.commit()
+    finally:
+        db.close()
+    prep, _ = _both()
+    room = [i for i in prep["unbilled_procedures"] if i["code"] == "ROOM2"]
+    assert [(str(i.get("id", "")).startswith("leak_"), i["event_id"], i["evidence_event_ids"]) for i in room] == [
+        (True, None, [])
+    ]
+    db = SessionLocal()
+    try:
+        cited = [i["event_id"] for i in prep["unbilled_procedures"] if i["event_id"] is not None]
+        assert cited and all(db.get(TimelineEvent, event_id) for event_id in cited)  # only real timeline events
+    finally:
+        db.close()

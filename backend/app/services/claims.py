@@ -165,7 +165,8 @@ def claim_prep(
         {
             "procedure": item["procedure"],
             "code": item["code"],
-            "event_id": (item["evidence_event_ids"] or [item["id"]])[0],
+            "id": item["id"],  # the finding's own key; event_id is only ever a real timeline event
+            "event_id": (item["evidence_event_ids"] or [None])[0],
             "evidence_event_ids": item["evidence_event_ids"],
         }
         for item in leak_findings

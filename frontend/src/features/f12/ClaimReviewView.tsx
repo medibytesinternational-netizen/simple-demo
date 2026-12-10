@@ -311,7 +311,7 @@ export function ClaimReviewView({
               <DataTable<UnbilledItem>
                 caption={GAP_TERMS.not_billed.title}
                 rows={data?.unbilled_procedures || []}
-                rowKey={(item) => item.event_id}
+                rowKey={(item) => item.id}
                 loading={isLoading}
                 empty={<EmptyState icon="check" title="None found">Every recorded service has a bill line.</EmptyState>}
                 columns={[
