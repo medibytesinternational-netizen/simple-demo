@@ -57,7 +57,8 @@ jobs:
           PGPASSWORD: postgres
         run: |
           createdb clinical_app
-          python -m pytest -q tests/test_auto_commit_labs.py tests/test_clinical_db_review.py tests/test_patient_registration.py
+          python -m pytest -q tests/test_auto_commit_labs.py tests/test_clinical_db_review.py tests/test_patient_registration.py \
+            tests/test_single_doctor.py
       - name: Verify clinical schema and test-data coverage
         working-directory: backend
         env:

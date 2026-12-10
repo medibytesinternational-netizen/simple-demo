@@ -112,6 +112,30 @@ def test_restart_keeps_an_admins_changes_to_seeded_staff(client):
 
 
 @clinical
+def test_staff_load_in_a_fixed_order_whatever_the_table_returns(client):
+    """Starter staff first in their usual order, then staff added later by name: the table has no order."""
+    from app.models import StaffUser
+    from app.services import identity
+
+    added = [("u_zz_late", "Aaron Added"), ("u_aa_early", "Zoe Added")]
+    with db_module.SessionLocal() as db:
+        for user_id, name in added:
+            db.add(StaffUser(tenant_id=settings.tenant_id, id=user_id, display_name=name, role="nurse",
+                             is_person=True, is_active=True))
+        db.commit()
+    try:
+        identity.load_database_users()
+        assert [u.id for u in identity.USERS] == ["u_meera", "u_arjun", "u_kiran", "u_anita", "u_zz_late", "u_aa_early"]
+        assert identity.TASK_ASSIGNEES["nurse"].id == "u_aa_early"  # the last nurse in that fixed order, every time
+    finally:
+        with db_module.SessionLocal() as db:
+            for user_id, _ in added:
+                db.delete(db.get(StaffUser, user_id))
+            db.commit()
+        identity.load_database_users()
+
+
+@clinical
 def test_reviewing_a_lab_twice_records_one_review_and_a_true_audit_entry(client):
     from app.models import AuditEntry, TimelineEvent
 

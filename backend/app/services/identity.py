@@ -92,6 +92,10 @@ def load_database_users() -> None:
 
     with SessionLocal() as db:
         rows = list(db.scalars(select(StaffUser).where(StaffUser.is_active.is_(True))))
+    # A fixed order, not the table's: the starter staff in their usual order, then the rest by name.
+    # It is the order /api/users shows, and it decides which of two same-role staff gets that role's tasks.
+    starter = {user.id: index for index, user in enumerate(STARTER_USERS)}
+    rows.sort(key=lambda row: (starter.get(row.id, len(starter)), row.display_name, row.id))
     loaded = [
         User(row.id, row.display_name, row.role, _home_for(row.role))
         for row in rows
