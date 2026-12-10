@@ -262,8 +262,8 @@ async def submit_transcription(
     db: Session,
     *,
     audio_id: str,
-    patient_id: str,
-    encounter_id: str,
+    patient_id: str | None,  # None only for an intake recording in the clinical schema (it has intake_id)
+    encounter_id: str | None,
     feature: str,
     filename: str,
     content_type: str,

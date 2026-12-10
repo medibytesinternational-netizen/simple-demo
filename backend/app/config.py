@@ -63,7 +63,6 @@ class Settings:
     database_pool_size: int = _positive_int(os.getenv("DATABASE_POOL_SIZE"), 5)
     database_max_overflow: int = _positive_int(os.getenv("DATABASE_MAX_OVERFLOW"), 10)
     tenant_id: str = os.getenv("TENANT_ID", "demo_hospital")
-    tenant_timezone: str = os.getenv("TENANT_TIMEZONE", "Asia/Kolkata")
     clinical_pg_schema: bool = _bool(
         os.getenv("CLINICAL_PG_SCHEMA", str(_database_url().startswith("postgresql+psycopg://")))
     )

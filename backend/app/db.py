@@ -6,10 +6,10 @@ from sqlalchemy import Column, DateTime as SQLDateTime, String, Text, create_eng
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.types import TypeDecorator
-from zoneinfo import ZoneInfo
 
 from . import clock
 from .config import settings
+from .dates import HOSPITAL_TIMEZONE
 
 
 def utcnow() -> datetime:
@@ -35,7 +35,11 @@ TextArrayType = ARRAY(Text()).with_variant(SQLJSON(), "sqlite")
 
 
 class ClinicalDateTime(TypeDecorator):
-    """Store an instant in PostgreSQL and present it in the configured tenant wall time."""
+    """Store an instant in PostgreSQL and present it in hospital wall time.
+
+    The app's naive datetimes are hospital wall times (dates.HOSPITAL_TIMEZONE, which the frontend
+    also uses), so that zone, and no separate setting, decides what instant a naive value is.
+    """
 
     impl = SQLDateTime(timezone=True)
     cache_ok = True
@@ -45,15 +49,14 @@ class ClinicalDateTime(TypeDecorator):
             return None
         if dialect.name != "postgresql":
             return value
-        zone = ZoneInfo(settings.tenant_timezone)
         if value.tzinfo is None:
-            return value.replace(tzinfo=zone)
-        return value.astimezone(zone)
+            return value.replace(tzinfo=HOSPITAL_TIMEZONE)
+        return value.astimezone(HOSPITAL_TIMEZONE)
 
     def process_result_value(self, value, dialect):
         if value is None or dialect.name != "postgresql" or value.tzinfo is None:
             return value
-        return value.astimezone(ZoneInfo(settings.tenant_timezone)).replace(tzinfo=None)
+        return value.astimezone(HOSPITAL_TIMEZONE).replace(tzinfo=None)
 
 
 DateTimeType = ClinicalDateTime()
@@ -71,12 +74,15 @@ class RelativeFilePath(TypeDecorator):
         if dialect.name != "postgresql" or not settings.clinical_pg_schema:
             return value
         candidate = Path(value)
-        if candidate.is_absolute():
-            uploads_root = settings.uploads_dir.resolve()
-            try:
-                candidate = candidate.resolve(strict=False).relative_to(uploads_root)
-            except ValueError:
-                raise ValueError("Uploaded file path must stay inside UPLOADS_DIR") from None
+        uploads_root = settings.uploads_dir.resolve()
+        # Resolve relative values too: with a relative UPLOADS_DIR the app builds paths like
+        # "uploads/x.pdf", which must be stored as "x.pdf" or they read back doubled.
+        resolved = candidate.resolve(strict=False)
+        if resolved.is_relative_to(uploads_root):
+            candidate = resolved.relative_to(uploads_root)
+        elif candidate.is_absolute():
+            raise ValueError("Uploaded file path must stay inside UPLOADS_DIR")
+        # Otherwise it is already relative to UPLOADS_DIR (for example a value read back and saved again).
         relative = PurePosixPath(candidate.as_posix())
         if relative.is_absolute() or any(part in {"", ".", ".."} for part in relative.parts):
             raise ValueError("Uploaded file path must be a safe relative path")
@@ -209,20 +215,26 @@ def init_db() -> None:
 
     if settings.clinical_pg_schema:
         from .db_migrations import upgrade_clinical_schema
-
-        upgrade_clinical_schema()
-        with engine.begin() as connection:
-            connection.execute(
-                text("""
-                    INSERT INTO tenants (id, name, timezone, environment)
-                    VALUES (:tenant_id, 'MediBytes Demo Hospital', 'Asia/Kolkata', 'demo')
-                    ON CONFLICT (id) DO NOTHING
-                """),
-                {"tenant_id": settings.tenant_id},
-            )
         from .services import identity
 
-        identity.seed_database_users()
+        # Every worker runs this at startup. A session-level advisory lock, held on its own connection,
+        # makes them take turns: the first migrates and seeds, the rest then find nothing to do.
+        with engine.connect() as lock:
+            lock.execute(text("SELECT pg_advisory_lock(hashtext('medibytes.init_db'))"))
+            try:
+                upgrade_clinical_schema()
+                with engine.begin() as connection:
+                    connection.execute(
+                        text("""
+                            INSERT INTO tenants (id, name, timezone, environment)
+                            VALUES (:tenant_id, 'MediBytes Demo Hospital', :timezone, 'demo')
+                            ON CONFLICT (id) DO NOTHING
+                        """),
+                        {"tenant_id": settings.tenant_id, "timezone": HOSPITAL_TIMEZONE.key},
+                    )
+                identity.seed_database_users()
+            finally:
+                lock.execute(text("SELECT pg_advisory_unlock(hashtext('medibytes.init_db'))"))
         identity.load_database_users()
         return
 

@@ -13,6 +13,7 @@ _BACKEND_DIR = Path(__file__).resolve().parents[1]
 def upgrade_clinical_schema() -> None:
     """Apply the clinical schema through Alembic from the backend directory."""
     config = Config(str(_BACKEND_DIR / "alembic.ini"))
+    config.attributes["configure_logger"] = False  # keep the app's logging; see alembic/env.py
     command.upgrade(config, "head")
 
 

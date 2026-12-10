@@ -38,6 +38,7 @@ USERS = [
 ]
 ROLE_LABELS = {"doctor": "Admin", "senior_doctor": "Senior doctor", "junior_doctor": "Junior doctor", "nurse": "Nurse"}
 TASK_ROLES = ("senior_doctor", "junior_doctor", "nurse")
+STARTER_USERS = tuple(USERS)  # the seed list; USERS itself is replaced from the users table in clinical mode
 DIRECTORY = {user.id: user for user in USERS}
 TASK_ASSIGNEES = {user.role: user for user in USERS if user.role in TASK_ROLES}
 DEFAULT_USER_ID = "u_meera"
@@ -63,25 +64,20 @@ def seed_database_users() -> None:
     from ..db import SessionLocal
     from ..models import StaffUser
 
-    rows = [*USERS, *SYSTEM_ACTORS.values()]
+    # The starter list, not the in-process directory: load_database_users replaces USERS with the table.
+    rows = [*STARTER_USERS, *SYSTEM_ACTORS.values()]
     with SessionLocal() as db:
         for person in rows:
-            current = db.get(StaffUser, person.id)
-            if current is None:
-                current = StaffUser(
+            # Insert only: an existing row is the admin's (deactivated, renamed or re-roled) and is kept.
+            if db.get(StaffUser, person.id) is None:
+                db.add(StaffUser(
                     tenant_id=settings.tenant_id,
                     id=person.id,
                     display_name=person.name,
                     role=person.role,
                     is_person=person.role != SYSTEM_ROLE,
                     is_active=True,
-                )
-                db.add(current)
-            else:
-                current.display_name = person.name
-                current.role = person.role
-                current.is_person = person.role != SYSTEM_ROLE
-                current.is_active = True
+                ))
         db.commit()
 
 

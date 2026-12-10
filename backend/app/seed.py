@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete
+from sqlalchemy import delete, text
 from sqlalchemy.orm import Session
 
 from .services.identity import acting_name
@@ -54,6 +54,8 @@ def _clear(db: Session) -> None:
         db.execute(delete(model))
     for model in RESETTABLE:
         db.execute(delete(model))
+    if settings.clinical_pg_schema:  # no ORM model: intake rows exist only in the clinical schema
+        db.execute(text("DELETE FROM intake_captures"))
     db.commit()
 
 
@@ -719,19 +721,20 @@ def repair_event_order(db: Session) -> int:
     Only entries the running app timed "now" (occurred_at within a second of created_at, with
     sub-second precision) are moved, and only forward, to just after the app entry before them.
     Seeded history is never touched. Dated entries (a lab's collection
-    date, a report's date) keep their date. Uses each database's physical row order as its local
-    insertion order: SQLite rowid or PostgreSQL ctid. Returns entries moved.
+    date, a report's date) keep their date. Uses SQLite's insertion order (rowid). Returns entries moved.
+
+    SQLite only. PostgreSQL has no insertion-order key here: a row's ctid moves on every UPDATE and
+    deleted space is reused, so ordering by it can move correctly timed entries. In the clinical
+    schema timeline events are also write-once, so the UPDATE would be refused and stop startup.
     """
     from datetime import timedelta
 
     from sqlalchemy import text
 
-    dialect = db.get_bind().dialect.name
-    order_key = {"sqlite": "rowid", "postgresql": "ctid"}.get(dialect)
-    if order_key is None:
+    if db.get_bind().dialect.name != "sqlite":
         return 0
     rows = db.execute(text(
-        f"SELECT id, patient_id, occurred_at, created_at FROM timeline_events ORDER BY patient_id, {order_key}"
+        "SELECT id, patient_id, occurred_at, created_at FROM timeline_events ORDER BY patient_id, rowid"
     )).all()
     moved = 0
     latest: dict[str, datetime] = {}
@@ -788,6 +791,12 @@ def purge_patients_except(db: Session, keep: set[str]) -> list[str]:
     for table in Base.metadata.sorted_tables:
         if "patient_id" in table.c:
             db.execute(delete(table).where(table.c.patient_id.in_(gone)))
+    if settings.clinical_pg_schema:
+        # The same rule as the intake folders above: captures never attached, or attached to a removed
+        # patient, go with the transcription jobs that point at them (those jobs have no patient_id).
+        doomed = "SELECT id FROM intake_captures WHERE patient_id IS NULL OR patient_id = ANY(:gone)"
+        db.execute(text(f"DELETE FROM transcription_jobs WHERE intake_id IN ({doomed})"), {"gone": gone})
+        db.execute(text(f"DELETE FROM intake_captures WHERE id IN ({doomed})"), {"gone": gone})
     db.execute(delete(Patient).where(Patient.id.in_(gone)))
     db.commit()
     return gone

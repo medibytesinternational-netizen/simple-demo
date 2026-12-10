@@ -12,6 +12,7 @@ from ..services.identity import require
 from ..services.identity import acting_name
 from ..models import (
     Alert,
+    TimelineEvent,
 )
 from ..services.timeline import (
     add_audit,
@@ -43,6 +44,17 @@ def review_lab(event_id: str, db: Session = Depends(get_db)):
         raise HTTPException(400, "Event is not a laboratory result")
     before = dict(event.payload or {})
     if settings.clinical_pg_schema:
+        # Events are write-once, so a review is its own event; review events are permanent too, so
+        # an already-reviewed result is answered as it is, without a second event or audit entry.
+        already = db.scalar(
+            select(TimelineEvent.id).where(
+                TimelineEvent.patient_id == event.patient_id,
+                TimelineEvent.type == "result_review",
+                TimelineEvent.payload["reviewed_event_id"].as_string() == event.id,
+            ).limit(1)
+        )
+        if already:
+            return {"event": {**event_to_dict(event), "payload": {**before, "review_status": "reviewed"}}}
         add_event(
             db,
             patient_id=event.patient_id,
@@ -69,7 +81,7 @@ def review_lab(event_id: str, db: Session = Depends(get_db)):
         event.id,
         event.patient_id,
         before=before,
-        after=event.payload,
+        after=reviewed_event["payload"],  # the stored lab payload is unchanged in clinical mode
     )
     # Only this lab's alert: key rule:R3:<lab name> (or its per-patient variant) with this result as evidence.
     r3_key = f"rule:R3:{str(before.get('name', '')).lower()}"

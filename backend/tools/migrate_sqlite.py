@@ -240,6 +240,12 @@ def _require_empty_target(database_url: str) -> None:
             version = cursor.fetchone()
             if not version or version[0] != "0007_views":
                 raise RuntimeError("target must be at Alembic revision 0007_views before importing")
+            # Row-level security (FORCE, so the table owner too) hides every other tenant's rows from the
+            # counts below, which then all read 0. tenants has no RLS and every tenant row references it.
+            cursor.execute("SELECT id FROM tenants ORDER BY id LIMIT 5")
+            existing = [row[0] for row in cursor.fetchall()]
+            if existing:
+                raise RuntimeError(f"target already holds tenant(s) {', '.join(existing)}; refusing to import into a used database")
             cursor.execute("""
                 SELECT table_name FROM information_schema.tables
                 WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
@@ -264,10 +270,13 @@ def migrate(source: Path, database_url: str, uploads_dir: Path, tenant: str, rep
         _require_empty_target(database_url)
 
     world = read_sqlite_snapshot(source.resolve())
-    orphans = _orphan_report(world)
     files = _normalize_paths(world, uploads_dir.resolve())
+    # After _normalize_paths, which loads intake_captures (patient_id from meta.json attached_to): those
+    # rows must be checked too, or a missing patient only shows up as an unexplained FK error at COMMIT.
+    orphans = _orphan_report(world)
     reconciliation = _reconciliation(world, files)
     reconciliation["orphans"] = orphans
+    report_path.parent.mkdir(parents=True, exist_ok=True)
     if orphans:
         report_path.write_text(json.dumps(reconciliation, indent=2), encoding="utf-8")
         raise RuntimeError(f"found {len(orphans)} orphan references; report written to {report_path}")
@@ -284,7 +293,6 @@ def migrate(source: Path, database_url: str, uploads_dir: Path, tenant: str, rep
     reconciliation["source"] = str(source.resolve())
     reconciliation["target"] = database_url.split("@")[-1]
     reconciliation["dry_run"] = dry_run
-    report_path.parent.mkdir(parents=True, exist_ok=True)
     if dry_run:
         report_path.write_text(json.dumps(reconciliation, indent=2), encoding="utf-8")
         return reconciliation

@@ -274,6 +274,42 @@ def test_intake_recording_is_sorted_into_sections_and_becomes_an_opd_draft_after
     assert signed.json()["event"]["document_id"]
 
 
+def test_an_intake_recording_keeps_patient_keys_real_in_the_clinical_schema(client, monkeypatch):
+    """Before registration the job has no patient: patient_id NULL and an intake_captures row, never a
+    placeholder id the patients foreign key would refuse. Removing the patient removes both."""
+    from sqlalchemy import text
+
+    from app.config import settings
+    from app.db import SessionLocal
+    from app.seed import purge_patients_except
+
+    if not settings.clinical_pg_schema:
+        pytest.skip("clinical PostgreSQL schema only")
+    fake = FakeMediBytesHTTP().install(monkeypatch)
+    sent = client.post("/api/intake/audio", files={"file": ("visit.webm", b"abc", "audio/webm")}, data={"consent": "true"})
+    assert sent.status_code == 200, sent.text
+    intake_id = sent.json()["intake_id"]
+    fake.set_success(next(iter(fake.jobs)), "My name is Arjun Menon. I am 45 years old. Cough for two weeks.")
+    assert client.get(f"/api/intake/{intake_id}").json()["status"] == "ready"
+    job_sql = text("SELECT patient_id, encounter_id FROM transcription_jobs WHERE intake_id = :id")
+    capture_sql = text("SELECT patient_id, status, path, consent_by FROM intake_captures WHERE id = :id")
+    with SessionLocal() as db:
+        assert tuple(db.execute(job_sql, {"id": intake_id}).one()) == (None, None)
+        patient_id, status, path, consent_by = db.execute(capture_sql, {"id": intake_id}).one()
+        assert (patient_id, status, consent_by) == (None, "pending", "Dr. Meera Shah")
+        assert path.startswith(f"intake/{intake_id}/")  # relative to UPLOADS_DIR
+
+    reg = client.post("/api/patients", json={"name": "Arjun Menon", "age": 45, "sex": "Male", "no_known_allergies": True,
+                                             "intake_ids": [intake_id]})
+    assert reg.status_code == 200, reg.text
+    pid = reg.json()["patient"]["id"]
+    with SessionLocal() as db:
+        assert tuple(db.execute(capture_sql, {"id": intake_id}).one())[:2] == (pid, "used")
+        assert purge_patients_except(db, {"pat_ravi"}) == [pid]
+        assert db.execute(capture_sql, {"id": intake_id}).first() is None
+        assert db.execute(job_sql, {"id": intake_id}).first() is None
+
+
 def test_a_signed_note_can_be_edited_and_resigned_which_updates_the_timeline(client):
     pid = _register(client)["patient"]["id"]
     h = _as(pid)
@@ -357,13 +393,11 @@ def test_order_repair_fixes_restart_times_and_never_touches_seeded_history(clien
     _sign_consult(client, pid)
     db = SessionLocal()
     try:
+        if db.get_bind().dialect.name != "sqlite":
+            pytest.skip("the repair relies on SQLite's rowid insertion order; see the PostgreSQL test below")
         seeded = {e.id: (e.occurred_at, e.created_at) for e in db.scalars(select(TimelineEvent).where(TimelineEvent.patient_id == "pat_ravi"))}
-        order_key = {"sqlite": "rowid", "postgresql": "ctid"}[db.get_bind().dialect.name]
         last_id = db.scalar(
-            text(
-                f"SELECT id FROM timeline_events WHERE patient_id = :patient_id "
-                f"ORDER BY {order_key} DESC LIMIT 1"
-            ),
+            text("SELECT id FROM timeline_events WHERE patient_id = :patient_id ORDER BY rowid DESC LIMIT 1"),
             {"patient_id": pid},
         )
         last = db.get(TimelineEvent, last_id)
@@ -383,6 +417,36 @@ def test_order_repair_fixes_restart_times_and_never_touches_seeded_history(clien
         assert repair_event_order(db) == 0
     finally:
         db.close()
+
+
+def test_order_repair_never_rewrites_events_on_postgresql(client):
+    """PostgreSQL has no insertion-order key (ctid moves on UPDATE), and clinical events are write-once:
+    the repair must leave every event as it is, and must not raise."""
+    from datetime import timedelta
+
+    from sqlalchemy import select
+
+    from app.db import SessionLocal
+    from app.models import TimelineEvent
+    from app.seed import repair_event_order
+
+    pid = _register(client)["patient"]["id"]
+    _sign_consult(client, pid)
+    with SessionLocal() as db:
+        if db.get_bind().dialect.name != "postgresql":
+            pytest.skip("PostgreSQL only")
+        latest = max(e.created_at for e in db.scalars(select(TimelineEvent).where(TimelineEvent.patient_id == pid)))
+        # Saved last but stamped an hour earlier with sub-second precision: what a clock restart leaves,
+        # and exactly what the repair would try to UPDATE (refused for write-once clinical events).
+        stamped = (latest - timedelta(hours=1)).replace(microsecond=123456)
+        db.add(TimelineEvent(id=f"evt_restart_{pid}", patient_id=pid, type="note", title="Restart-stamped entry",
+                             payload={}, source="test", author_type="system", author_name="test",
+                             status="approved", occurred_at=stamped, created_at=stamped))
+        db.commit()
+        before = {e.id: (e.occurred_at, e.created_at) for e in db.scalars(select(TimelineEvent).where(TimelineEvent.patient_id == pid))}
+        assert repair_event_order(db) == 0
+        after = {e.id: (e.occurred_at, e.created_at) for e in db.scalars(select(TimelineEvent).where(TimelineEvent.patient_id == pid))}
+        assert after == before
 
 
 def test_purge_keeps_ravi_and_removes_everyone_else_with_their_files(client):

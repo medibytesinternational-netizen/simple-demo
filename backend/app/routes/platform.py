@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import re
 
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from ..db import get_db, utcnow
 from ..models import Encounter, Patient
 from ..config import settings
+from ..dates import HOSPITAL_TIMEZONE
 from ..services import credits, intake
 from ..services.context import create_transcript_event
 from ..services.drafts import create_draft
@@ -248,12 +250,17 @@ async def intake_audio(file: UploadFile = File(...), consent: bool = Form(False)
         consent_by=acting_name(), consent_at=utcnow().isoformat(),
     )
     audio_id = safe_audio_id(meta["id"])
+    # No patient exists yet. The clinical schema keeps patient keys real: the job has no patient and
+    # points at its intake_captures row instead (committed with the job). SQLite keeps its placeholder.
+    clinical = settings.clinical_pg_schema
+    if clinical:
+        _record_intake_capture(db, meta)
     try:
         job = await submit_transcription(
             db,
             audio_id=audio_id,
-            patient_id=f"intake:{meta['id']}",
-            encounter_id="",
+            patient_id=None if clinical else f"intake:{meta['id']}",
+            encounter_id=None if clinical else "",
             feature="F1",
             filename=meta["filename"],
             content_type=meta["mime"],
@@ -303,6 +310,28 @@ async def intake_status(intake_id: str, db: Session = Depends(get_db)):
     return _intake_out(meta)
 
 
+def _record_intake_capture(db: Session, meta: dict) -> None:
+    """Clinical schema: the capture as an intake_captures row, which a transcription job may reference
+    before the patient exists. shortcut: the row records only creation and use; meta.json keeps the live
+    status (running, ready, failed) until intake itself moves into the table."""
+    consent_at = meta.get("consent_at")
+    db.execute(
+        text("""
+            INSERT INTO intake_captures (tenant_id, id, kind, filename, mime, path, consent_by, consent_at)
+            VALUES (:tenant_id, :id, :kind, :filename, :mime, :path, :consent_by, :consent_at)
+        """),
+        {
+            "tenant_id": settings.tenant_id, "id": meta["id"], "kind": meta["kind"],
+            "filename": meta.get("filename"), "mime": meta.get("mime"),
+            # Relative to UPLOADS_DIR, like every stored path in the clinical schema.
+            "path": Path(meta["path"]).resolve().relative_to(settings.uploads_dir.resolve()).as_posix(),
+            "consent_by": meta.get("consent_by"),
+            # meta.json holds hospital wall time; a bare string would be read in the session's zone.
+            "consent_at": datetime.fromisoformat(consent_at).replace(tzinfo=HOSPITAL_TIMEZONE) if consent_at else None,
+        },
+    )
+
+
 def _attach_intake(db: Session, patient: Patient, encounter: Encounter, intake_id: str) -> dict:
     """Give the new patient what was captured at intake."""
     meta = intake.load(intake_id)
@@ -344,6 +373,11 @@ def _attach_intake(db: Session, patient: Patient, encounter: Encounter, intake_i
         job.draft_id = draft.id
         out = {"intake_id": intake_id, "kind": "audio", "draft_id": draft.id}
     meta["attached_to"] = patient.id
+    if settings.clinical_pg_schema:  # a document capture has no row; the UPDATE then changes nothing
+        db.execute(
+            text("UPDATE intake_captures SET patient_id = :patient_id, status = 'used' WHERE tenant_id = :tenant_id AND id = :id"),
+            {"patient_id": patient.id, "tenant_id": settings.tenant_id, "id": intake_id},
+        )
     intake.save(meta)
     add_audit(db, "intake_attached", "intake", intake_id, patient.id, after=out)
     return out
