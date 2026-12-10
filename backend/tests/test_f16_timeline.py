@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from app.db import SessionLocal
-from app.models import TimelineEvent
+from app.models import Patient, TimelineEvent
 from tests.helpers import ASTHMA, generate_note, inject_event
 
 RAVI = "/api/patients/pat_ravi/timeline"
@@ -153,6 +153,15 @@ def test_every_event_has_who_when_and_source(client):
 
 def test_another_patients_events_never_appear(client):
     mine = inject_event(type="progress_note", title="Ravi only", occurred_at=BASE, source="human")
+    db = SessionLocal()
+    try:
+        db.add(Patient(
+            id="pat_anita", mrn="MB-1002", name="Anita Test", age=40, sex="Female",
+            allergies=[], problems=[],
+        ))
+        db.commit()
+    finally:
+        db.close()
     theirs = inject_event(patient_id="pat_anita", encounter_id=None, type="progress_note", title="Anita only", occurred_at=BASE, source="human")
     for header in ({}, {"X-Patient-Id": "pat_ravi"}):
         ravi = _timeline(client, headers=header)
