@@ -11,7 +11,7 @@ Synthetic data only. Not for clinical use. No claim is submitted and nothing is 
 - **Model** — OpenAI `gpt-4o` or Hugging Face Inference Providers, with a deterministic cached mode when no model key is present
 - **Transcription** — MediBytes Transcription API, consent-gated and asynchronous
 
-Most screens work without external credentials using deterministic cached drafts. Voice capture needs the MediBytes audio job API (`MEDIBYTES_BASE_URL`); it returns a raw transcript, which this app turns into each screen's draft with its existing LLM layer or cached rules.
+Most screens work without external credentials using deterministic cached drafts. Voice capture requires the MediBytes API base URL and an authorized bearer key in `MEDIBYTES_BASE_URL` and `MEDIBYTES_API_KEY`; the server keeps the key out of browser requests and uses it to upload audio and poll for a transcript.
 
 ## Quick start
 
@@ -59,6 +59,7 @@ OPENAI_API_KEY=sk-...
 OPENAI_MODEL=gpt-4o
 LLM_MODE=auto
 MEDIBYTES_BASE_URL=https://product-production-b091.up.railway.app
+MEDIBYTES_API_KEY=your-authorized-key
 MEDIBYTES_TIMEOUT_SECONDS=120
 ```
 
@@ -73,12 +74,15 @@ OPENAI_API_KEY=sk-...
 OPENAI_MODEL=gpt-4o
 LLM_MODE=auto
 MEDIBYTES_BASE_URL=https://product-production-b091.up.railway.app
+MEDIBYTES_API_KEY=your-authorized-key
 MEDIBYTES_TIMEOUT_SECONDS=120
 ```
 
-`LLM_MODE=auto` uses live GPT-4o when a key is present, otherwise cached drafts. Set `LLM_MODE=cached` to force deterministic drafts even with a key. Audio transcription uses the MediBytes audio job API at `MEDIBYTES_BASE_URL`. The backend uploads one file to `POST /api/audio/jobs`, then polls `GET /api/audio/jobs/{job_id}` until the job is `completed` and reads the raw `transcript`. The service has no API key and no callback, so there is nothing to configure beyond the URL, and nothing is pushed to the app. The server-assigned `job_id` is stored against the app's own `audio_id`.
+`LLM_MODE=auto` uses live GPT-4o when a key is present, otherwise cached drafts. Set `LLM_MODE=cached` to force deterministic drafts even with a key. MediBytes requires `Authorization: Bearer <key>` on every route except its health check. Set `MEDIBYTES_API_KEY` to a key issued by the MediBytes administrator; the MediBytes Railway service validates it against its server-side `MEDIBYTES_API_KEYS` setting. Keep the key in the ignored `backend/.env` or the app's secret environment settings, never in source control.
 
-MediBytes job states map onto the app's four: `receiving` and `queued` show as queued; `validating`, `diagnosing`, `routing` and `transcribing` show as running; `completed` is succeeded; `failed`, `cancelled` and `discarded` (almost no speech found) are failed, with a plain-language reason from the job's `error_code`.
+Audio is uploaded as multipart field `file` to `POST /api/v1/transcriptions`. The service returns `202` with a `job_id`, which the backend polls at `GET /api/v1/transcriptions/{job_id}`. Statuses are `queued`, `running`, `succeeded` and `failed`; on success the backend reads `transcript`, and on failure it shows `error`. A full queue returns `429`. The server-assigned `job_id` is stored against the app's own `audio_id`.
+
+The API's `queued` and `running` statuses map directly to the app's local states. `succeeded` saves the transcript and creates the note; `failed` stores the API's error message and allows the recording to be retried.
 
 Limits enforced by MediBytes, and checked here before the upload where possible: `.wav .flac .mp3 .m4a .ogg .webm` only (`.mp4` and `.aac` are refused), at most 25 MB, and between 0.25 seconds and 2 minutes of audio. Longer consultations come back as "longer than 2 minutes" and must be recorded in parts. The 2-minute limit cannot be checked locally, so it is reported after the upload.
 
@@ -86,7 +90,7 @@ MediBytes returns plain text only, so the app sorts the transcript into the six 
 
 The raw transcript, the sorted note and `needs_review` are stored with the job and the encounter's transcript event, and each screen's report is built from the note with the same template step as before (live LLM, or cached rules without a key). Fields the note cannot support, such as an admission ward or a referral unit chief, stay empty for clinician completion. OPD, admission, ward-round, progress-note, referral and intake audio share the same backend client. Speech recognition can mishear words that reverse meaning, such as "denies" or drug names, so every draft stays unapproved until a clinician reviews it. For new-patient intake, details the patient states aloud (name, age, allergies) pre-fill the registration form, and the OPD draft is created once the patient is registered.
 
-The MediBytes audio job API has no authentication: anyone with its address can upload audio, and anyone with a `job_id` can read that job's transcript. Do not send real patient audio to it until it is protected.
+The MediBytes API requires a bearer key, which this backend sends only from the server. Use a key issued for this service and configure it through secret settings; the key itself is never returned to the browser or included in logs.
 
 Clinical timestamps use the hospital timezone (`Asia/Kolkata`). API timestamps without an offset are treated as hospital wall-clock times; timestamps with an offset are normalized to that timezone before storage and display. Date-only values stay dates and are not shifted through UTC.
 
