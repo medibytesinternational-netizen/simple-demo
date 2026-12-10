@@ -2,6 +2,8 @@ name: CI
 
 on:
   push:
+    branches:
+      - main
   pull_request:
 
 jobs:
@@ -65,6 +67,7 @@ jobs:
           PGPASSWORD: postgres
           DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/clinical_migrations
         run: |
+          mkdir -p "$RUNNER_TEMP/clinical-seed" "$RUNNER_TEMP/clinical-coverage"
           createdb clinical_seed
           createdb clinical_coverage
           createdb clinical_migrations

@@ -347,7 +347,7 @@ def test_the_clock_carries_on_after_a_restart_instead_of_going_back():
 def test_order_repair_fixes_restart_times_and_never_touches_seeded_history(client):
     from datetime import timedelta
 
-    from sqlalchemy import select
+    from sqlalchemy import select, text
 
     from app.db import SessionLocal
     from app.models import TimelineEvent
@@ -358,8 +358,17 @@ def test_order_repair_fixes_restart_times_and_never_touches_seeded_history(clien
     db = SessionLocal()
     try:
         seeded = {e.id: (e.occurred_at, e.created_at) for e in db.scalars(select(TimelineEvent).where(TimelineEvent.patient_id == "pat_ravi"))}
+        order_key = {"sqlite": "rowid", "postgresql": "ctid"}[db.get_bind().dialect.name]
+        last_id = db.scalar(
+            text(
+                f"SELECT id FROM timeline_events WHERE patient_id = :patient_id "
+                f"ORDER BY {order_key} DESC LIMIT 1"
+            ),
+            {"patient_id": pid},
+        )
+        last = db.get(TimelineEvent, last_id)
+        assert last is not None
         mine = list(db.scalars(select(TimelineEvent).where(TimelineEvent.patient_id == pid)))
-        last = max(mine, key=lambda e: e.created_at)
         # As if the last entry was saved after a restart sent the clock back an hour.
         back = last.created_at - timedelta(hours=1)
         last.occurred_at = last.created_at = back
