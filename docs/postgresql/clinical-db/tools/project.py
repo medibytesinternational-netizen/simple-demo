@@ -151,6 +151,8 @@ def relative_path(path):
 def copy_row(table, row, tenant):
     out = {"tenant_id": tenant}
     for col, value in row.items():
+        if col == "tenant_id":
+            continue
         if col.endswith("_at"):
             value = ts(value)
         out[col] = value

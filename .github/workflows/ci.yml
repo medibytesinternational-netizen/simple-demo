@@ -76,7 +76,7 @@ jobs:
           psql -v ON_ERROR_STOP=1 -d clinical_seed -f ../docs/postgresql/clinical-db/schema.sql -f ../docs/postgresql/clinical-db/queries.sql -f "$RUNNER_TEMP/clinical-seed/load.sql" -f ../docs/postgresql/clinical-db/verify.sql
           python ../docs/postgresql/clinical-db/tools/project.py --capture "$RUNNER_TEMP/medibytes-capture/final.json" > "$RUNNER_TEMP/clinical-coverage/load.sql"
           psql -v ON_ERROR_STOP=1 -d clinical_coverage -f ../docs/postgresql/clinical-db/schema.sql -f ../docs/postgresql/clinical-db/queries.sql
-          psql -d clinical_coverage -f "$RUNNER_TEMP/clinical-coverage/load.sql"
+          psql -v ON_ERROR_STOP=1 -d clinical_coverage -f "$RUNNER_TEMP/clinical-coverage/load.sql"
           psql -v ON_ERROR_STOP=1 -v tests=750 -d clinical_coverage -f ../docs/postgresql/clinical-db/coverage.sql
           python ../docs/postgresql/clinical-db/tools/coverage.py .
           alembic upgrade head
