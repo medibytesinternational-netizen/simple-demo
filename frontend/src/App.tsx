@@ -1,6 +1,7 @@
 import { lazy, Suspense } from "react";
-import { Outlet, Route, Routes } from "react-router-dom";
+import { Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { Shell } from "./components/Shell";
+import { PageErrorBoundary } from "./components/PageErrorBoundary";
 import { RoleHome } from "./components/Chrome";
 
 // Each page loads on first visit, keeping the main bundle small.
@@ -19,10 +20,12 @@ const ProgressPage = lazy(() => import("./pages/Progress").then((m) => ({ defaul
 const NewPatientPage = lazy(() => import("./pages/NewPatient").then((m) => ({ default: m.NewPatientPage })));
 
 export default function App() {
+  const location = useLocation();
   return (
     <Routes>
       <Route element={<Shell />}>
-        <Route element={<Suspense fallback={<div className="page" role="status"><span className="spinner" /></div>}><Outlet /></Suspense>}>
+        {/* Keyed by path: a page that failed to load is forgotten when another page opens. */}
+        <Route element={<PageErrorBoundary key={location.pathname}><Suspense fallback={<div className="page" role="status"><span className="spinner" /></div>}><Outlet /></Suspense></PageErrorBoundary>}>
           <Route index element={<RoleHome />} />
           <Route path="/patient" element={<PatientOverviewPage />} />
           <Route path="/timeline" element={<TimelinePage />} />
