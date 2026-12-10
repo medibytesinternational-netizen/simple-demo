@@ -18,7 +18,7 @@ from ..models_ext.s17_integration import IntegrationSync
 from ..services.identity import User
 from ..services.rules import evaluate_rules
 from ..services.timeline import add_audit, add_event, get_state, new_id
-from .fhir import bundle_to_events, source_label
+from .fhir import bundle_to_events, parse_time, source_label
 
 
 def _version_number(value: Any) -> int | None:
@@ -116,6 +116,16 @@ def ingest_bundle(
                                     "reason": "already received at this version or newer"})
                     continue
                 supersedes = max(existing, key=lambda e: (e.occurred_at, e.created_at))  # the current copy
+                # Task 7: when the version ids cannot be compared as numbers, meta.lastUpdated orders them; a copy
+                # older than the stored one is skipped. Both times are naive hospital time (parse_time); if either
+                # is missing, the copy is still accepted as a correction, as before.
+                stored_at = parse_time((supersedes.payload or {}).get("external_last_updated"))
+                incoming_at = item.get("last_updated")
+                numeric = new_version is not None and bool(numbers)
+                if not numeric and stored_at and incoming_at and incoming_at < stored_at:
+                    skipped.append({"resource": item["resource"], "outcome": "skipped",
+                                    "reason": "older than the copy already received"})
+                    continue
             occurred = item["occurred_at"] or utcnow()
             if supersedes is not None:
                 occurred = max(occurred, supersedes.occurred_at + timedelta(seconds=1))

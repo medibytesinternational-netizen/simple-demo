@@ -189,6 +189,39 @@ def test_a_resend_or_an_older_copy_is_skipped(client, first, again):
     assert (result["created"], result["skipped"]) == (0, 1)
 
 
+T = "2026-10-20T"
+
+
+@pytest.mark.parametrize("first, second, kept", [
+    # Each copy is (versionId, meta.lastUpdated, value); kept is the value current afterwards.
+    (("v-b7", T + "10:05:00+05:30", 6.8), ("v-a1", T + "10:00:00+05:30", 2.1), 6.8),  # older opaque copy: skipped
+    (("v-b7", T + "04:40:00Z", 6.8), ("v-a1", T + "10:05:00+05:30", 2.1), 6.8),  # 04:40Z is 10:10 here: skipped
+    (("v-a1", T + "10:00:00+05:30", 2.1), ("v-b7", T + "10:05:00+05:30", 6.8), 6.8),  # newer opaque copy: kept
+    (("v-b7", T + "10:05:00+05:30", 6.8), ("v-a1", T + "04:40:00Z", 2.1), 2.1),  # 04:40Z is 10:10 here: newer
+    (("v-b7", T + "10:05:00+05:30", 6.8), ("v-a1", T + "10:05:00+05:30", 2.1), 2.1),  # same time is not older
+    (("v-b7", None, 6.8), ("v-a1", T + "10:00:00+05:30", 2.1), 2.1),  # stored copy has no time: accepted
+    (("v-b7", T + "10:05:00+05:30", 6.8), ("v-a1", None, 2.1), 2.1),  # incoming copy has no time: accepted
+    (("v-b7", T + "10:05:00+05:30", 6.8), ("v-a1", "not a time", 2.1), 2.1),  # unreadable time counts as none
+    (("1", T + "10:05:00+05:30", 2.1), ("2", T + "10:00:00+05:30", 6.8), 6.8),  # numeric ids: the number decides
+])
+def test_an_opaque_version_older_than_the_stored_copy_is_skipped(client, first, second, kept):
+    from .test_s17_integration import fhir_events, ingest
+
+    def copy(version, updated, value):
+        resource = _potassium(version, value)
+        if updated is not None:
+            resource["meta"]["lastUpdated"] = updated
+        return resource
+
+    assert ingest(client, copy(*first)).json()["created"] == 1
+    result = ingest(client, copy(*second)).json()
+    stale = kept == first[2]
+    assert (result["created"], result["skipped"]) == ((0, 1) if stale else (1, 0))
+    current = [e for e in fhir_events() if e.payload.get("external_id", "").endswith("Observation/o9")
+               and e.status == "approved"]
+    assert [e.payload["value"] for e in current] == [kept]
+
+
 # ---------- F-05: the real clock is the hospital's wall clock, whatever zone the server runs in ----------
 
 def test_the_real_clock_is_hospital_time_not_server_time(monkeypatch):

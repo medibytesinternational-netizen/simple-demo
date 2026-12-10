@@ -427,7 +427,9 @@ def bundle_to_events(bundle: dict[str, Any], system: str, mrn: str | None = None
                 skipped.append({"resource": label, "reason": reason or "not mapped"})
                 continue
             item.setdefault("effects", {})
-            version = (resource.get("meta") or {}).get("versionId")
+            meta = resource.get("meta") or {}
+            version = meta.get("versionId")
+            updated = parse_time(meta.get("lastUpdated"))  # None when absent or unreadable
             item.update(
                 {
                     "resource": label,
@@ -436,11 +438,13 @@ def bundle_to_events(bundle: dict[str, Any], system: str, mrn: str | None = None
                     "source": source_label(system),
                     "external_id": f"{system}:{kind}/{resource['id']}",
                     "version": str(version) if version is not None else None,
+                    "last_updated": updated,
                 }
             )
             if item["type"]:
                 item["payload"]["external_id"] = item["external_id"]
                 item["payload"]["external_version"] = item["version"]
+                item["payload"]["external_last_updated"] = updated.isoformat() if updated else None
             items.append(item)
         except (AttributeError, TypeError, ValueError, KeyError) as exc:
             errors.append({"resource": label if isinstance(label, str) else "?",
