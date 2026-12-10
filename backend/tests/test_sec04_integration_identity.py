@@ -10,6 +10,7 @@ import inspect
 from dataclasses import replace
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
 from app import config
@@ -19,7 +20,7 @@ from app.main import app
 from app.models import Alert, AuditEntry, Patient, TimelineEvent
 from app.models_ext.s17_integration import IntegrationSync, OutboundMessage
 
-from .helpers import SYSTEM_HEADERS, TEST_INTEGRATION_KEY, TEST_INTEGRATION_KEY_SHA256, api_routes, as_user
+from .helpers import CLIENT_HEADERS, SYSTEM_HEADERS, TEST_INTEGRATION_KEY, TEST_INTEGRATION_KEY_SHA256, api_routes, as_user
 
 FEED = "demo-hms"
 LINK_AUTHOR = "Hospital system link (FHIR)"
@@ -210,6 +211,16 @@ def test_outbox_retry_needs_the_key(client):
     assert response.status_code == 200
     assert response.json()["requeued"] >= 1
     assert _status(message_id) == "queued"
+
+
+@pytest.mark.parametrize("route", [INGEST, RETRY])
+def test_the_link_is_accepted_without_a_session(client, route):
+    """The hospital system holds the key but never a session cookie. The other tests here run signed in,
+    which hid that the session check refused RETRY before the key was ever looked at."""
+    link = TestClient(app, headers=CLIENT_HEADERS)  # no cookie
+    assert link.post(route, json=_body(_lab("s1")), headers=SYSTEM_HEADERS).status_code == 200
+    # Skipping the session check does not skip the key check.
+    assert link.post(route, json=_body(_lab("s2")), headers=_headers(system_key=None)).status_code == 401
 
 
 # ---------------------------------------------------------------- audit identity

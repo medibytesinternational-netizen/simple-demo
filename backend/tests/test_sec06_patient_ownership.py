@@ -276,7 +276,8 @@ NOT_PATIENT_RECORDS = {("GET", "/api/intake/{intake_id}"), ("GET", "/api/audit/{
 def test_every_record_id_route_is_classified():
     found = {
         (method, path)
-        for path, route in api_routes(app) if "{" in path and "{patient_id}" not in path
+        for path, route in api_routes(app)
+        if path.startswith("/api/") and "{" in path and "{patient_id}" not in path  # not the SPA fallback
         for method in route.methods
     }
     assert found == COVERED | ALREADY_OWNED | NOT_PATIENT_RECORDS

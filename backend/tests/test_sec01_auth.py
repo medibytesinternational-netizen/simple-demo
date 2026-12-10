@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 
 from app import background, clock
 from app.db import SessionLocal
-from app.main import PUBLIC_API, app
+from app.main import PUBLIC_API, SYSTEM_KEY_API, app
 from app.models import AuditEntry, TimelineEvent, UserAccount, UserSession
 from app.scripts import users as users_cli
 from app.services import auth, identity, progress
@@ -65,7 +65,7 @@ def _api_routes():
     # From the OpenAPI schema: it lists every operation whether FastAPI keeps included routers flat
     # (0.115) or nested (later versions); no route here sets include_in_schema=False.
     for path, operations in app.openapi()["paths"].items():
-        if path.startswith("/api/") and path not in PUBLIC_API and not path.startswith("/api/ingest/"):
+        if path.startswith("/api/") and path not in PUBLIC_API and not path.startswith(SYSTEM_KEY_API):
             for method in sorted(operations):
                 yield method.upper(), path.replace("{", "").replace("}", "")
 

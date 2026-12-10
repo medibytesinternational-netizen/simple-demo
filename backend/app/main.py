@@ -93,10 +93,11 @@ class BodyLimit:
 app.add_middleware(BodyLimit)  # registered first, so it runs innermost: CSRF and identity refuse before any body is read
 
 
-# SEC-01: the only /api paths answered without a session. /ingest/ proves itself with the hospital
-# system key instead (SEC-04); demo sign-in exists only in development with MEDIBYTES_DEMO on.
+# SEC-01: the only /api paths answered without a session. The hospital system link's routes (every
+# require("ingest") route) prove themselves with its key instead (SEC-04); demo sign-in exists only in
+# development with MEDIBYTES_DEMO on.
 PUBLIC_API = {"/api/health", "/api/auth/login", "/api/auth/logout", "/api/auth/demo-users", "/api/auth/demo-login"}
-SYSTEM_KEY_API = ("/api/ingest/",)
+SYSTEM_KEY_API = ("/api/ingest/", "/api/integrations/outbox/retry")
 
 
 @app.middleware("http")

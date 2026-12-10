@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from email import policy
 from email.parser import BytesParser
 
@@ -41,7 +42,9 @@ def api_routes(app) -> list:
 
     found = list(walk(app.routes, ""))
     schema = {(m.upper(), p) for p, ops in app.openapi()["paths"].items() for m in ops}
-    assert {(m, p) for p, r in found for m in r.methods - {"HEAD"}} == schema, "route walk disagrees with OpenAPI"
+    # OpenAPI drops path converters: the SPA fallback (present when frontend/dist is built) is /{full_path:path}.
+    plain = lambda p: re.sub(r"\{(\w+):\w+\}", r"{\1}", p)
+    assert {(m, plain(p)) for p, r in found for m in r.methods - {"HEAD"}} == schema, "route walk disagrees with OpenAPI"
     assert len(found) >= 100
     return found
 
