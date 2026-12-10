@@ -148,6 +148,13 @@ export async function openInNewTab(loadUrl: () => Promise<string>) {
 /** Opens a stored document in a new tab, where it can be read and printed. */
 export const openStoredFile = (documentId: string) => openInNewTab(() => storedFileUrl(documentId));
 
+/** Saves a stored document under its file name (fetched with the session headers, like storedFileUrl). */
+export async function downloadStoredFile(documentId: string, filename: string) {
+  const url = await storedFileUrl(documentId);
+  Object.assign(document.createElement("a"), { href: url, download: filename }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000); // after the browser has taken the file
+}
+
 export async function uploadDocument(file: File) {
   const form = new FormData();
   form.append("file", file);

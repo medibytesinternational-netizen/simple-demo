@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import { get, post } from "../api";
+import { get, post, storedFileUrl } from "../api";
+import { DEMO_MODE } from "../demo/config";
 import { formatHospitalDate, formatHospitalDateTime } from "../dates";
 import type { DocumentRequest, DocumentSummary, Draft, InvestigationRequest } from "../types";
 import { DraftReview } from "../components/DraftReview";
@@ -85,6 +86,24 @@ export function DocumentsPage() {
     queryFn: () => get("/drafts?feature=F10&limit=1"),
     enabled: isRequisition,
   });
+
+  // The scan is fetched with the session headers: a plain src sends no X-Patient-Id, so the server would
+  // look for the document under the wrong patient and answer 404. The preview has no server; it keeps image_url.
+  const scanId = document.data?.id;
+  const [scanUrl, setScanUrl] = useState<string | null>(null);
+  const [scanError, setScanError] = useState("");
+  useEffect(() => {
+    setScanUrl(null);
+    setScanError("");
+    if (!scanId || DEMO_MODE) return;
+    let live = true;
+    let url: string | null = null;
+    storedFileUrl(scanId)
+      .then((u) => { url = u; if (live) setScanUrl(u); else URL.revokeObjectURL(u); })
+      .catch((e) => { if (live) setScanError(String(e?.message || e)); });
+    return () => { live = false; if (url) URL.revokeObjectURL(url); };
+  }, [scanId]);
+  const scanSrc = DEMO_MODE ? document.data?.image_url : scanUrl;
 
   useEffect(() => {
     if (!selectedId && documents.data?.documents?.length) {
@@ -281,10 +300,14 @@ export function DocumentsPage() {
               padded
             >
               <div className="scan-frame">
-                {document.data.mime === "application/pdf" ? (
-                  <iframe src={document.data.image_url} title="Original PDF report" className="doc-pdf" />
+                {scanError ? (
+                  <div className="error-box" role="alert">The original could not be loaded: {scanError}</div>
+                ) : !scanSrc ? (
+                  <Skeleton count={8} />
+                ) : document.data.mime === "application/pdf" ? (
+                  <iframe src={scanSrc} title="Original PDF report" className="doc-pdf" />
                 ) : (
-                  <img src={document.data.image_url} alt="Scanned source document" />
+                  <img src={scanSrc} alt="Scanned source document" />
                 )}
               </div>
             </Panel>

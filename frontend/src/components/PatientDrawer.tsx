@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { get } from "../api";
+import { downloadStoredFile, get, openStoredFile } from "../api";
 import { formatHospitalDateTime } from "../dates";
 import type { DocumentSummary } from "../types";
 
@@ -120,6 +120,7 @@ function Documents({ row }: { row: DirectoryRow }) {
     })) : []),
   ];
   const visible = rows.filter((d) => showArchived || !d.archived);
+  const failed = (e: any) => setMessage({ kind: "error", text: String(e?.message || e) });
 
   function onFile(file?: File | null) {
     if (!file) return;
@@ -160,8 +161,18 @@ function Documents({ row }: { row: DirectoryRow }) {
                 <td className="nowrap">{fmtDate(d.when)}</td>
                 <td><span className={`badge ${d.preview ? "badge-warning" : "badge-neutral"}`}>{d.status}</span></td>
                 <td className="right nowrap">
-                  {d.url ? <a className="btn btn-sm" href={d.url} target="_blank" rel="noreferrer">View</a> : null}
-                  {d.url ? <a className="btn btn-sm" href={d.url} download={d.filename}>Download</a> : null}
+                  {d.url && !d.preview && !DEMO_MODE ? (
+                    // A plain link sends no X-Patient-Id, so the server would answer 404; fetch with the headers.
+                    <>
+                      <button type="button" className="btn btn-sm" onClick={() => openStoredFile(d.id).catch(failed)}>View</button>
+                      <button type="button" className="btn btn-sm" onClick={() => downloadStoredFile(d.id, d.filename).catch(failed)}>Download</button>
+                    </>
+                  ) : d.url ? (
+                    <>
+                      <a className="btn btn-sm" href={d.url} target="_blank" rel="noreferrer">View</a>
+                      <a className="btn btn-sm" href={d.url} download={d.filename}>Download</a>
+                    </>
+                  ) : null}
                   {d.preview && !d.archived ? <button className="btn btn-sm btn-danger" onClick={() => { setArchiving(d); setReason(""); }}>Archive…</button> : null}
                 </td>
               </tr>
