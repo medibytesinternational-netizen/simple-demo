@@ -328,7 +328,7 @@
     "Pre-authorization approval"
    ],
    "total_amount": 13900.0,
-   "expected_total_amount": 16100.0,
+   "expected_total_amount": 19600.0,
    "underbilled_items": [
     {
      "id": "bill_antibiotics",
@@ -3473,7 +3473,7 @@
    ]
   },
   "total_amount": 13900.0,
-  "expected_total_amount": 16100.0,
+  "expected_total_amount": 19600.0,
   "underbilled_amount": 2200.0,
   "bill_event_id": "evt_seed_billing",
   "discharge_signed": false,

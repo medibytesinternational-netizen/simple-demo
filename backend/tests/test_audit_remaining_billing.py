@@ -66,8 +66,33 @@ def test_expected_amount_of_zero_is_not_treated_as_missing(client):
         db.commit()
     finally:
         db.close()
-    prep, _ = _both()
-    assert prep["expected_total_amount"] == 8000 + 4200 + 0 + 2400  # not 1500 for the nursing line
+    prep, leak = _both()
+    # Task 3B: typed line prices no longer feed the total, so a typed 0 neither zeroes nor changes it:
+    # bill 13900 + tariff gaps 5700 (debridement unbilled 3500, J01 short 1000, PT01 short 1200).
+    assert prep["expected_total_amount"] == prep["total_amount"] + leak["leakage_amount"] == 13900 + 5700
+
+
+def test_expected_total_is_the_bill_plus_tariff_gaps_and_ignores_typed_prices(client):
+    db = SessionLocal()
+    try:  # two whole bed-days (tariff 2 x 3500 = 7000), billed as three (10500), with a typed expected of 99999
+        enc = db.get(Encounter, "enc_ipd_1")
+        enc.admitted_at, enc.discharged_at = datetime(2026, 10, 18, 9, 0), datetime(2026, 10, 20, 10, 0)
+        room = db.get(BillLineItem, "bill_room")
+        room.amount, room.expected_amount = 10500, 99999
+        db.commit()
+    finally:
+        db.close()
+    prep, leak = _both()
+    gaps = sorted((f["billing_status"], f["code"], f["variance"]) for f in leak["findings"] if f["variance"])
+    assert gaps == [
+        ("unbilled", "97597", 3500),      # debridement recorded, not billed: included at tariff
+        ("underbilled", "J01", 1000),     # billed 3200, tariff 4200: shortfall included
+        ("underbilled", "PT01", 1200),    # billed 1200, tariff 2400: shortfall included
+        ("unsupported", "ROOM2", -3500),  # one bed-day too many: reported here, not subtracted below
+    ]
+    assert prep["total_amount"] == 10500 + 3200 + 1500 + 1200
+    # 16400 + 3500 + 1000 + 1200; the typed 99999 and the overbilled room day play no part.
+    assert prep["expected_total_amount"] == 22100
 
 
 def test_nursing_summary_saying_no_known_allergies_raises_both_the_billing_conflict_and_r5(client):

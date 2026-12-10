@@ -160,7 +160,8 @@ def claim_prep(
             )
 
     # Unbilled and underbilled come from the leakage check (tariff code and price) so both reports agree.
-    leak_findings = leakage(db, patient, encounter, state)["findings"]
+    leak = leakage(db, patient, encounter, state)
+    leak_findings = leak["findings"]
     unbilled = [
         {
             "procedure": item["procedure"],
@@ -313,7 +314,8 @@ def claim_prep(
             )
 
     total = sum(item.amount for item in bill)
-    expected_total = sum(item.amount if item.expected_amount is None else item.expected_amount for item in bill)
+    # Task 3B: the bill plus the tariff gaps (unbilled and underbilled); overbilling is reported, not subtracted.
+    expected_total = round(total + leak["leakage_amount"], 2)
     status = "review_ready" if not missing and not unsupported and not contradictions else "on_hold"
     if contradictions:
         status = "needs_clarification"
