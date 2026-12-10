@@ -11,7 +11,6 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
-from sqlalchemy.orm.attributes import flag_modified
 
 from ..services import credits
 from ..services.identity import acting_name, current_patient_id, require
@@ -64,6 +63,21 @@ def _get_document(db: Session, document_id: str) -> Document:
     if not document or document.patient_id != current_patient_id():
         raise HTTPException(404, "Document not found")
     return document
+
+
+def _save_fields(db: Session, document: Document, extracted: dict[str, Any], ocr_status: str) -> None:
+    """Task 1: write a field edit only while the document is still open, so an edit working from a copy read
+    before another request committed it cannot change the committed fields or reopen it (duplicate labs)."""
+    saved = db.execute(
+        update(Document)
+        .where(Document.id == document.id, Document.ocr_status != "confirmed")
+        .values(extracted=extracted, ocr_status=ocr_status)
+        .execution_options(synchronize_session=False)
+    )
+    if saved.rowcount != 1:
+        db.rollback()
+        raise HTTPException(409, "This document is already on the timeline")
+    db.refresh(document)
 
 
 def _lab_flag(value: Any, reference: str) -> str:
@@ -218,17 +232,15 @@ def document_confirm_field(document_id: str, body: ConfirmFieldRequest, db: Sess
     if document.ocr_status == "confirmed":  # F-08: a committed document is closed; reopening it duplicated labs
         raise HTTPException(409, "This document is already on the timeline")
     extracted = document.extracted or {}
-    fields = extracted.get("fields", [])
+    fields = [dict(field) for field in extracted.get("fields", [])]
     if body.index < 0 or body.index >= len(fields):
         raise HTTPException(400, "Field index out of range")
     if body.value is not None:
         fields[body.index]["value"] = body.value
     fields[body.index]["confidence"] = 1.0
     fields[body.index]["confirmed"] = True
-    document.extracted = {**extracted, "fields": [dict(field) for field in fields]}
-    flag_modified(document, "extracted")
-    if all(_confidence(field.get("confidence", 1)) >= 0.8 for field in fields):
-        document.ocr_status = "reviewed"
+    status = "reviewed" if all(_confidence(field.get("confidence", 1)) >= 0.8 for field in fields) else document.ocr_status
+    _save_fields(db, document, {**extracted, "fields": fields}, status)
     add_audit(
         db,
         "document_field_confirmed",
@@ -267,11 +279,8 @@ def document_add_field(document_id: str, body: ManualFieldRequest, db: Session =
             "manual": True,
         }
     )
-    document.extracted = {**extracted, "document_type": document.doc_type, "fields": fields}
-    flag_modified(document, "extracted")
-    document.ocr_status = (
-        "reviewed" if all(_confidence(field.get("confidence", 1)) >= 0.8 for field in fields) else "needs_confirmation"
-    )
+    status = "reviewed" if all(_confidence(field.get("confidence", 1)) >= 0.8 for field in fields) else "needs_confirmation"
+    _save_fields(db, document, {**extracted, "document_type": document.doc_type, "fields": fields}, status)
     add_audit(
         db,
         "document_field_entered",

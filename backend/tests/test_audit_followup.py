@@ -368,6 +368,57 @@ def test_a_commit_working_from_a_stale_copy_writes_nothing(client):
     assert _lab_events(doc_id) == written == 1
 
 
+@pytest.mark.parametrize("edit, start", [
+    ("confirm-field", "reviewed"),
+    ("add-field", "reviewed"),
+    # The stale copy still needs a field confirmed, so the edit flips the status and would reopen the document.
+    ("confirm-field", "needs_confirmation"),
+])
+def test_a_field_edit_from_a_stale_copy_cannot_reopen_a_committed_document(client, edit, start):
+    from fastapi import HTTPException
+
+    from app.models import Document
+    from app.routes import documents
+    from app.services import identity
+
+    doc_id = _reviewed_document()
+    if start == "needs_confirmation":
+        with SessionLocal() as db:
+            document = db.get(Document, doc_id)
+            field = {**document.extracted["fields"][0], "confidence": 0.5, "confirmed": False}
+            document.extracted = {"fields": [field]}
+            document.ocr_status = "needs_confirmation"
+            db.commit()
+    tokens = identity.set_context(identity.DIRECTORY["u_meera"], "pat_ravi")  # _get_document checks the open patient
+    try:
+        with SessionLocal() as slow:
+            stale = slow.get(Document, doc_id)  # held, or the identity map drops it and the route reads afresh
+            assert stale.ocr_status == start
+            if start == "needs_confirmation":  # the other request confirms the field first, so it can commit
+                assert client.post(f"/api/documents/{doc_id}/confirm-field", json={"index": 0}).status_code == 200
+            assert client.post(f"/api/documents/{doc_id}/commit").status_code == 200  # the other request wins
+            written = _lab_events(doc_id)
+            with SessionLocal() as db:
+                committed = db.get(Document, doc_id).extracted
+            try:
+                if edit == "confirm-field":
+                    documents.document_confirm_field(doc_id, documents.ConfirmFieldRequest(index=0, value="999"), db=slow)
+                else:
+                    documents.document_add_field(doc_id, documents.ManualFieldRequest(name="Urea", value="9.1"), db=slow)
+                outcome = 200
+            except HTTPException as exc:
+                outcome = exc.status_code
+            slow.rollback()
+    finally:
+        identity.reset_context(tokens)
+    with SessionLocal() as db:
+        document = db.get(Document, doc_id)
+        state = (outcome, document.ocr_status, document.extracted)
+    assert state == (409, "confirmed", committed)  # refused, still closed, fields as committed
+    assert client.post(f"/api/documents/{doc_id}/commit").status_code == 409
+    assert _lab_events(doc_id) == written == 1
+
+
 # ---------- P-02: a second approval of the same draft returns the first event, never a duplicate ----------
 
 def test_a_second_approval_from_a_stale_copy_does_not_duplicate_the_note(client):
