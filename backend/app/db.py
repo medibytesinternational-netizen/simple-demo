@@ -114,7 +114,11 @@ def _ensure_unique_mrn() -> None:
     try:
         with engine.begin() as connection:
             connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_patients_mrn ON patients (mrn)"))
-    except (IntegrityError, OperationalError, ProgrammingError) as exc:
+    except IntegrityError as exc:  # class name only: the driver's text can quote the duplicated MRN
         logging.getLogger("medibytes.db").warning(
             "Medical record numbers are not unique in this database, so the unique index was not added: %s",
             type(exc).__name__)
+    except (OperationalError, ProgrammingError) as exc:  # e.g. a locked database: not a duplicate, say what it was
+        logging.getLogger("medibytes.db").warning(
+            "The unique medical record number index could not be created; startup continues without it: %s: %s",
+            type(exc).__name__, exc.orig or exc)
