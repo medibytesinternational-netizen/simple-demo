@@ -37,6 +37,7 @@ RECORD_ONLY = {
     "billing": "bill_line_items holds the lines",
     "discharge_report": "a generated print file; documents holds it",
     "progress_report": "a generated print file; documents holds it",
+    "investigation_request_form": "an older app's printed request form; investigation_requests holds the request",
     "result_review": "a write-once clinician review of a laboratory result",
 }
 # Payload keys that are layout or bookkeeping, not something the note says.

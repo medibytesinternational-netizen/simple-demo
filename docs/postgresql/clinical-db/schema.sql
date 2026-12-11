@@ -889,9 +889,24 @@ CREATE TABLE credit_ledger (
 CREATE INDEX ix_credit_ledger_time ON credit_ledger (tenant_id, created_at DESC);
 
 -- ─────────────────────────────────────────────────────────────── capture, AI and integration
+-- Stored files: the contents of every uploaded or generated file (documents, signed notes, intake
+-- recordings and their metadata). The key is the relative path documents.path and intake_captures.path
+-- hold. Same table as alembic/sql/0008_stored_files.sql.
+CREATE TABLE stored_files (
+  tenant_id   varchar(32) NOT NULL REFERENCES tenants (id),
+  key         text        NOT NULL CHECK (key ~ '^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_.-]+)*$' AND key !~ '(^|/)\.+(/|$)'),
+  mime        text,
+  content     bytea       NOT NULL,
+  size_bytes  bigint      NOT NULL CHECK (size_bytes >= 0),
+  sha256      char(64)    NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, key),
+  CHECK (size_bytes = octet_length(content))
+);
+
 -- Intake captures: the recording or document taken at the front desk, before the patient is
--- registered. Today a meta.json file per capture (services/intake.py); here a row, and the file
--- itself stays in storage under a relative path. Consent is required for audio (434116c 6.1).
+-- registered. The metadata is a row; the file itself is a stored_files row under the relative path.
+-- Consent is required for audio (434116c 6.1).
 CREATE TABLE intake_captures (
   tenant_id     varchar(32) NOT NULL REFERENCES tenants (id),
   id            varchar(32) NOT NULL CHECK (id ~ '^itk_[0-9a-f]{12}$'),
