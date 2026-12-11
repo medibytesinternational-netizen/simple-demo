@@ -764,35 +764,28 @@ def purge_patients_except(db: Session, keep: set[str]) -> list[str]:
     Files: their documents' stored files (uploads, signed notes) and the intake files attached to
     them or never attached. Returns the ids removed.
     """
-    import shutil
-    from pathlib import Path
+    import json
 
     from .db import Base
+    from .models import StoredFile
+    from .services import file_store
 
     gone = [pid for (pid,) in db.query(Patient.id).all() if pid not in keep]
     if not gone:
         return []
-    for document in db.query(Document).filter(Document.patient_id.in_(gone)).all():
-        path = Path(document.path or "")
-        if path.is_file() and path.resolve().is_relative_to(settings.uploads_dir.resolve()):
-            path.unlink(missing_ok=True)
-    intake_root = settings.uploads_dir / "intake"
-    if intake_root.is_dir():
-        import json
-
-        for folder in intake_root.iterdir():
-            meta = folder / "meta.json"
-            try:
-                attached = json.loads(meta.read_text(encoding="utf-8")).get("attached_to") if meta.is_file() else None
-            except ValueError:
-                attached = None
-            if attached is None or attached in gone:
-                shutil.rmtree(folder, ignore_errors=True)
+    file_store.delete(db, *(path for (path,) in db.query(Document.path).filter(Document.patient_id.in_(gone))))
+    for row in db.query(StoredFile).filter(StoredFile.key.like("intake/%/meta.json")).all():
+        try:
+            attached = json.loads(bytes(row.content)).get("attached_to")
+        except ValueError:
+            attached = None
+        if attached is None or attached in gone:
+            file_store.delete_prefix(db, row.key.removesuffix("meta.json"))
     for table in Base.metadata.sorted_tables:
         if "patient_id" in table.c:
             db.execute(delete(table).where(table.c.patient_id.in_(gone)))
     if settings.clinical_pg_schema:
-        # The same rule as the intake folders above: captures never attached, or attached to a removed
+        # The same rule as the intake files above: captures never attached, or attached to a removed
         # patient, go with the transcription jobs that point at them (those jobs have no patient_id).
         doomed = "SELECT id FROM intake_captures WHERE patient_id IS NULL OR patient_id = ANY(:gone)"
         db.execute(text(f"DELETE FROM transcription_jobs WHERE intake_id IN ({doomed})"), {"gone": gone})

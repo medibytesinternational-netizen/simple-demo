@@ -450,21 +450,20 @@ def test_order_repair_never_rewrites_events_on_postgresql(client):
 
 
 def test_purge_keeps_ravi_and_removes_everyone_else_with_their_files(client):
-    from pathlib import Path
-
     from app.db import SessionLocal
     from app.models import Document, Patient
+    from app.services import file_store
     from app.seed import purge_patients_except
 
     pid = _register(client)["patient"]["id"]
     _sign_consult(client, pid)
     db = SessionLocal()
     try:
-        note_file = Path(db.query(Document).filter(Document.patient_id == pid).first().path)
-        assert note_file.is_file()
+        note_key = db.query(Document).filter(Document.patient_id == pid).first().path
+        assert file_store.get(db, note_key)
         assert purge_patients_except(db, {"pat_ravi"}) == [pid]
         assert [p.id for p in db.query(Patient).all()] == ["pat_ravi"]
-        assert not note_file.exists()
+        assert file_store.get(db, note_key) is None
     finally:
         db.close()
     assert [e for e in client.get("/api/patients/pat_ravi/timeline?limit=10").json()["events"]]

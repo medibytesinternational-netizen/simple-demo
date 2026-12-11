@@ -1,7 +1,7 @@
 """Registration intake: pre-fill a new patient's details from the consultation recording or an old
 prescription / discharge summary, before the patient exists.
 
-The file is held under ``uploads/intake/<id>/`` until registration. Nothing found here is saved as
+The file is held in the database under ``intake/<id>/`` until registration. Nothing found here is saved as
 patient data until a person checks it on the form and registers. At registration the intake is
 attached: the document becomes the patient's document (read again and confirmed as usual), and the
 recording becomes the consent record, the transcript and the OPD draft.
@@ -16,53 +16,54 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy.orm import Session
+
 from ..config import settings
+from . import file_store
 
 DOC_TYPES = ("prescription", "discharge_summary")
 FIELDS = ("name", "age", "sex", "phone", "address", "allergies", "problems")
 
 
 # ------------------------------------------------------------------ storage
+# The file and its metadata are rows in stored_files (services/file_store.py), under intake/<id>/.
 
-def _dir(intake_id: str) -> Path:
+def _prefix(intake_id: str) -> str:
     if not re.fullmatch(r"itk_[0-9a-f]{12}", intake_id or ""):
         raise KeyError(intake_id)
-    return settings.uploads_dir / "intake" / intake_id
+    return f"intake/{intake_id}/"
 
 
-def create(kind: str, filename: str, mime: str, contents: bytes, **extra: Any) -> dict[str, Any]:
+def create(db: Session, kind: str, filename: str, mime: str, contents: bytes, **extra: Any) -> dict[str, Any]:
     intake_id = f"itk_{uuid.uuid4().hex[:12]}"
-    folder = _dir(intake_id)
-    folder.mkdir(parents=True, exist_ok=True)
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(filename or "upload").name)[:80] or "upload"
-    path = folder / safe
-    path.write_bytes(contents)
-    meta = {"id": intake_id, "kind": kind, "filename": filename, "mime": mime, "path": str(path), "status": "pending", **extra}
-    save(meta)
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(filename or "upload").name)[:80].lstrip(".") or "upload"
+    key = file_store.put(db, _prefix(intake_id) + safe, contents, mime)
+    meta = {"id": intake_id, "kind": kind, "filename": filename, "mime": mime, "path": key, "status": "pending", **extra}
+    save(db, meta)
     return meta
 
 
-def load(intake_id: str) -> dict[str, Any]:
+def load(db: Session, intake_id: str) -> dict[str, Any]:
     try:
-        meta_path = _dir(intake_id) / "meta.json"
+        data = file_store.get(db, _prefix(intake_id) + "meta.json")
     except KeyError:
         raise KeyError(intake_id) from None
-    if not meta_path.is_file():
+    if data is None:
         raise KeyError(intake_id)
-    return json.loads(meta_path.read_text(encoding="utf-8"))
+    return json.loads(data)
 
 
-def save(meta: dict[str, Any]) -> None:
-    (_dir(meta["id"]) / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+def save(db: Session, meta: dict[str, Any]) -> None:
+    file_store.put(db, _prefix(meta["id"]) + "meta.json", json.dumps(meta).encode("utf-8"), "application/json")
 
 
 # ------------------------------------------------------------------ reading text
 
-def document_text(path: Path, mime: str) -> str:
+def document_text(data: bytes, mime: str, filename: str = "") -> str:
     from .ocr import _pdf_text
 
-    if mime == "application/pdf" or path.suffix.lower() == ".pdf":
-        return _pdf_text(path)
+    if mime == "application/pdf" or filename.lower().endswith(".pdf"):
+        return _pdf_text(data)
     return ""
 
 

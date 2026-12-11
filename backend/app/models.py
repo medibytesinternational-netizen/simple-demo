@@ -1,4 +1,4 @@
-from sqlalchemy import Boolean, Column, Float, Integer, String, Text
+from sqlalchemy import Boolean, Column, Float, Integer, LargeBinary, String, Text
 
 from .db import Base, DateTimeType as DateTime, JSONType as JSON, RelativeFilePathType, TextArrayType, utcnow
 
@@ -168,6 +168,20 @@ class Document(Base):
     uploaded_at = Column(DateTime, default=utcnow)
     confirmed_by = Column(String)
     confirmed_at = Column(DateTime)
+
+
+class StoredFile(Base):
+    """The bytes of an uploaded or generated file. ``key`` is the relative path the file used to have
+    under UPLOADS_DIR (for example ``notes/evt_x.html``); Document.path and intake metadata hold it."""
+
+    __tablename__ = "stored_files"
+
+    key = Column(String, primary_key=True)
+    mime = Column(String)
+    content = Column(LargeBinary, nullable=False)
+    size_bytes = Column(Integer, nullable=False)
+    sha256 = Column(String(64), nullable=False)
+    created_at = Column(DateTime, default=utcnow)
 
 
 class DocumentRequest(Base):

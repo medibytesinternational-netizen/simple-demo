@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ...config import settings
+from .. import file_store
 from ...db import utcnow
 from ..note_document import GENERATED_KIND, OPD_NOTE_TYPE, render_opd_note_html
 from ..ocr import new_document
@@ -14,17 +14,14 @@ from . import ApprovalContext, after_event
 def store_note_document(ctx: ApprovalContext, event) -> None:
     signed_at = utcnow()
     html = render_opd_note_html(ctx.patient, ctx.encounter, ctx.payload, ctx.approver, signed_at)
-    folder = settings.uploads_dir / "notes"
-    folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"{event.id}.html"
-    path.write_text(html, encoding="utf-8")
+    path = file_store.put(ctx.db, f"notes/{event.id}.html", html.encode("utf-8"), "text/html")
 
     document = new_document(
         ctx.db,
         patient_id=ctx.patient.id,
         encounter_id=ctx.encounter.id,
         filename=f"OPD note {ctx.patient.mrn} {signed_at:%Y-%m-%d %H%M}.html",
-        path=str(path),
+        path=path,
         mime="text/html",
         image_kind=GENERATED_KIND,
         doc_type=OPD_NOTE_TYPE,

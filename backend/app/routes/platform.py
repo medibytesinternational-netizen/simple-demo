@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 
 from datetime import datetime
-from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
@@ -102,7 +101,7 @@ def register_patient(body: PatientCreate, db: Session = Depends(get_db)):
     allergies = [a.strip() for a in body.allergies if a.strip()]
     for intake_id in dict.fromkeys(body.intake_ids):
         try:
-            meta = intake.load(intake_id)
+            meta = intake.load(db, intake_id)
         except KeyError:
             raise HTTPException(404, f"Intake {intake_id} not found") from None
         if meta.get("attached_to"):
@@ -210,8 +209,8 @@ async def intake_document(file: UploadFile = File(...), doc_type: str = Form("au
     if not (is_image or mime == "application/pdf" or name.endswith(".pdf")):
         raise HTTPException(415, "Upload a PDF or a photo of the document")
     credits.charge(db, "report_reading", feature="F8", mode=settings.effective_llm_mode)
-    meta = intake.create("document", file.filename or "document", mime, contents, doc_type=doc_type)
-    text = intake.document_text(Path(meta["path"]), mime)
+    meta = intake.create(db, "document", file.filename or "document", mime, contents, doc_type=doc_type)
+    text = intake.document_text(contents, mime, file.filename or "")
     if doc_type == "auto":
         # No type is asked for: a page of medicines is a prescription, anything else a discharge summary.
         doc_type = meta["doc_type"] = intake.guess_doc_type(text, file.filename or "")
@@ -224,7 +223,7 @@ async def intake_document(file: UploadFile = File(...), doc_type: str = Form("au
                          "reference_range": v.get("reference_range", "")} for v in values])
     if not fields:
         meta["error"] = "No details could be read. Type them in the form; the document is still attached."
-    intake.save(meta)
+    intake.save(db, meta)
     add_audit(db, "intake_document_read", "intake", meta["id"], None, after={"fields": sorted(fields), "method": method, "doc_type": doc_type})
     db.commit()
     return _intake_out(meta)
@@ -246,7 +245,7 @@ async def intake_audio(file: UploadFile = File(...), consent: bool = Form(False)
     if not contents:
         raise HTTPException(400, "The audio file is empty")
     meta = intake.create(
-        "audio", file.filename or "consultation.webm", file.content_type or "audio/webm", contents,
+        db, "audio", file.filename or "consultation.webm", file.content_type or "audio/webm", contents,
         consent_by=acting_name(), consent_at=utcnow().isoformat(),
     )
     audio_id = safe_audio_id(meta["id"])
@@ -255,6 +254,8 @@ async def intake_audio(file: UploadFile = File(...), consent: bool = Form(False)
     clinical = settings.clinical_pg_schema
     if clinical:
         _record_intake_capture(db, meta)
+    # Keep the recording even if the upload below rolls the session back (for example, no credits left).
+    db.commit()
     try:
         job = await submit_transcription(
             db,
@@ -270,11 +271,12 @@ async def intake_audio(file: UploadFile = File(...), consent: bool = Form(False)
         )
     except HTTPException as exc:
         meta.update(status="failed", error=str(exc.detail), audio_id=audio_id)
-        intake.save(meta)
+        intake.save(db, meta)
+        db.commit()
         raise
     meta["audio_id"] = audio_id
     meta["status"] = "running"
-    intake.save(meta)
+    intake.save(db, meta)
     add_audit(db, "intake_audio_submitted", "intake", meta["id"], None, actor_type="model", actor_name="MediBytes Transcription API", after={"audio_id": audio_id, "consent_by": meta["consent_by"]})
     db.commit()
     return _intake_out(meta)
@@ -283,7 +285,7 @@ async def intake_audio(file: UploadFile = File(...), consent: bool = Form(False)
 @router.get("/intake/{intake_id}", dependencies=[Depends(require("register_patient"))])
 async def intake_status(intake_id: str, db: Session = Depends(get_db)):
     try:
-        meta = intake.load(intake_id)
+        meta = intake.load(db, intake_id)
     except KeyError:
         raise HTTPException(404, "Intake not found") from None
     if meta["kind"] == "audio" and meta["status"] == "running":
@@ -306,7 +308,8 @@ async def intake_status(intake_id: str, db: Session = Depends(get_db)):
                 method=method,
                 preview=content,
             )
-        intake.save(meta)
+        intake.save(db, meta)
+        db.commit()
     return _intake_out(meta)
 
 
@@ -323,8 +326,8 @@ def _record_intake_capture(db: Session, meta: dict) -> None:
         {
             "tenant_id": settings.tenant_id, "id": meta["id"], "kind": meta["kind"],
             "filename": meta.get("filename"), "mime": meta.get("mime"),
-            # Relative to UPLOADS_DIR, like every stored path in the clinical schema.
-            "path": Path(meta["path"]).resolve().relative_to(settings.uploads_dir.resolve()).as_posix(),
+            # The stored_files key, like every stored path in the clinical schema.
+            "path": meta["path"],
             "consent_by": meta.get("consent_by"),
             # meta.json holds hospital wall time; a bare string would be read in the session's zone.
             "consent_at": datetime.fromisoformat(consent_at).replace(tzinfo=HOSPITAL_TIMEZONE) if consent_at else None,
@@ -334,7 +337,7 @@ def _record_intake_capture(db: Session, meta: dict) -> None:
 
 def _attach_intake(db: Session, patient: Patient, encounter: Encounter, intake_id: str) -> dict:
     """Give the new patient what was captured at intake."""
-    meta = intake.load(intake_id)
+    meta = intake.load(db, intake_id)
     if meta["kind"] == "document":
         document = new_document(
             db, patient_id=patient.id, encounter_id=encounter.id, filename=meta["filename"],
@@ -378,7 +381,7 @@ def _attach_intake(db: Session, patient: Patient, encounter: Encounter, intake_i
             text("UPDATE intake_captures SET patient_id = :patient_id, status = 'used' WHERE tenant_id = :tenant_id AND id = :id"),
             {"patient_id": patient.id, "tenant_id": settings.tenant_id, "id": intake_id},
         )
-    intake.save(meta)
+    intake.save(db, meta)
     add_audit(db, "intake_attached", "intake", intake_id, patient.id, after=out)
     return out
 

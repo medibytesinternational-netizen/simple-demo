@@ -65,6 +65,8 @@ MEDIBYTES_TIMEOUT_SECONDS=120
 
 Keep it at one replica (SQLite). Leave `VITE_DEMO_MODE` unset; it is only for the Netlify preview.
 
+Uploaded documents, signed notes and intake recordings are stored in the database (table `stored_files`), not on disk. `UPLOADS_DIR` is only read at start-up: any file still in that folder from before this change is copied into the database once (it is safe to restart; nothing is overwritten). After a deploy has started once, check the documents open, then the folder can be deleted and `UPLOADS_DIR` removed.
+
 ## Live GPT-4o and MediBytes transcription
 
 Copy `backend/.env.example` to `backend/.env` and set:

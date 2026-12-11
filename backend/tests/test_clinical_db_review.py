@@ -33,13 +33,12 @@ clinical = pytest.mark.skipif(not settings.clinical_pg_schema, reason="needs the
 
 # ---------------------------------------------------------------- every database
 def test_a_relative_uploads_dir_stores_paths_relative_to_it(tmp_path, monkeypatch):
-    """With UPLOADS_DIR=uploads the app builds 'uploads/x.pdf'; it must be stored as 'x.pdf', not read back doubled."""
+    """With UPLOADS_DIR=uploads a legacy path 'uploads/x.pdf' is stored as the key 'x.pdf'."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(db_module, "settings", replace(settings, clinical_pg_schema=True, uploads_dir=Path("uploads")))
     column = db_module.RelativeFilePath()
     stored = column.process_bind_param("uploads/ab12_scan.pdf", PG)
     assert stored == "ab12_scan.pdf"
-    assert Path(column.process_result_value(stored, PG)) == (tmp_path / "uploads" / "ab12_scan.pdf").resolve()
     # A value already relative to UPLOADS_DIR, and an absolute one inside it, store the same way.
     assert column.process_bind_param("ab12_scan.pdf", PG) == "ab12_scan.pdf"
     assert column.process_bind_param(str(tmp_path / "uploads" / "ab12_scan.pdf"), PG) == "ab12_scan.pdf"
@@ -193,7 +192,7 @@ def test_workers_starting_together_on_an_empty_database_all_start(tmp_path):
         results = [(w.wait(timeout=180), w.stdout.read()) for w in workers]
         assert all(rc == 0 for rc, _ in results), [out[-2000:] for rc, out in results if rc]
         with psycopg.connect(url.replace("postgresql+psycopg://", "postgresql://", 1)) as connection:
-            assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0007_views"
+            assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0008_stored_files"
             assert connection.execute("SELECT count(*) FROM tenants").fetchone()[0] == 1
     finally:
         with psycopg.connect(admin, autocommit=True) as connection:

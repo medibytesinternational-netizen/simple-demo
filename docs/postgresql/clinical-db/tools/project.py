@@ -107,6 +107,8 @@ def q(value, col=None, table=None):
         return "true" if value else "false"
     if isinstance(value, (int, float)):
         return repr(value)
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return "'\\x" + bytes(value).hex() + "'::bytea"
     if col in ARRAY_COLS:
         return "ARRAY[" + ",".join(q(v) for v in value) + "]::text[]" if value else "'{}'"
     if isinstance(value, (list, dict)):
@@ -235,6 +237,11 @@ def project_world(world, tenant, stats):
         row = copy_row("intake_captures", capture, tenant)
         out.append(insert("intake_captures", row))
     intake_ids = {c.get("id") for c in world.get("intake_captures", []) if c}
+    for stored in world.get("stored_files", []):
+        row = copy_row("stored_files", stored, tenant)
+        if not row.get("created_at"):
+            row.pop("created_at", None)  # a file read from disk has no date; the column default applies
+        out.append(insert("stored_files", row))
     for d in world.get("documents", []):
         out.append(insert("documents", {**copy_row("documents", d, tenant), "path": relative_path(d.get("path"))}))
     for d in drafts.values():

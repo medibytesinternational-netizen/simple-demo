@@ -66,6 +66,8 @@ class Settings:
     clinical_pg_schema: bool = _bool(
         os.getenv("CLINICAL_PG_SCHEMA", str(_database_url().startswith("postgresql+psycopg://")))
     )
+    # Files live in the database (stored_files). This folder is only read once, at start-up, to import
+    # files saved there before that change (services/file_store.import_uploads_dir).
     uploads_dir: Path = Path(os.getenv("UPLOADS_DIR", BASE_DIR / "uploads"))
     medibytes_base_url: str = os.getenv(
         "MEDIBYTES_BASE_URL", "https://product-production-b091.up.railway.app"
@@ -99,4 +101,3 @@ class Settings:
 
 
 settings = Settings()
-settings.uploads_dir.mkdir(parents=True, exist_ok=True)

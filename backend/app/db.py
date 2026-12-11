@@ -63,7 +63,8 @@ DateTimeType = ClinicalDateTime()
 
 
 class RelativeFilePath(TypeDecorator):
-    """Store upload paths relative to UPLOADS_DIR in the clinical PostgreSQL schema."""
+    """Store file keys relative to UPLOADS_DIR in the clinical PostgreSQL schema. The value read back is
+    the key itself: file contents live in stored_files (services/file_store.py), not on disk."""
 
     impl = String
     cache_ok = True
@@ -88,10 +89,6 @@ class RelativeFilePath(TypeDecorator):
             raise ValueError("Uploaded file path must be a safe relative path")
         return relative.as_posix()
 
-    def process_result_value(self, value, dialect):
-        if not value or dialect.name != "postgresql" or not settings.clinical_pg_schema:
-            return value
-        return str((settings.uploads_dir / value).resolve(strict=False))
 
 
 RelativeFilePathType = RelativeFilePath()
@@ -233,6 +230,7 @@ def init_db() -> None:
                         {"tenant_id": settings.tenant_id, "timezone": HOSPITAL_TIMEZONE.key},
                     )
                 identity.seed_database_users()
+                _import_uploaded_files()
             finally:
                 lock.execute(text("SELECT pg_advisory_unlock(hashtext('medibytes.init_db'))"))
         identity.load_database_users()
@@ -240,3 +238,12 @@ def init_db() -> None:
 
     Base.metadata.create_all(bind=engine)
     _ensure_sqlite_columns()
+    _import_uploaded_files()
+
+
+def _import_uploaded_files() -> None:
+    """Files used to live under UPLOADS_DIR; copy any still there into the database (see file_store)."""
+    from .services import file_store
+
+    with SessionLocal() as db:
+        file_store.import_uploads_dir(db)

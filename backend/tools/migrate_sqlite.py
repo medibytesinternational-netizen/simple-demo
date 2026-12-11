@@ -172,30 +172,39 @@ def _event_chain_report(events: list[dict]) -> dict:
             "created_xact": "assigned by the PostgreSQL insert trigger during the load transaction"}
 
 
-def _load_intake_meta(world: dict[str, list[dict]], uploads_dir: Path, file_report: list[dict]) -> None:
+def _load_intake_meta(world: dict[str, list[dict]], uploads_dir: Path, file_info) -> None:
+    """Intake captures from their meta.json: a stored_files row, or (older data) a file on disk."""
+    found: dict[str, tuple[str, dict, str | None]] = {}
+    for row in world.get("stored_files", []):
+        if re.fullmatch(r"intake/[^/]+/meta\.json", row["key"]):
+            try:
+                found[row["key"]] = (row["key"], json.loads(bytes(row["content"])), row.get("created_at"))
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"cannot read intake metadata {row['key']}: {exc}") from exc
     intake_dir = uploads_dir / "intake"
-    captures = []
-    if not intake_dir.exists():
-        world["intake_captures"] = captures
-        return
-    for meta_path in sorted(intake_dir.glob("itk_*/meta.json")):
+    for meta_path in sorted(intake_dir.glob("itk_*/meta.json")) if intake_dir.exists() else []:
+        key = meta_path.relative_to(uploads_dir).as_posix()
+        if key in found:
+            continue
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise ValueError(f"cannot read intake metadata {meta_path}: {exc}") from exc
-        capture_id = str(meta.get("id") or meta_path.parent.name)
-        if not re.fullmatch(r"itk_[0-9a-f]{12}", capture_id):
-            raise ValueError(f"invalid intake id in {meta_path}: {capture_id}")
-        relative = safe_relative_path(meta.get("path"), uploads_dir)
-        file_info = file_digest(relative, uploads_dir)
-        file_report.append(file_info)
-        consent_at = meta.get("consent_at")
-        if meta.get("kind") == "audio" and not (meta.get("consent_by") and consent_at):
-            raise ValueError(f"audio intake {capture_id} has no recorded consent; refusing to guess")
         try:
             created_at = datetime.fromtimestamp(meta_path.stat().st_mtime).isoformat(timespec="seconds")
         except OSError:
             created_at = None
+        found[key] = (key, meta, created_at)
+    captures = []
+    for key, meta, created_at in (found[k] for k in sorted(found)):
+        capture_id = str(meta.get("id") or key.split("/")[1])
+        if not re.fullmatch(r"itk_[0-9a-f]{12}", capture_id):
+            raise ValueError(f"invalid intake id in {key}: {capture_id}")
+        relative = safe_relative_path(meta.get("path"), uploads_dir)
+        file_info(relative)
+        consent_at = meta.get("consent_at")
+        if meta.get("kind") == "audio" and not (meta.get("consent_by") and consent_at):
+            raise ValueError(f"audio intake {capture_id} has no recorded consent; refusing to guess")
         captures.append({
             "id": capture_id, "kind": meta.get("kind"), "filename": meta.get("filename"), "mime": meta.get("mime"),
             "path": relative, "doc_type": meta.get("doc_type"), "status": meta.get("status") or "pending",
@@ -207,16 +216,32 @@ def _load_intake_meta(world: dict[str, list[dict]], uploads_dir: Path, file_repo
 
 
 def _normalize_paths(world: dict[str, list[dict]], uploads_dir: Path) -> list[dict]:
+    """Relative keys for every stored path, with a digest per file. File contents come from the source's
+    stored_files table; a file still found only on disk is added to it, so the target holds every file."""
     file_report = []
+    stored = {row["key"]: row for row in world.setdefault("stored_files", [])}
+
+    def file_info(relative: str | None) -> dict:
+        if relative in stored:
+            data = bytes(stored[relative]["content"])
+            info = {"path": relative, "exists": True, "sha256": hashlib.sha256(data).hexdigest(), "size_bytes": len(data)}
+        else:
+            info = file_digest(relative, uploads_dir)
+            if info["exists"]:
+                data = (uploads_dir / relative).read_bytes()
+                stored[relative] = {"key": relative, "mime": None, "content": data, "size_bytes": len(data),
+                                    "sha256": info["sha256"], "created_at": None}
+                world["stored_files"].append(stored[relative])
+        file_report.append(info)
+        return info
+
     for row in world.get("documents", []):
-        old_path = row.get("path")
-        relative = safe_relative_path(old_path, uploads_dir)
+        relative = safe_relative_path(row.get("path"), uploads_dir)
         row["path"] = relative
-        file_info = file_digest(relative, uploads_dir)
-        file_report.append(file_info)
-        row["file_sha256"] = file_info["sha256"]
-        row["file_size_bytes"] = file_info["size_bytes"]
-    _load_intake_meta(world, uploads_dir, file_report)
+        info = file_info(relative)
+        row["file_sha256"] = info["sha256"]
+        row["file_size_bytes"] = info["size_bytes"]
+    _load_intake_meta(world, uploads_dir, file_info)
     return file_report
 
 
@@ -238,8 +263,8 @@ def _require_empty_target(database_url: str) -> None:
         with connection.cursor() as cursor:
             cursor.execute("SELECT version_num FROM alembic_version")
             version = cursor.fetchone()
-            if not version or version[0] != "0007_views":
-                raise RuntimeError("target must be at Alembic revision 0007_views before importing")
+            if not version or version[0] != "0008_stored_files":
+                raise RuntimeError("target must be at Alembic revision 0008_stored_files before importing")
             # Row-level security (FORCE, so the table owner too) hides every other tenant's rows from the
             # counts below, which then all read 0. tenants has no RLS and every tenant row references it.
             cursor.execute("SELECT id FROM tenants ORDER BY id LIMIT 5")
