@@ -60,7 +60,8 @@ def _detail(response: httpx.Response) -> str:
 async def _request(method: str, path: str, *, files=None, timeout_seconds: float | None = None) -> tuple[int, dict]:
     api_key = settings.medibytes_api_key
     if not api_key:
-        raise MediBytesRequestError(401, "MediBytes transcription is not configured. Set MEDIBYTES_API_KEY.")
+        # A key problem is server configuration, not the user's login: never pass 401 to the browser.
+        raise MediBytesRequestError(503, "MediBytes transcription is not configured. Set MEDIBYTES_API_KEY.")
 
     try:
         async with httpx.AsyncClient(
@@ -93,7 +94,7 @@ async def _request(method: str, path: str, *, files=None, timeout_seconds: float
         elif status == 404:
             message = f"MediBytes has no {path} endpoint; check MEDIBYTES_BASE_URL."
         elif status == 401:
-            message = "MediBytes rejected the API key. Check MEDIBYTES_API_KEY."
+            status, message = 503, "MediBytes rejected the API key. Check MEDIBYTES_API_KEY."
         elif status == 413:
             message = "MediBytes rejected the recording: it is larger than 25 MB."
         elif status == 415:

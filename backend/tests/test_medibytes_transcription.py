@@ -90,7 +90,7 @@ def test_upload_sends_the_bearer_key_and_reports_an_invalid_key(monkeypatch):
     _mock(monkeypatch, lambda _r: httpx.Response(401, json={"detail": "Unauthorized"}))
     with pytest.raises(client.MediBytesRequestError) as failure:
         asyncio.run(client.upload_audio("a.wav", "audio/wav", b"x"))
-    assert failure.value.status_code == 401
+    assert failure.value.status_code == 503
     assert "MEDIBYTES_API_KEY" in str(failure.value)
 
 
@@ -103,7 +103,7 @@ def test_missing_bearer_key_fails_before_audio_leaves_the_server(monkeypatch):
     )
     with pytest.raises(client.MediBytesRequestError) as failure:
         asyncio.run(client.upload_audio("a.wav", "audio/wav", b"x"))
-    assert failure.value.status_code == 401
+    assert failure.value.status_code == 503
     assert "MEDIBYTES_API_KEY" in str(failure.value)
 
 
