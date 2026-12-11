@@ -9,7 +9,7 @@ from datetime import datetime
 import pytest
 
 from app.db import SessionLocal
-from app.models import Alert, AuditEntry
+from app.models import Alert, AuditEntry, Patient
 
 from .helpers import generate_note, inject_event, inject_lab
 
@@ -319,8 +319,13 @@ def test_quality_precision_is_useful_dismissals_over_categorised_dismissals(clie
 
 def test_quality_counts_every_patient(client):
     db = SessionLocal()
+    db.add(Patient(
+        id="pat_quality_other", mrn="MB-1002", name="Other patient", age=47, sex="Other",
+        allergies=[], problems=[],
+    ))
+    db.flush()
     db.add(Alert(
-        id="alr_q_other", patient_id="pat_joseph", encounter_id=None, rule_id="R3", dedupe_key="hand:other",
+        id="alr_q_other", patient_id="pat_quality_other", encounter_id=None, rule_id="R3", dedupe_key="hand:other",
         status="dismissed", title="Other patient", dismissal_category="acted_on", evidence_event_ids=[],
     ))
     db.commit()

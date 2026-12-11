@@ -37,6 +37,7 @@ RECORD_ONLY = {
     "billing": "bill_line_items holds the lines",
     "discharge_report": "a generated print file; documents holds it",
     "progress_report": "a generated print file; documents holds it",
+    "result_review": "a write-once clinician review of a laboratory result",
 }
 # Payload keys that are layout or bookkeeping, not something the note says.
 SKIP_KEYS = {"header", "report", "not_documented", "needs_review", "source_event_ids", "evidence_event_ids",
@@ -150,6 +151,8 @@ def relative_path(path):
 def copy_row(table, row, tenant):
     out = {"tenant_id": tenant}
     for col, value in row.items():
+        if col == "tenant_id":
+            continue
         if col.endswith("_at"):
             value = ts(value)
         out[col] = value
@@ -197,19 +200,41 @@ def claim_items(payload):
 def project_world(world, tenant, stats):
     out = [f"SET LOCAL app.tenant_id = '{tenant}';",
            insert("tenants", {"id": tenant, "name": f"Hospital {tenant}", "environment": "demo"})]
+    default_users = [
+        ("u_meera", "Dr. Meera Shah", "doctor", True),
+        ("u_arjun", "Dr. Arjun Rao", "senior_doctor", True),
+        ("u_kiran", "Dr. Kiran Patel", "junior_doctor", True),
+        ("u_anita", "Nurse Anita Rao", "nurse", True),
+        ("sys_hms", "Hospital system link", "integration", False),
+    ]
+    source_users = {u.get("id"): u for u in world.get("users", []) if u}
+    for user_id, name, role, is_person in default_users:
+        user = source_users.get(user_id, {})
+        out.append(insert("users", {"tenant_id": tenant, "id": user_id,
+                                     "display_name": user.get("display_name") or name,
+                                     "role": user.get("role") or role,
+                                     "is_person": user.get("is_person", is_person),
+                                     "email": user.get("email"), "password_hash": user.get("password_hash"),
+                                     "is_active": user.get("is_active", True)}))
     patients = {p["id"]: p for p in world.get("patients", []) if p}
     drafts = {d["id"]: d for d in world.get("drafts", []) if d}
 
     for p in patients.values():
         out.append(insert("patients", {"tenant_id": tenant, "id": p["id"], "mrn": p["mrn"], "name": p["name"], "age": p["age"],
-                                       "sex": p["sex"], "weight_kg": p.get("weight_kg"), "height_cm": p.get("height_cm"),
+                                       "sex": p["sex"], "allergies": p.get("allergies") or [], "problems": p.get("problems") or [],
+                                       "weight_kg": p.get("weight_kg"), "height_cm": p.get("height_cm"),
                                        "code_status": p.get("code_status") or "Full code", "created_at": ts(p.get("created_at"))}))
     for e in world.get("encounters", []):
         kind = ENCOUNTER_KIND.get(str(e["kind"]).lower(), str(e["kind"]).upper())
         out.append(insert("encounters", {"tenant_id": tenant, "id": e["id"], "patient_id": e["patient_id"], "kind": kind,
-                                         "ward": e.get("ward"), "bed": e.get("bed"), "attending_name": e.get("attending"),
+                                         "ward": e.get("ward"), "bed": e.get("bed"), "attending": e.get("attending"),
+                                         "attending_name": e.get("attending"),
                                          "admitted_at": ts(e.get("admitted_at")), "discharged_at": ts(e.get("discharged_at")),
                                          "status": e.get("status") or "active"}))
+    for capture in world.get("intake_captures", []):
+        row = copy_row("intake_captures", capture, tenant)
+        out.append(insert("intake_captures", row))
+    intake_ids = {c.get("id") for c in world.get("intake_captures", []) if c}
     for d in world.get("documents", []):
         out.append(insert("documents", {**copy_row("documents", d, tenant), "path": relative_path(d.get("path"))}))
     for d in drafts.values():
@@ -226,9 +251,10 @@ def project_world(world, tenant, stats):
             # Before registration the code stores patient_id 'intake:<id>'; here the capture is its own row.
             intake_id = job["patient_id"].split(":", 1)[1]
             row.update(patient_id=None, encounter_id=None, intake_id=intake_id)
-            out.append(insert("intake_captures", {"tenant_id": tenant, "id": intake_id, "kind": "audio", "filename": job["upload_filename"],
-                                                  "mime": job["content_type"], "status": "used", "audio_id": job["audio_id"],
-                                                  "consent_by": job["submitted_by"], "consent_at": ts(job.get("created_at"))}))
+            if intake_id not in intake_ids:
+                out.append(insert("intake_captures", {"tenant_id": tenant, "id": intake_id, "kind": "audio", "filename": job["upload_filename"],
+                                                      "mime": job["content_type"], "status": "used", "audio_id": job["audio_id"],
+                                                      "consent_by": job["submitted_by"], "consent_at": ts(job.get("created_at"))}))
         out.append(insert("transcription_jobs", row))
 
     # Events: today's lists on the patient row become a migration event, so they turn into facts too.
@@ -278,7 +304,8 @@ def project_world(world, tenant, stats):
             "author_type": e["author_type"] if e["author_type"] in ("human", "model", "system", "device", "integration") else "system",
             "author_name": e.get("author_name") or "System", "status": e["status"], "confidence": e.get("confidence"),
             "supersedes_event_id": e.get("supersedes_event_id"), "document_id": e.get("document_id"),
-            "occurred_at": ts(e["occurred_at"]), "approved_by_name": e.get("approved_by"), "approved_at": ts(e.get("approved_at"))}))
+            "occurred_at": ts(e["occurred_at"]), "approved_by": e.get("approved_by"),
+            "approved_by_name": e.get("approved_by"), "approved_at": ts(e.get("approved_at"))}))
 
         claim_of = {}
         if kind in NOTE_TYPES:
@@ -474,9 +501,12 @@ REGISTRY = {
 
 
 def reference_data():
-    out = [insert("concepts", {"id": c, "kind": k, "display": d, "norm_key": norm(d)}) for c, k, d in CONCEPTS]
-    out += [insert("concept_aliases", {"norm_key": n, "kind": k, "concept_id": c}) for n, k, c in ALIASES]
-    out += [insert("concept_relations", {"concept_id": a, "relation": r, "target_concept_id": b, "detail": d}) for a, r, b, d in RELATIONS]
+    def upsert(table, row):
+        return insert(table, row).rstrip().removesuffix(";") + " ON CONFLICT DO NOTHING;"
+
+    out = [upsert("concepts", {"id": c, "kind": k, "display": d, "norm_key": norm(d)}) for c, k, d in CONCEPTS]
+    out += [upsert("concept_aliases", {"norm_key": n, "kind": k, "concept_id": c}) for n, k, c in ALIASES]
+    out += [upsert("concept_relations", {"concept_id": a, "relation": r, "target_concept_id": b, "detail": d}) for a, r, b, d in RELATIONS]
     return out
 
 

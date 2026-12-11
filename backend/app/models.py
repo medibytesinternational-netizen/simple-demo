@@ -1,7 +1,6 @@
-from sqlalchemy import Column, DateTime, Float, Integer, String, Text
-from sqlalchemy import JSON
+from sqlalchemy import Boolean, Column, Float, Integer, String, Text
 
-from .db import Base, utcnow
+from .db import Base, DateTimeType as DateTime, JSONType as JSON, RelativeFilePathType, TextArrayType, utcnow
 
 
 class Patient(Base):
@@ -17,6 +16,19 @@ class Patient(Base):
     weight_kg = Column(Float)
     height_cm = Column(Float)
     code_status = Column(String, default="Full code")
+    created_at = Column(DateTime, default=utcnow)
+
+
+class StaffUser(Base):
+    __tablename__ = "users"
+
+    id = Column(String, primary_key=True)
+    display_name = Column(String, nullable=False)
+    role = Column(String, nullable=False)
+    is_person = Column(Boolean, nullable=False, default=True)
+    email = Column(String)
+    password_hash = Column(Text)
+    is_active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime, default=utcnow)
 
 
@@ -72,8 +84,8 @@ class Draft(Base):
     prompt_version = Column(String, default="v1")
     model = Column(String)
     llm_call_id = Column(String)
-    evidence_event_ids = Column(JSON, default=list)
-    created_from_event_ids = Column(JSON, default=list)
+    evidence_event_ids = Column(TextArrayType, default=list)
+    created_from_event_ids = Column(TextArrayType, default=list)
     edited_by = Column(String)
     approved_by = Column(String)
     rejected_reason = Column(String)
@@ -128,7 +140,7 @@ class Alert(Base):
     title = Column(String, nullable=False)
     explanation = Column(Text)
     recommended_action = Column(Text)
-    evidence_event_ids = Column(JSON, default=list)
+    evidence_event_ids = Column(TextArrayType, default=list)
     acknowledged_by = Column(String)
     dismissed_by = Column(String)
     dismissal_reason = Column(Text)
@@ -146,7 +158,7 @@ class Document(Base):
     encounter_id = Column(String)
     filename = Column(String)
     mime = Column(String)
-    path = Column(String)
+    path = Column(RelativeFilePathType)
     image_kind = Column(String, default="file")
     doc_type = Column(String, default="lab_report")
     ocr_status = Column(String, default="pending")
@@ -230,7 +242,7 @@ class BillLineItem(Base):
     amount = Column(Float, default=0)
     expected_amount = Column(Float)
     billed_at = Column(DateTime, default=utcnow)
-    documentation_event_ids = Column(JSON, default=list)
+    documentation_event_ids = Column(TextArrayType, default=list)
 
 
 class ClaimReview(Base):

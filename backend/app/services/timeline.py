@@ -176,7 +176,7 @@ def get_event(db: Session, event_id: str) -> TimelineEvent:
 
 def _medications(events: list[TimelineEvent], kinds: tuple[str, ...]) -> list[dict[str, Any]]:
     by_drug: dict[str, dict[str, Any]] = {}
-    for event in sorted(events, key=lambda e: e.occurred_at):
+    for event in sorted(events, key=lambda e: (e.occurred_at, e.created_at, e.id)):
         if event.type != "med_order":
             continue
         payload = event.payload or {}
@@ -206,6 +206,11 @@ def _medications(events: list[TimelineEvent], kinds: tuple[str, ...]) -> list[di
 
 def _latest_labs(events: list[TimelineEvent]) -> list[dict[str, Any]]:
     latest: dict[str, tuple[datetime, TimelineEvent]] = {}
+    reviewed_event_ids = {
+        str((event.payload or {}).get("reviewed_event_id"))
+        for event in events
+        if event.type == "result_review" and (event.payload or {}).get("reviewed_event_id")
+    }
     for event in events:
         if event.type != "lab_result":
             continue
@@ -228,7 +233,7 @@ def _latest_labs(events: list[TimelineEvent]) -> list[dict[str, Any]]:
                 "unit": payload.get("unit", ""),
                 "reference_range": payload.get("reference_range", ""),
                 "flag": payload.get("flag", "unknown"),
-                "review_status": payload.get("review_status", "reviewed"),
+                "review_status": "reviewed" if event.id in reviewed_event_ids else payload.get("review_status", "reviewed"),
                 "collected_at": payload.get("collected_at", event.occurred_at.isoformat()),
             }
         )

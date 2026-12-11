@@ -7,7 +7,7 @@ PRD F12: "checks completeness" - a lab report is not a pre-authorisation approva
 from __future__ import annotations
 
 from app.db import SessionLocal
-from app.models import Document, DocumentRequest
+from app.models import Document, DocumentRequest, Patient
 
 from .helpers import text_pdf
 
@@ -40,11 +40,17 @@ def _commit_critical(client):
 def _add_document(doc_id, doc_type, patient_id="pat_ravi", status="reviewed"):
     db = SessionLocal()
     try:
+        if db.get(Patient, patient_id) is None:
+            db.add(Patient(
+                id=patient_id, mrn="MB-1002", name="Other patient", age=40, sex="Other",
+                allergies=[], problems=[],
+            ))
+            db.flush()
         db.add(
             Document(
                 id=doc_id,
                 patient_id=patient_id,
-                encounter_id=db.get(Document, "doc_seed_outside").encounter_id,
+                encounter_id=(db.get(Document, "doc_seed_outside").encounter_id if patient_id == "pat_ravi" else None),
                 filename=f"{doc_id}.pdf",
                 mime="application/pdf",
                 path="",

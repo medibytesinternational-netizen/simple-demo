@@ -17,6 +17,8 @@ from dataclasses import dataclass
 
 from fastapi import HTTPException, Request
 
+from ..config import settings
+
 
 @dataclass(frozen=True)
 class User:
@@ -36,6 +38,7 @@ USERS = [
 ]
 ROLE_LABELS = {"doctor": "Admin", "senior_doctor": "Senior doctor", "junior_doctor": "Junior doctor", "nurse": "Nurse"}
 TASK_ROLES = ("senior_doctor", "junior_doctor", "nurse")
+STARTER_USERS = tuple(USERS)  # the seed list; USERS itself is replaced from the users table in clinical mode
 DIRECTORY = {user.id: user for user in USERS}
 TASK_ASSIGNEES = {user.role: user for user in USERS if user.role in TASK_ROLES}
 DEFAULT_USER_ID = "u_meera"
@@ -48,6 +51,61 @@ SYSTEM_ACTOR_HEADER = "x-system-id"
 SYSTEM_ACTORS = {
     "sys_hms": User("sys_hms", "Hospital system link", SYSTEM_ROLE, "/dashboard"),
 }
+
+
+def _home_for(role: str) -> str:
+    return "/timeline" if role == "doctor" else "/dashboard" if role == SYSTEM_ROLE else "/tasks"
+
+
+def seed_database_users() -> None:
+    """Seed the approved starter directory once; PostgreSQL becomes the runtime source."""
+    if not settings.clinical_pg_schema:
+        return
+    from ..db import SessionLocal
+    from ..models import StaffUser
+
+    # The starter list, not the in-process directory: load_database_users replaces USERS with the table.
+    rows = [*STARTER_USERS, *SYSTEM_ACTORS.values()]
+    with SessionLocal() as db:
+        for person in rows:
+            # Insert only: an existing row is the admin's (deactivated, renamed or re-roled) and is kept.
+            if db.get(StaffUser, person.id) is None:
+                db.add(StaffUser(
+                    tenant_id=settings.tenant_id,
+                    id=person.id,
+                    display_name=person.name,
+                    role=person.role,
+                    is_person=person.role != SYSTEM_ROLE,
+                    is_active=True,
+                ))
+        db.commit()
+
+
+def load_database_users() -> None:
+    """Refresh the in-process directory from the tenant's users table."""
+    if not settings.clinical_pg_schema:
+        return
+    from sqlalchemy import select
+
+    from ..db import SessionLocal
+    from ..models import StaffUser
+
+    with SessionLocal() as db:
+        rows = list(db.scalars(select(StaffUser).where(StaffUser.is_active.is_(True))))
+    # A fixed order, not the table's: the starter staff in their usual order, then the rest by name.
+    # It is the order /api/users shows, and it decides which of two same-role staff gets that role's tasks.
+    starter = {user.id: index for index, user in enumerate(STARTER_USERS)}
+    rows.sort(key=lambda row: (starter.get(row.id, len(starter)), row.display_name, row.id))
+    loaded = [
+        User(row.id, row.display_name, row.role, _home_for(row.role))
+        for row in rows
+        if row.is_person
+    ]
+    USERS[:] = loaded
+    DIRECTORY.clear()
+    DIRECTORY.update({user.id: user for user in loaded})
+    TASK_ASSIGNEES.clear()
+    TASK_ASSIGNEES.update({user.role: user for user in loaded if user.role in TASK_ROLES})
 
 # action -> roles allowed. Every action is the doctor's, except ingest, which is the system's.
 PERMISSIONS: dict[str, set[str]] = {
