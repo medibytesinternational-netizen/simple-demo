@@ -24,6 +24,8 @@ _data: dict = {}
 def _plain(value):
     if isinstance(value, (datetime.datetime, datetime.date)):
         return value.isoformat()
+    if isinstance(value, bytes):
+        return "\\x" + value.hex()  # PostgreSQL bytea hex input, so the JSON stays loadable
     return value
 
 
