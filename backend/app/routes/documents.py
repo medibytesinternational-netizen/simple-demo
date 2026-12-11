@@ -3,19 +3,17 @@ from __future__ import annotations
 import logging
 import re
 import uuid
-from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
-from ..services import credits
+from ..services import credits, file_store
 from ..services.identity import acting_name, current_patient_id, require
-from ..config import settings
 from ..db import get_db, utcnow
 from ..models import (
     Document,
@@ -123,14 +121,13 @@ async def document_upload(
         raise HTTPException(400, "File too large (max 12 MB)")
     credits.charge(db, CREDIT_OPERATION[doc_type], feature="F8")
     safe = re.sub(r"[^A-Za-z0-9_.-]", "_", file.filename or "upload.png")
-    stored = settings.uploads_dir / f"{uuid.uuid4().hex[:10]}_{safe}"
-    stored.write_bytes(contents)
+    key = file_store.put(db, f"{uuid.uuid4().hex[:10]}_{safe}", contents, file.content_type)
     document = new_document(
         db,
         patient_id=patient.id,
         encounter_id=encounter.id,
         filename=safe,
-        path=str(stored),
+        path=key,
         mime=file.content_type or "image/png",
         image_kind="file",
         doc_type=doc_type,
@@ -193,10 +190,10 @@ def document_image(document_id: str, db: Session = Depends(get_db)):
             media_type="image/svg+xml",
             headers={"Cache-Control": "no-store"},
         )
-    path = Path(document.path or "")
-    if not path.exists():
+    data = file_store.get(db, document.path)
+    if data is None:
         raise HTTPException(404, "Stored image missing")
-    return FileResponse(path, media_type=document.mime or "application/octet-stream")
+    return Response(data, media_type=document.mime or "application/octet-stream")
 
 
 @router.get("/documents/{document_id}/file")

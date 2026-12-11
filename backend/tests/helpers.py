@@ -141,10 +141,14 @@ class FakeMediBytesHTTP:
         self.jobs: dict[str, dict[str, Any]] = {}
         self.failure_status: int | None = None
         self.network_error = False
-        self.settings = SimpleNamespace(medibytes_base_url=self.BASE, medibytes_timeout_seconds=90)
+        self.settings = SimpleNamespace(
+            medibytes_base_url=self.BASE,
+            medibytes_timeout_seconds=90,
+            medibytes_api_key="test-bearer-key",
+        )
 
     def set_success(self, job_id: str, transcript: str | None = None) -> None:
-        self.jobs[job_id].update(status="completed", transcript=transcript or self.TRANSCRIPT)
+        self.jobs[job_id].update(status="succeeded", transcript=transcript or self.TRANSCRIPT)
 
     def set_status(self, job_id: str, status: str, **fields: Any) -> None:
         self.jobs[job_id].update(status=status, **fields)
@@ -165,14 +169,23 @@ class FakeMediBytesHTTP:
         if self.failure_status:
             return httpx.Response(self.failure_status, json={"detail": "simulated"}, request=request)
         path = request.url.path
-        if path == "/api/audio/jobs" and request.method == "POST":
+        if path == "/api/v1/transcriptions" and request.method == "POST":
             filename, content_type, audio = self._multipart(request)["file"]
             self.calls.append((filename or "", content_type, audio))
             job_id = f"job-{len(self.calls)}"
-            self.jobs[job_id] = {"job_id": job_id, "status": "queued", "transcript": None, "error_code": None, "error_detail": None}
-            return httpx.Response(202, json={"job_id": job_id, "status": "queued", "status_url": f"/api/audio/jobs/{job_id}"}, request=request)
-        if path.startswith("/api/audio/jobs/") and request.method == "GET":
-            payload = self.jobs.get(path.removeprefix("/api/audio/jobs/"))
+            self.jobs[job_id] = {"status": "queued", "jobs_ahead": 0, "transcript": None, "error": None}
+            return httpx.Response(
+                202,
+                json={
+                    "job_id": job_id,
+                    "status": "queued",
+                    "jobs_ahead": 0,
+                    "status_url": f"/api/v1/transcriptions/{job_id}",
+                },
+                request=request,
+            )
+        if path.startswith("/api/v1/transcriptions/") and request.method == "GET":
+            payload = self.jobs.get(path.removeprefix("/api/v1/transcriptions/"))
             if payload is not None:
                 return httpx.Response(200, json=payload, request=request)
             return httpx.Response(404, json={"detail": "job not found"}, request=request)

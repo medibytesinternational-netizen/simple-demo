@@ -152,18 +152,20 @@ def save_transcript(db: Session, job: TranscriptionJob, transcript: str | None) 
 
 
 def apply_api_status(db: Session, job: TranscriptionJob, payload: dict[str, Any]) -> None:
-    """Fold one GET /api/audio/jobs/{id} reply into the local record."""
+    """Fold one GET /api/v1/transcriptions/{id} reply into the local record."""
     state = payload.get("status")
     if job.job_status != "succeeded":
-        if state == "completed":
+        if state in {"succeeded", "completed"}:
             save_transcript(db, job, payload.get("transcript"))
         elif state == "discarded":
             _fail(job, "No speech was found in the recording.")
         elif state in {"failed", "cancelled"}:
+            error = payload.get("error")
             code = payload.get("error_code")
             _fail(
                 job,
-                medibytes_transcription.ERROR_MESSAGES.get(code)
+                (error.strip() if isinstance(error, str) and error.strip() else None)
+                or medibytes_transcription.ERROR_MESSAGES.get(code)
                 or payload.get("error_detail")
                 or f"MediBytes could not process this recording ({code or state}).",
             )
@@ -262,8 +264,8 @@ async def submit_transcription(
     db: Session,
     *,
     audio_id: str,
-    patient_id: str,
-    encounter_id: str,
+    patient_id: str | None,  # None only for an intake recording in the clinical schema (it has intake_id)
+    encounter_id: str | None,
     feature: str,
     filename: str,
     content_type: str,

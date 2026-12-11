@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import re
 from datetime import date
-from pathlib import Path
 from typing import Any
 
 from sqlalchemy.orm import Session
 
+from . import file_store
 from .identity import acting_name
 from ..config import settings
 from ..db import utcnow
@@ -159,22 +160,24 @@ _RX_LINE = re.compile(
 _LABEL_LINE = re.compile(r"^\s*(" + "|".join(LABELS) + r")\s*:\s*(.*)$", re.I)
 
 
-def _pdf_pages(path: Path) -> list[str]:
+def _pdf_pages(data: bytes | None) -> list[str]:
+    if not data:
+        return []
     try:
         from pypdf import PdfReader
 
-        reader = PdfReader(str(path))
+        reader = PdfReader(io.BytesIO(data))
         return [page.extract_text() or "" for page in reader.pages[:10]]
     except Exception:
         return []
 
 
-def _pdf_text(path: Path) -> str:
+def _pdf_text(data: bytes | None) -> str:
     """Best-effort text-layer extraction from a text PDF.
 
     Scanned PDFs have no text layer; they return "" and the document goes to manual entry.
     """
-    return "\n".join(_pdf_pages(path)).strip()
+    return "\n".join(_pdf_pages(data)).strip()
 
 
 def collected_date(text: str, fallback: str) -> str:
@@ -279,7 +282,7 @@ def parse_report(doc_type: str, pages: list[str], fallback_date: str) -> dict[st
     return {"document_type": doc_type, "fields": fields, "raw_text": text.strip()}
 
 
-def _live_extract(document: Document, path: Path, is_image: bool) -> dict[str, Any] | None:
+def _live_extract(document: Document, data: bytes | None, is_image: bool) -> dict[str, Any] | None:
     from openai import OpenAI
 
     doc_type = document.doc_type or "lab_report"
@@ -287,13 +290,15 @@ def _live_extract(document: Document, path: Path, is_image: bool) -> dict[str, A
     client = OpenAI(api_key=settings.openai_api_key)
     user_content: str | list[dict[str, Any]]
     if is_image:
-        encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+        if not data:
+            raise ValueError("Stored file missing")
+        encoded = base64.b64encode(data).decode("ascii")
         user_content = [
             {"type": "text", "text": f"Extract this scanned {label}."},
             {"type": "image_url", "image_url": {"url": f"data:{document.mime};base64,{encoded}"}},
         ]
     else:
-        pdf_text = _pdf_text(path)
+        pdf_text = _pdf_text(data)
         if not pdf_text:
             raise ValueError("PDF has no extractable text layer")
         user_content = f"Extract the fields of this {label} from this PDF text. Treat the supplied text as the only source.\n\n" + pdf_text[:20000]
@@ -328,20 +333,20 @@ def run_ocr(db: Session, document: Document) -> dict[str, Any]:
     mode = settings.effective_llm_mode
     doc_type = document.doc_type or "lab_report"
     extracted: dict[str, Any] | None = None
-    path = Path(document.path or "")
+    data = file_store.get(db, document.path)
     is_image = bool(document.mime and document.mime.startswith("image/"))
     is_pdf = document.mime == "application/pdf" or (document.filename or "").lower().endswith(".pdf")
     used_model = False
     if mode == "live" and document.image_kind == "file" and (is_image or is_pdf):
         try:
-            extracted = _live_extract(document, path, is_image)
+            extracted = _live_extract(document, data, is_image)
             used_model = extracted is not None
         except Exception:
             extracted = None
     if extracted is None:
         # No key (or the model failed): read the PDF text layer. A scan or image has none, so no fields.
         fallback_date = (document.uploaded_at or utcnow()).date().isoformat()
-        pages = _pdf_pages(path) if (is_pdf and document.image_kind == "file") else []
+        pages = _pdf_pages(data) if (is_pdf and document.image_kind == "file") else []
         extracted = parse_report(doc_type, pages, fallback_date)
     extracted.setdefault("document_type", doc_type)
     document.extracted = extracted

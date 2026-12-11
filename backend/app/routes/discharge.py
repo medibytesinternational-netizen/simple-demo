@@ -98,7 +98,7 @@ def discharge_print(draft_id: str, db: Session = Depends(get_db)):
 # --------------------------------------------------------------------------
 from sqlalchemy import select  # noqa: E402
 
-from ..config import settings  # noqa: E402
+from ..services import file_store  # noqa: E402
 from ..db import utcnow  # noqa: E402
 from ..models import TimelineEvent  # noqa: E402
 from ..services import discharge_form  # noqa: E402
@@ -135,13 +135,10 @@ def discharge_report(db: Session = Depends(get_db)):
         source="F9", author_type="human", author_name=acting_name(), status="approved",
         occurred_at=made_at, approved_by=acting_name(),
     )
-    folder = settings.uploads_dir / "notes"
-    folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"{event.id}.html"
-    path.write_text(html, encoding="utf-8")
+    path = file_store.put(db, f"notes/{event.id}.html", html.encode("utf-8"), "text/html")
     document = new_document(
         db, patient_id=patient.id, encounter_id=encounter.id,
-        filename=f"{discharge_form.TITLE} {patient.mrn} {made_at:%Y-%m-%d %H%M}.html", path=str(path),
+        filename=f"{discharge_form.TITLE} {patient.mrn} {made_at:%Y-%m-%d %H%M}.html", path=path,
         mime="text/html", image_kind=GENERATED_KIND, doc_type=discharge_form.REPORT_TYPE,
     )
     document.ocr_status = "confirmed"

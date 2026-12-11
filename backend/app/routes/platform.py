@@ -4,21 +4,23 @@ from __future__ import annotations
 
 import re
 
-from pathlib import Path
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from ..db import get_db, utcnow
 from ..models import Encounter, Patient
 from ..config import settings
+from ..dates import HOSPITAL_TIMEZONE
 from ..services import credits, intake
 from ..services.context import create_transcript_event
 from ..services.drafts import create_draft
 from ..services.ocr import new_document, run_ocr
-from ..services.identity import DIRECTORY, PERMISSIONS, USERS, acting_name, acting_user, require
+from ..services import identity
+from ..services.identity import DIRECTORY, PERMISSIONS, acting_name, acting_user, require
 from ..services.timeline import add_audit, add_event, new_id
 from ..services.medibytes_note import format_note_sections, note_segments
 from ..services.report_templates import generate_report_template
@@ -60,7 +62,7 @@ def allowed_actions(user=None) -> list[str]:
 
 @router.get("/users")
 def users():
-    return {"users": [user_dict(user) for user in USERS], "acting": user_dict(acting_user())}
+    return {"users": [user_dict(user) for user in identity.USERS], "acting": user_dict(acting_user())}
 
 
 @router.get("/patients")
@@ -99,7 +101,7 @@ def register_patient(body: PatientCreate, db: Session = Depends(get_db)):
     allergies = [a.strip() for a in body.allergies if a.strip()]
     for intake_id in dict.fromkeys(body.intake_ids):
         try:
-            meta = intake.load(intake_id)
+            meta = intake.load(db, intake_id)
         except KeyError:
             raise HTTPException(404, f"Intake {intake_id} not found") from None
         if meta.get("attached_to"):
@@ -207,8 +209,8 @@ async def intake_document(file: UploadFile = File(...), doc_type: str = Form("au
     if not (is_image or mime == "application/pdf" or name.endswith(".pdf")):
         raise HTTPException(415, "Upload a PDF or a photo of the document")
     credits.charge(db, "report_reading", feature="F8", mode=settings.effective_llm_mode)
-    meta = intake.create("document", file.filename or "document", mime, contents, doc_type=doc_type)
-    text = intake.document_text(Path(meta["path"]), mime)
+    meta = intake.create(db, "document", file.filename or "document", mime, contents, doc_type=doc_type)
+    text = intake.document_text(contents, mime, file.filename or "")
     if doc_type == "auto":
         # No type is asked for: a page of medicines is a prescription, anything else a discharge summary.
         doc_type = meta["doc_type"] = intake.guess_doc_type(text, file.filename or "")
@@ -221,7 +223,7 @@ async def intake_document(file: UploadFile = File(...), doc_type: str = Form("au
                          "reference_range": v.get("reference_range", "")} for v in values])
     if not fields:
         meta["error"] = "No details could be read. Type them in the form; the document is still attached."
-    intake.save(meta)
+    intake.save(db, meta)
     add_audit(db, "intake_document_read", "intake", meta["id"], None, after={"fields": sorted(fields), "method": method, "doc_type": doc_type})
     db.commit()
     return _intake_out(meta)
@@ -243,16 +245,23 @@ async def intake_audio(file: UploadFile = File(...), consent: bool = Form(False)
     if not contents:
         raise HTTPException(400, "The audio file is empty")
     meta = intake.create(
-        "audio", file.filename or "consultation.webm", file.content_type or "audio/webm", contents,
+        db, "audio", file.filename or "consultation.webm", file.content_type or "audio/webm", contents,
         consent_by=acting_name(), consent_at=utcnow().isoformat(),
     )
     audio_id = safe_audio_id(meta["id"])
+    # No patient exists yet. The clinical schema keeps patient keys real: the job has no patient and
+    # points at its intake_captures row instead (committed with the job). SQLite keeps its placeholder.
+    clinical = settings.clinical_pg_schema
+    if clinical:
+        _record_intake_capture(db, meta)
+    # Keep the recording even if the upload below rolls the session back (for example, no credits left).
+    db.commit()
     try:
         job = await submit_transcription(
             db,
             audio_id=audio_id,
-            patient_id=f"intake:{meta['id']}",
-            encounter_id="",
+            patient_id=None if clinical else f"intake:{meta['id']}",
+            encounter_id=None if clinical else "",
             feature="F1",
             filename=meta["filename"],
             content_type=meta["mime"],
@@ -262,11 +271,12 @@ async def intake_audio(file: UploadFile = File(...), consent: bool = Form(False)
         )
     except HTTPException as exc:
         meta.update(status="failed", error=str(exc.detail), audio_id=audio_id)
-        intake.save(meta)
+        intake.save(db, meta)
+        db.commit()
         raise
     meta["audio_id"] = audio_id
     meta["status"] = "running"
-    intake.save(meta)
+    intake.save(db, meta)
     add_audit(db, "intake_audio_submitted", "intake", meta["id"], None, actor_type="model", actor_name="MediBytes Transcription API", after={"audio_id": audio_id, "consent_by": meta["consent_by"]})
     db.commit()
     return _intake_out(meta)
@@ -275,7 +285,7 @@ async def intake_audio(file: UploadFile = File(...), consent: bool = Form(False)
 @router.get("/intake/{intake_id}", dependencies=[Depends(require("register_patient"))])
 async def intake_status(intake_id: str, db: Session = Depends(get_db)):
     try:
-        meta = intake.load(intake_id)
+        meta = intake.load(db, intake_id)
     except KeyError:
         raise HTTPException(404, "Intake not found") from None
     if meta["kind"] == "audio" and meta["status"] == "running":
@@ -298,13 +308,36 @@ async def intake_status(intake_id: str, db: Session = Depends(get_db)):
                 method=method,
                 preview=content,
             )
-        intake.save(meta)
+        intake.save(db, meta)
+        db.commit()
     return _intake_out(meta)
+
+
+def _record_intake_capture(db: Session, meta: dict) -> None:
+    """Clinical schema: the capture as an intake_captures row, which a transcription job may reference
+    before the patient exists. shortcut: the row records only creation and use; meta.json keeps the live
+    status (running, ready, failed) until intake itself moves into the table."""
+    consent_at = meta.get("consent_at")
+    db.execute(
+        text("""
+            INSERT INTO intake_captures (tenant_id, id, kind, filename, mime, path, consent_by, consent_at)
+            VALUES (:tenant_id, :id, :kind, :filename, :mime, :path, :consent_by, :consent_at)
+        """),
+        {
+            "tenant_id": settings.tenant_id, "id": meta["id"], "kind": meta["kind"],
+            "filename": meta.get("filename"), "mime": meta.get("mime"),
+            # The stored_files key, like every stored path in the clinical schema.
+            "path": meta["path"],
+            "consent_by": meta.get("consent_by"),
+            # meta.json holds hospital wall time; a bare string would be read in the session's zone.
+            "consent_at": datetime.fromisoformat(consent_at).replace(tzinfo=HOSPITAL_TIMEZONE) if consent_at else None,
+        },
+    )
 
 
 def _attach_intake(db: Session, patient: Patient, encounter: Encounter, intake_id: str) -> dict:
     """Give the new patient what was captured at intake."""
-    meta = intake.load(intake_id)
+    meta = intake.load(db, intake_id)
     if meta["kind"] == "document":
         document = new_document(
             db, patient_id=patient.id, encounter_id=encounter.id, filename=meta["filename"],
@@ -343,7 +376,12 @@ def _attach_intake(db: Session, patient: Patient, encounter: Encounter, intake_i
         job.draft_id = draft.id
         out = {"intake_id": intake_id, "kind": "audio", "draft_id": draft.id}
     meta["attached_to"] = patient.id
-    intake.save(meta)
+    if settings.clinical_pg_schema:  # a document capture has no row; the UPDATE then changes nothing
+        db.execute(
+            text("UPDATE intake_captures SET patient_id = :patient_id, status = 'used' WHERE tenant_id = :tenant_id AND id = :id"),
+            {"patient_id": patient.id, "tenant_id": settings.tenant_id, "id": intake_id},
+        )
+    intake.save(db, meta)
     add_audit(db, "intake_attached", "intake", intake_id, patient.id, after=out)
     return out
 

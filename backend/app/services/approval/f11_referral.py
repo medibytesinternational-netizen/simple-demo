@@ -76,20 +76,17 @@ def store_referral_form(ctx: ApprovalContext, event) -> None:
     """The approved referral form, stored so the timeline can open and print it."""
     if ctx.payload.get("format") != "referral_v2":
         return
-    from ...config import settings
+    from .. import file_store
     from ..note_document import GENERATED_KIND
     from ..ocr import new_document
     from ..referral_form import REFERRAL_DOC_TYPE, render_html
     from ..timeline import add_audit
 
-    folder = settings.uploads_dir / "notes"
-    folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"{event.id}.html"
-    path.write_text(render_html({**ctx.payload, **(event.payload or {})}), encoding="utf-8")
+    path = file_store.put(ctx.db, f"notes/{event.id}.html", render_html({**ctx.payload, **(event.payload or {})}).encode("utf-8"), "text/html")
     now = utcnow()
     document = new_document(
         ctx.db, patient_id=ctx.patient.id, encounter_id=ctx.encounter.id,
-        filename=f"Referral {ctx.patient.mrn} {now:%Y-%m-%d %H%M}.html", path=str(path), mime="text/html",
+        filename=f"Referral {ctx.patient.mrn} {now:%Y-%m-%d %H%M}.html", path=path, mime="text/html",
         image_kind=GENERATED_KIND, doc_type=REFERRAL_DOC_TYPE,
     )
     document.ocr_status = "confirmed"

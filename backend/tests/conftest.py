@@ -9,7 +9,13 @@ import os
 import tempfile
 
 _tmp = tempfile.mkdtemp(prefix="medibytes-test-")
-os.environ["DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
+_test_database_url = os.environ.get("TEST_DATABASE_URL")
+if _test_database_url:
+    if not _test_database_url.startswith(("sqlite://", "postgresql://", "postgresql+psycopg://")):
+        raise RuntimeError("TEST_DATABASE_URL must point to SQLite or PostgreSQL")
+    os.environ["DATABASE_URL"] = _test_database_url
+else:
+    os.environ["DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
 # Uploads, signed notes and intake files go to the temporary folder too, never the real uploads/.
 os.environ["UPLOADS_DIR"] = f"{_tmp}/uploads"
 os.environ["LLM_MODE"] = "cached"
@@ -17,6 +23,7 @@ os.environ["OPENAI_API_KEY"] = ""
 os.environ["MEDIBYTES_BACKGROUND"] = "0"
 # Scenario clock: tests are written against the fixed demo time.
 os.environ["MEDIBYTES_CLOCK"] = "demo"
+os.environ["CLINICAL_PG_SCHEMA"] = os.environ.get("TEST_CLINICAL_SCHEMA", "0")
 os.environ.pop("OPENAI_BASE_URL", None)
 
 import pytest  # noqa: E402

@@ -19,9 +19,9 @@ def _listed(client) -> dict[str, dict]:
     return {m["drug"]: m for m in response.json()["draft"]["content"]["medications"]}
 
 
-def _discrepancy_for(client, drug: str) -> dict:
+def _open_discrepancy(client) -> dict:
     items = client.get("/api/medications/reconciliation").json()["discrepancies"]
-    return next(i for i in items if i["drug"] == drug and i["status"] == "open")
+    return next(i for i in items if i["status"] == "open")
 
 
 def test_a_drug_stopped_by_order_is_not_on_the_discharge_medication_list(client):
@@ -41,8 +41,9 @@ def test_a_drug_stopped_by_order_is_not_on_the_discharge_medication_list(client)
 
 def test_a_drug_stopped_by_a_reconciliation_decision_is_not_on_the_list(client):
     drugs = _active(client)
-    target = drugs[0]
-    item = _discrepancy_for(client, target)
+    item = _open_discrepancy(client)
+    target = item["drug"]
+    assert target in drugs
     resolved = client.post(
         f"/api/medications/reconciliation/{item['id']}/resolve",
         json={"decision": "stop", "note": REASON},
@@ -56,8 +57,9 @@ def test_a_drug_stopped_by_a_reconciliation_decision_is_not_on_the_list(client):
 
 def test_a_continue_decision_keeps_the_drug_on_the_list(client):
     drugs = _active(client)
-    target = drugs[0]
-    item = _discrepancy_for(client, target)
+    item = _open_discrepancy(client)
+    target = item["drug"]
+    assert target in drugs
     assert client.post(
         f"/api/medications/reconciliation/{item['id']}/resolve",
         json={"decision": "continue", "note": REASON},

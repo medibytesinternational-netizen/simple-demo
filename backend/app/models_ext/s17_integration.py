@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from sqlalchemy import JSON, Column, DateTime, Integer, String, Text
+from sqlalchemy import Column, Integer, String, Text
 
-from ..db import Base, utcnow
+from ..db import Base, DateTimeType as DateTime, JSONType as JSON, RawJSONType as RawJSON, utcnow
 from . import resettable
 
 
@@ -36,7 +36,7 @@ class OutboundMessage(Base):
     id = Column(String, primary_key=True)
     system = Column(String, default="hospital")
     resource_type = Column(String, nullable=False)
-    payload = Column(JSON, default=dict)
+    payload = Column(RawJSON, default=dict)
     status = Column(String, default="queued", index=True)  # queued | sent | failed | not_configured
     attempts = Column(Integer, default=0)
     last_error = Column(Text)

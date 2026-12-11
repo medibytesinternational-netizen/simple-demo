@@ -1,5 +1,5 @@
 -- MediBytes clinical database: core, notes, structured facts, concepts, findings.
--- Design artefact for team-lead review (see ../MediBytes-Clinical-Database-Design.md).
+-- Approved design schema (see ../MediBytes-Clinical-Database-Design.md, decisions C1–C13).
 -- Target: PostgreSQL 18. Run on an empty database: psql -v ON_ERROR_STOP=1 -f schema.sql
 --
 -- Conventions
@@ -47,8 +47,8 @@ CREATE TABLE users (
 CREATE UNIQUE INDEX uq_users_email ON users (tenant_id, lower(email)) WHERE email IS NOT NULL;
 
 -- ─────────────────────────────────────────────────────────────── patients and visits
--- Allergies and problems are no longer JSON lists on the patient: they are allergy_facts and
--- condition_facts, each traceable to the event that recorded them.
+-- Allergy and problem facts are authoritative from M1. The JSON snapshots stay through M2 so
+-- the existing readers remain available during comparison; M3 removes them.
 CREATE TABLE patients (
   tenant_id          varchar(32) NOT NULL REFERENCES tenants (id),
   id                 varchar(64) NOT NULL,
@@ -56,6 +56,9 @@ CREATE TABLE patients (
   name               text        NOT NULL CHECK (btrim(name) <> ''),
   age                integer     NOT NULL CHECK (age BETWEEN 0 AND 130),
   sex                text        NOT NULL CHECK (btrim(sex) <> ''),
+  -- Compatibility snapshots retained through M2; typed facts become authoritative in M1.
+  allergies          jsonb       NOT NULL DEFAULT '[]',
+  problems           jsonb       NOT NULL DEFAULT '[]',
   weight_kg          numeric(5, 1) CHECK (weight_kg > 0),
   height_cm          numeric(5, 1) CHECK (height_cm > 0),
   code_status        text        NOT NULL DEFAULT 'Full code',
@@ -75,6 +78,7 @@ CREATE TABLE encounters (
   ward              text,
   bed               text,
   attending_name    text,
+  attending         text,        -- SQLite ORM compatibility through M2
   attending_user_id varchar(64),
   admitted_at       timestamptz,
   discharged_at     timestamptz,
@@ -96,7 +100,7 @@ CREATE TABLE documents (
   doc_type        text        NOT NULL,
   filename        text,
   mime            text,
-  path            text CHECK (path IS NULL OR (path ~ '^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_.-]+)*$' AND path !~ '(^|/)\.+(/|$)')),
+  path            text CHECK (path IS NULL OR path = '' OR (path ~ '^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_.-]+)*$' AND path !~ '(^|/)\.+(/|$)')),
   file_sha256     char(64) CHECK (file_sha256 ~ '^[0-9a-f]{64}$'),
   file_size_bytes bigint CHECK (file_size_bytes >= 0),
   image_kind      varchar(10) NOT NULL DEFAULT 'file' CHECK (image_kind IN ('file', 'generated', 'svg')),
@@ -138,6 +142,7 @@ CREATE TABLE timeline_events (
   created_at          timestamptz NOT NULL DEFAULT now(),
   created_xact        xid8        NOT NULL DEFAULT pg_current_xact_id(),   -- set by trigger; see write-once below
   approved_by_name    text,
+  approved_by         text,       -- SQLite ORM compatibility through M2
   approved_by_user_id varchar(64),
   approved_at         timestamptz,
   PRIMARY KEY (tenant_id, id),
@@ -884,9 +889,24 @@ CREATE TABLE credit_ledger (
 CREATE INDEX ix_credit_ledger_time ON credit_ledger (tenant_id, created_at DESC);
 
 -- ─────────────────────────────────────────────────────────────── capture, AI and integration
+-- Stored files: the contents of every uploaded or generated file (documents, signed notes, intake
+-- recordings and their metadata). The key is the relative path documents.path and intake_captures.path
+-- hold. Same table as alembic/sql/0008_stored_files.sql.
+CREATE TABLE stored_files (
+  tenant_id   varchar(32) NOT NULL REFERENCES tenants (id),
+  key         text        NOT NULL CHECK (key ~ '^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_.-]+)*$' AND key !~ '(^|/)\.+(/|$)'),
+  mime        text,
+  content     bytea       NOT NULL,
+  size_bytes  bigint      NOT NULL CHECK (size_bytes >= 0),
+  sha256      char(64)    NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, key),
+  CHECK (size_bytes = octet_length(content))
+);
+
 -- Intake captures: the recording or document taken at the front desk, before the patient is
--- registered. Today a meta.json file per capture (services/intake.py); here a row, and the file
--- itself stays in storage under a relative path. Consent is required for audio (434116c 6.1).
+-- registered. The metadata is a row; the file itself is a stored_files row under the relative path.
+-- Consent is required for audio (434116c 6.1).
 CREATE TABLE intake_captures (
   tenant_id     varchar(32) NOT NULL REFERENCES tenants (id),
   id            varchar(32) NOT NULL CHECK (id ~ '^itk_[0-9a-f]{12}$'),

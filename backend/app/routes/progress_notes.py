@@ -11,7 +11,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from ..config import settings
+from ..services import file_store
 from ..db import get_db, utcnow
 from ..models import TimelineEvent
 from ..services import progress
@@ -57,8 +57,6 @@ def progress_report(role: str | None = None, db: Session = Depends(get_db)):
         raise HTTPException(400, f"There are no {progress.TABLE_TITLE[role].lower()} yet")
     made_at = utcnow()
     html = progress.render_report_html(progress.header(patient, encounter), role, table, acting_name(), made_at)
-    folder = settings.uploads_dir / "notes"
-    folder.mkdir(parents=True, exist_ok=True)
     title = progress.TABLE_TITLE[role]
     event = add_event(
         db, patient_id=patient.id, encounter_id=encounter.id, type=progress.REPORT_TYPE, subtype=role or "all",
@@ -67,11 +65,10 @@ def progress_report(role: str | None = None, db: Session = Depends(get_db)):
         source="F4", author_type="human", author_name=acting_name(), status="approved",
         occurred_at=made_at, approved_by=acting_name(),
     )
-    path = folder / f"{event.id}.html"
-    path.write_text(html, encoding="utf-8")
+    path = file_store.put(db, f"notes/{event.id}.html", html.encode("utf-8"), "text/html")
     document = new_document(
         db, patient_id=patient.id, encounter_id=encounter.id,
-        filename=f"{title} {patient.mrn} {made_at:%Y-%m-%d %H%M}.html", path=str(path), mime="text/html",
+        filename=f"{title} {patient.mrn} {made_at:%Y-%m-%d %H%M}.html", path=path, mime="text/html",
         image_kind=GENERATED_KIND, doc_type=progress.REPORT_TYPE,
     )
     document.ocr_status = "confirmed"

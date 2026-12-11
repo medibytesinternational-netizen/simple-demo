@@ -1,7 +1,6 @@
-"""Server-side client for the MediBytes audio job API (POST/GET /api/audio/jobs).
+"""Server-side client for the authenticated MediBytes transcription API.
 
-The service has no authentication and no callbacks: upload one file, poll the job it
-assigns, read the raw transcript.
+Upload one file to ``/api/v1/transcriptions``, then poll its job until it succeeds or fails.
 """
 
 from __future__ import annotations
@@ -23,7 +22,7 @@ _EXTENSION_BY_TYPE = {
     "audio/webm": "webm", "video/webm": "webm",
 }
 # Job states MediBytes reports; the app keeps its own four (queued, running, succeeded, failed).
-RUNNING_STATES = {"validating", "diagnosing", "routing", "transcribing"}
+RUNNING_STATES = {"running", "validating", "diagnosing", "routing", "transcribing"}
 ERROR_MESSAGES = {
     "decode_failed": "The recording is damaged or is not audio. Record or export it again.",
     "duration_too_short": "The recording is shorter than 0.25 seconds.",
@@ -59,12 +58,22 @@ def _detail(response: httpx.Response) -> str:
 
 
 async def _request(method: str, path: str, *, files=None, timeout_seconds: float | None = None) -> tuple[int, dict]:
+    api_key = settings.medibytes_api_key
+    if not api_key:
+        # A key problem is server configuration, not the user's login: never pass 401 to the browser.
+        raise MediBytesRequestError(503, "MediBytes transcription is not configured. Set MEDIBYTES_API_KEY.")
+
     try:
         async with httpx.AsyncClient(
             base_url=settings.medibytes_base_url.rstrip("/"),
             timeout=timeout_seconds or settings.medibytes_timeout_seconds,
         ) as client:
-            response = await client.request(method, path, files=files)
+            response = await client.request(
+                method,
+                path,
+                files=files,
+                headers={"Authorization": f"Bearer {api_key}"},
+            )
     except httpx.TimeoutException as exc:
         raise MediBytesRequestError(504, "MediBytes transcription request timed out; check its status before retrying.") from exc
     except httpx.RequestError as exc:
@@ -84,12 +93,14 @@ async def _request(method: str, path: str, *, files=None, timeout_seconds: float
             message = "MediBytes has no transcription job with this id."
         elif status == 404:
             message = f"MediBytes has no {path} endpoint; check MEDIBYTES_BASE_URL."
+        elif status == 401:
+            status, message = 503, "MediBytes rejected the API key. Check MEDIBYTES_API_KEY."
         elif status == 413:
             message = "MediBytes rejected the recording: it is larger than 25 MB."
         elif status == 415:
             message = f"MediBytes rejected the recording's file type{_detail(response)}. Use wav, flac, mp3, m4a, ogg or webm."
         elif status == 429:
-            message = "MediBytes is busy with other recordings (4 at once). Try again in a couple of minutes."
+            message = "MediBytes transcription queue is full. Try again shortly."
         elif status == 503:
             message = "MediBytes transcription is switched off or temporarily unavailable."
         elif status == 400:
@@ -101,7 +112,9 @@ async def _request(method: str, path: str, *, files=None, timeout_seconds: float
 
 
 async def upload_audio(filename: str, content_type: str, audio: bytes) -> dict:
-    status, body = await _request("POST", "/api/audio/jobs", files={"file": (filename, audio, content_type)})
+    status, body = await _request(
+        "POST", "/api/v1/transcriptions", files={"file": (filename, audio, content_type)}
+    )
     if status != 202 or not body.get("job_id"):
         raise MediBytesRequestError(502, "MediBytes returned an invalid upload acknowledgement.")
     return body
@@ -109,8 +122,10 @@ async def upload_audio(filename: str, content_type: str, audio: bytes) -> dict:
 
 async def get_job(job_id: str) -> dict:
     _, body = await _request(
-        "GET", f"/api/audio/jobs/{job_id}", timeout_seconds=min(30.0, settings.medibytes_timeout_seconds)
+        "GET",
+        f"/api/v1/transcriptions/{job_id}",
+        timeout_seconds=min(30.0, settings.medibytes_timeout_seconds),
     )
-    if body.get("job_id") != job_id:
-        raise MediBytesRequestError(502, "MediBytes returned status for a different job.")
+    if body.get("status") not in {"queued", "running", "succeeded", "failed"}:
+        raise MediBytesRequestError(502, "MediBytes returned an invalid transcription status.")
     return body
