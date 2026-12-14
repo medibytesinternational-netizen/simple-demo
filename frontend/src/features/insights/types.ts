@@ -1,14 +1,15 @@
 // Response shapes of GET /api/insights/* (backend/app/routes/insights.py).
 
-export type Period = "today" | "7d" | "30d";
+export type Period = "today" | "7d" | "30d" | "all";
 export type HealthStatus = "green" | "amber" | "red" | "not_set" | "no_data";
 
 export type InsightWindow = {
   period: Period;
   start: string;
   end: string;
-  previous_start: string;
-  previous_end: string;
+  /** null for All time: there is no previous period. */
+  previous_start: string | null;
+  previous_end: string | null;
   days: string[];
 };
 
@@ -21,9 +22,17 @@ export type Tile = {
   label_note?: string;
   reason?: string | null;
   breakdown?: Record<string, number>;
+  basis?: "measured" | "derived";
+  /** Words shown instead of the number (HMIS link: Connected / Not connected / Sync failed). */
+  display?: string;
   status?: HealthStatus;
-  target?: { green_max: number; amber_max: number } | null;
+  /** The target in words; null = Target not set. */
+  target?: Target | null;
+  /** What the indicator counts, for "What is this?". */
+  counts?: string;
 };
+
+export type Target = { green: string; amber: string; red: string };
 
 export type Health = {
   indicators: number;
@@ -34,9 +43,11 @@ export type Health = {
   not_set: number;
   no_data: number;
   targets_set: boolean;
+  provisional: boolean;
+  targets_note: string | null;
 };
 
-export type SeriesPoint = { day: string; current: number | null; previous_day: string; previous: number | null };
+export type SeriesPoint = { day: string; current: number | null; previous_day: string | null; previous: number | null };
 
 export type MetricSummary = {
   key: string;
@@ -48,6 +59,13 @@ export type MetricSummary = {
   change: number | null;
   change_pct: number | null;
   no_previous: boolean;
+  /** false for All time: no previous period. */
+  compare?: boolean;
+  /** Which way is an improvement, for the arrow colour; "" = neither. */
+  better?: "up" | "down" | "";
+  /** "discharges", for "4 discharges" in the chart tooltip. */
+  noun?: string;
+  not_ward_specific?: boolean;
   reason?: string;
   series?: SeriesPoint[];
 };
@@ -65,10 +83,9 @@ export type WardRow = {
   ward: string;
   admissions: number;
   discharges: number;
+  critical_alerts_raised: number;
+  on_time_rate: number | null;
   in_care: number;
-  notes_signed: number;
-  alerts_raised: number;
-  tasks_completed: number;
 };
 
 export type Comparison = {
@@ -95,6 +112,34 @@ export type InsightRecord = {
   status: string;
   /** Draft records: the MediBytes feature (F1, F9, ...). */
   feature?: string;
+  // Fields only some lists carry.
+  open_for?: string;
+  overdue_by?: string;
+  escalation_level?: number;
+  age?: string;
+  days_admitted?: number;
+  admitted_at?: string | null;
+  missing?: string[];
+  warnings?: string[];
+  ready?: boolean;
+  gap?: number;
+  findings?: number;
+  top_item?: string | null;
+  top_amount?: number | null;
+  attempts?: number;
+};
+
+export type HmisLink = {
+  configured: boolean;
+  host: string;
+  last_sync_at: string | null;
+  last_sync_status: string | null;
+  last_sync_ago: string | null;
+  last_sync: { created: number; skipped: number; errors: number } | null;
+  queued: number;
+  failed: number;
+  not_configured: number;
+  banner: string;
 };
 
 export type RecordPage = {
@@ -104,6 +149,8 @@ export type RecordPage = {
   limit: number;
   next_offset: number | null;
   records: InsightRecord[];
+  /** Discharge blockers: blocked/started. Revenue at risk: amount/findings/stays. HMIS link: the connection. */
+  summary?: (Partial<{ blocked: number; started: number; amount: number; findings: number; stays: number }> & Partial<HmisLink>) | null;
 };
 
 export type StaffRow = {

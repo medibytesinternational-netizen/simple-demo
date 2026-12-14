@@ -14,11 +14,12 @@ import pytest
 
 from app.db import SessionLocal, utcnow
 from app.models import Alert, AuditEntry, CreditEntry, Document, Draft, Encounter, Patient, Task, TimelineEvent
+from app.models_ext.s17_integration import IntegrationSync, OutboundMessage
 from app.services import insights
 
 from .helpers import ADMIN, JUNIOR, NURSE, SENIOR, user
 
-ENDPOINTS = ["overview", "comparison", "records?kind=admissions", "doctors", "performance", "credits"]
+ENDPOINTS = ["overview", "comparison", "records?kind=admissions", "doctors", "performance", "credits", "health"]
 T, U = "Ward T", "Ward U"
 KIRAN, ARJUN = "Dr. Kiran Patel", "Dr. Arjun Rao"
 
@@ -189,11 +190,13 @@ def test_the_ward_filter_narrows_every_figure_and_registrations_have_no_ward(wor
     u = _get(client, "overview", period="7d", ward=U)
     assert _metric(t, "admissions")["current"] == 3 and _metric(u, "admissions")["current"] == 1
     registrations = _metric(u, "registrations")
-    assert registrations["current"] is None and "no ward" in registrations["reason"]
+    assert registrations["current"] is None and "no ward" in registrations["reason"] and registrations["not_ward_specific"]
     everyone = _get(client, "overview", period="7d")
     assert _metric(everyone, "registrations")["current"] >= 6
     wards = {row["ward"]: row for row in _get(client, "comparison", period="7d")["wards"]}
-    assert (wards[T]["admissions"], wards[U]["admissions"], wards[T]["notes_signed"]) == (3, 1, 2)
+    assert (wards[T]["admissions"], wards[U]["admissions"], wards[T]["discharges"]) == (3, 1, 1)
+    # The report's ward columns: critical alerts raised (alr_ins_1) and tasks on time (1 of 2).
+    assert (wards[T]["critical_alerts_raised"], wards[T]["on_time_rate"], wards[U]["on_time_rate"]) == (1, 50.0, None)
     assert _get(client, "comparison")["occupancy"][T] == 2
     visit = _get(client, "overview", period="7d", ward=U, visit="OPD")
     assert _metric(visit, "admissions")["current"] == 0 and _metric(visit, "in_care")["current"] == 1
@@ -241,32 +244,157 @@ def test_unknown_record_lists_and_periods_are_refused(world):
     assert client.get("/api/insights/records", params={"kind": "admissions", "limit": 500}, headers=user(ADMIN)).status_code == 422
 
 
-# --------------------------------------------------------------------------- right now and health
-def test_right_now_tiles_count_the_hospital_and_no_target_is_set(fresh):
+# --------------------------------------------------------------------------- right now and health (Features 1 and 3)
+def test_right_now_tiles_count_the_hospital_with_their_details(fresh):
     before = {t["key"]: t for t in _get(fresh, "overview")["tiles"]}
     _seed_world()
     body = _get(fresh, "overview")
     tiles = {t["key"]: t for t in body["tiles"]}
     assert tiles["critical_alerts"]["value"] - before["critical_alerts"]["value"] == 1
+    assert " open · oldest " in tiles["critical_alerts"]["note"]
     assert tiles["overdue_tasks"]["value"] - before["overdue_tasks"]["value"] == 1
+    assert tiles["overdue_tasks"]["note"].endswith("escalated")
     assert tiles["analysis_to_review"]["value"] - before["analysis_to_review"]["value"] == 1  # F12 is not a note
+    assert tiles["analysis_to_review"]["note"].startswith("oldest ")
     assert tiles["in_care"]["value"] - before["in_care"]["value"] == 4 and tiles["in_care"]["breakdown"][T] == 2
-    assert tiles["revenue_at_risk"]["label_note"] == "Demo bill data"
-    for key in insights.HEALTH_INDICATORS:
-        assert tiles[key]["status"] in {"not_set", "no_data"}, key
-    assert tiles["hmis"]["status"] == "no_data" and tiles["hmis"]["reason"]
-    assert body["health"]["targets_set"] is False and body["health"]["green"] == 0
-    assert body["health"]["indicators"] == 6 and body["health"]["no_data"] + body["health"]["not_set"] == 6
+    # Every known ward is listed, empty ones with 0, and the tile has no status.
+    assert set(insights.filter_options(insights.Data(SessionLocal()))["wards"]) <= set(tiles["in_care"]["breakdown"])
+    assert "status" not in tiles["in_care"]
+    assert tiles["revenue_at_risk"]["label_note"] == "Demo bill data" and "findings" in tiles["revenue_at_risk"]["note"]
+    assert tiles["hmis"]["display"] == "Not connected" and tiles["hmis"]["status"] == "no_data" and tiles["hmis"]["reason"]
     drawer = _get(fresh, "records", kind="critical_alerts", ward=T)
-    assert [r["id"] for r in drawer["records"]] == ["alr_ins_1"]
+    assert [r["id"] for r in drawer["records"]] == ["alr_ins_1"] and drawer["records"][0]["open_for"]
+    overdue = _get(fresh, "records", kind="overdue_tasks", ward=T)["records"][0]
+    assert overdue["id"] == "tsk_ins_1" and overdue["overdue_by"] == "2 h" and overdue["escalation_level"] == 0
+    review = _get(fresh, "records", kind="analysis_to_review", ward=T)["records"]
+    assert [(r["id"], r["detail"]) for r in review] == [("drf_ins_4", "Ready")] and review[0]["age"]
+    in_care = _get(fresh, "records", kind="in_care", ward=T)["records"]
+    assert {r["id"]: r["days_admitted"] for r in in_care} == {"enc_ins_1": 7, "enc_ins_2": 3}
 
 
+# Provisional targets (product owner, 2026-12-14): one value per status for every numeric indicator.
+HEALTH_CASES = [
+    ("critical_alerts", 0, "green"), ("critical_alerts", 2, "amber"), ("critical_alerts", 3, "red"),
+    ("overdue_tasks", 0, "green"), ("overdue_tasks", 3, "amber"), ("overdue_tasks", 4, "red"),
+    ("analysis_to_review", 2, "green"), ("analysis_to_review", 5, "amber"), ("analysis_to_review", 6, "red"),
+    ("discharge_blockers", 0, "green"), ("discharge_blockers", 1, "amber"), ("discharge_blockers", 2, "red"),
+    ("revenue_at_risk", 48600, "not_set"), ("revenue_at_risk", 0, "not_set"),
+]
 
 
-def test_health_status_follows_approved_thresholds_when_there_are_some(monkeypatch):
-    monkeypatch.setitem(insights.THRESHOLDS, "critical_alerts", {"green_max": 0, "amber_max": 2})
-    assert [insights._health("critical_alerts", v) for v in (0, 2, 3, None)] == ["green", "amber", "red", "no_data"]
-    assert insights._health("overdue_tasks", 4) == "not_set"
+@pytest.mark.parametrize("key, value, status", HEALTH_CASES)
+def test_each_indicator_turns_green_amber_red_against_the_provisional_targets(key, value, status):
+    assert insights._health(key, value) == status
+
+
+@pytest.mark.parametrize("key", [k for k in insights.HEALTH_INDICATORS if k != "hmis"])
+def test_an_indicator_without_a_value_has_no_data(key):
+    assert insights._health(key, None) == "no_data"
+
+
+def test_targets_are_provisional_and_described_in_words():
+    assert insights.THRESHOLDS_PROVISIONAL and "provisional" in insights.TARGETS_NOTE
+    assert insights.target("critical_alerts") == {"green": "0", "amber": "1–2", "red": "3 or more"}
+    assert insights.target("analysis_to_review") == {"green": "0–2", "amber": "3–5", "red": "6 or more"}
+    assert insights.target("discharge_blockers") == {"green": "0", "amber": "1", "red": "2 or more"}
+    assert insights.target("revenue_at_risk") is None  # Target not set
+    assert insights.target("hmis") == insights.HMIS_TARGET
+
+
+@pytest.mark.parametrize("status", ["green", "amber", "red"])
+def test_the_dashboard_tile_and_headline_follow_the_target(fresh, monkeypatch, status):
+    _seed_world()  # one open critical alert at least
+    value = next(t for t in _get(fresh, "health")["indicators"] if t["key"] == "critical_alerts")["value"]
+    assert value >= 1
+    limits = {"green": (value, value + 1), "amber": (value - 1, value), "red": (value - 1, value - 1)}[status]
+    monkeypatch.setitem(insights.THRESHOLDS, "critical_alerts", {"green_max": limits[0], "amber_max": limits[1]})
+    body = _get(fresh, "health")
+    tile = next(t for t in body["indicators"] if t["key"] == "critical_alerts")
+    assert tile["status"] == status
+    statuses = [t["status"] for t in body["indicators"]]
+    assert body["health"][status] == statuses.count(status)
+    assert body["health"]["measured"] == 6 - statuses.count("no_data")
+
+
+def test_the_health_endpoint_lists_six_indicators_with_reason_and_target(fresh):
+    body = _get(fresh, "health")
+    by_key = {t["key"]: t for t in body["indicators"]}
+    assert list(by_key) == list(insights.HEALTH_INDICATORS)
+    assert by_key["revenue_at_risk"]["status"] == "not_set" and by_key["revenue_at_risk"]["target"] is None
+    assert by_key["hmis"]["status"] == "no_data" and by_key["hmis"]["reason"] == "No hospital system is connected"
+    for key in ("critical_alerts", "overdue_tasks", "analysis_to_review", "discharge_blockers"):
+        assert by_key[key]["status"] == insights._health(key, by_key[key]["value"]) and by_key[key]["target"]
+        assert by_key[key]["counts"]
+    health = body["health"]
+    assert health["provisional"] is True and health["targets_note"] == insights.TARGETS_NOTE
+    assert health["indicators"] == 6 and health["no_data"] == 1 and health["measured"] == 5
+    assert sum(health[s] for s in ("green", "amber", "red", "not_set", "no_data")) == 6
+
+
+def test_hmis_link_is_no_data_until_connected_then_green_amber_red(fresh, monkeypatch):
+    def hmis() -> dict:
+        return next(t for t in _get(fresh, "health")["indicators"] if t["key"] == "hmis")
+
+    monkeypatch.delenv("FHIR_BASE_URL", raising=False)
+    assert hmis()["status"] == "no_data"
+    monkeypatch.setenv("FHIR_BASE_URL", "http://hmis.example.test/fhir")
+    tile = hmis()
+    assert (tile["status"], tile["display"], tile["note"]) == ("green", "Connected", "never synced")
+    with SessionLocal() as db:
+        db.add(IntegrationSync(id="syn_ins_1", system="hospital", status="ok", created=4, skipped=1,
+                               started_at=utcnow() - timedelta(minutes=11), finished_at=utcnow() - timedelta(minutes=11)))
+        db.add(OutboundMessage(id="out_ins_1", resource_type="Observation", status="queued", attempts=1))
+        db.commit()
+    tile = hmis()
+    assert tile["status"] == "amber" and tile["note"] == "last sync 11 min ago · 1 waiting"
+    with SessionLocal() as db:
+        db.add(OutboundMessage(id="out_ins_2", resource_type="Encounter", status="failed", attempts=3, last_error="timeout"))
+        db.commit()
+    tile = hmis()
+    assert tile["status"] == "red" and "1 failed" in tile["note"]
+    drawer = _get(fresh, "records", kind="hmis")
+    assert drawer["summary"]["last_sync"] == {"created": 4, "skipped": 1, "errors": 0}
+    assert {(r["id"], r["status"], r["attempts"]) for r in drawer["records"]} == {("out_ins_1", "Waiting", 1), ("out_ins_2", "Failed", 3)}
+    with SessionLocal() as db:
+        db.query(OutboundMessage).filter(OutboundMessage.id.in_(["out_ins_1", "out_ins_2"])).delete()
+        db.add(IntegrationSync(id="syn_ins_2", system="hospital", status="failed", started_at=utcnow()))
+        db.commit()
+    tile = hmis()
+    assert (tile["status"], tile["display"]) == ("red", "Sync failed")
+
+
+def test_discharge_blockers_list_stays_with_a_summary_started_and_what_holds_them(world):
+    client = world["client"]
+    with SessionLocal() as db:
+        db.add(Draft(id="drf_ins_9", feature="F9", patient_id="pat_ins_1", encounter_id="enc_ins_1", status="draft_ready",
+                     created_at=world["now"] - timedelta(hours=1)))
+        db.commit()
+    tile = next(t for t in _get(client, "overview")["tiles"] if t["key"] == "discharge_blockers")
+    assert " of " in tile["note"] and "with a summary started" in tile["note"]
+    drawer = _get(client, "records", kind="discharge_blockers", ward=T)
+    assert drawer["summary"] == {"blocked": 1, "started": 1}
+    row = drawer["records"][0]
+    assert row["id"] == "enc_ins_1" and row["ready"] is False and row["missing"]
+    assert "1 open critical alerts" in row["warnings"] and "1 open tasks" in row["warnings"]
+
+
+def test_all_time_starts_at_the_first_record_and_has_no_previous_period(world):
+    now = datetime(2026, 12, 14, 10, 30)
+    w = insights.window("all", now, datetime(2026, 12, 1).date())
+    assert w.start == datetime(2026, 12, 1) and len(w.days) == 14 and w.prev_start is None and not w.compare
+    assert w.as_dict()["previous_start"] is None
+    client = world["client"]
+    cards = _get(client, "overview", period="all", ward=T)
+    admissions = _metric(cards, "admissions")
+    # Every Ward T admission on record: this period, the previous one and the one between.
+    assert admissions["current"] == 6 and admissions["previous"] is None and admissions["compare"] is False
+    assert admissions["change"] is None and admissions["change_pct"] is None
+    series = _metric(_get(client, "comparison", period="all", ward=T), "admissions")["series"]
+    assert sum(p["current"] for p in series) == 6 and all(p["previous"] is None for p in series)
+    ids = {r["id"] for r in _get(client, "records", kind="admissions", period="all", ward=T, limit=100)["records"]}
+    assert {"enc_ins_4", "enc_ins_5", "enc_ins_6"} <= ids
+    assert _get(client, "performance", period="all")["notes"]["generated"] >= 4
+    assert client.get("/api/insights/credits", params={"period": "all"}, headers=user(ADMIN)).status_code == 422
 
 
 # --------------------------------------------------------------------------- staff

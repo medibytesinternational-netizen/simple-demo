@@ -120,7 +120,13 @@ export function CreditsPage() {
       <section className="his-box ins-section">
         <h2 className="his-box-title">Daily usage</h2>
         <SectionState loading={usage.isLoading} error={usage.error} onRetry={() => void usage.refetch()}>
-          {data ? <TrendChart series={data.series} label="Credits used" /> : null}
+          {data ? (
+            <TrendChart window={data.window} metric={{
+              key: "credits", label: "Credits used", basis: "measured", unit: "", noun: "credits", better: "",
+              current: data.used, previous: data.used_previous, change: data.change, change_pct: data.change_pct,
+              no_previous: data.no_previous, series: data.series,
+            }} />
+          ) : null}
           {data ? <p className="ins-foot">Total {formatValue(data.used)} credits this period against {formatValue(data.used_previous)} the period before.</p> : null}
         </SectionState>
       </section>

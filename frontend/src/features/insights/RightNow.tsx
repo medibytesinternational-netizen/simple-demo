@@ -12,12 +12,12 @@ export function RightNow({ overview }: { overview: UseQueryResult<Overview> }) {
   const open = tiles.some((tile) => tile.key === p.panel) ? p.panel : "";
   return (
     <section className="his-box ins-section" aria-labelledby="ins-right-now">
-      <h2 className="his-box-title" id="ins-right-now">Right now</h2>
+      <h2 className="his-box-title" id="ins-right-now">Right now · Hospital workflow health</h2>
       <SectionState loading={overview.isLoading} error={overview.error} onRetry={() => void overview.refetch()}>
         {data ? (
           <>
-            <HealthHeadline health={data.health} tiles={tiles} />
-            <div className="ins-tiles">
+            <HealthHeadline health={data.health} tiles={tiles} asOfTime={data.as_of} />
+            <div className="ins-tiles ins-now">
               {tiles.map((tile) => <StatusTile key={tile.key} tile={tile} onOpen={() => p.open(tile.key)} />)}
             </div>
           </>

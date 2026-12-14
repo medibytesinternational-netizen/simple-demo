@@ -12,7 +12,7 @@ import type { Performance } from "../features/insights/types";
 
 /** MediBytes Performance: how often MediBytes output is approved, corrected or dismissed. Never called "accuracy". */
 export function PerformancePage() {
-  const p = useInsightParams();
+  const p = useInsightParams(true);
   const queryClient = useQueryClient();
   const filters = { period: p.period, ward: p.ward, visit: p.visit };
   const perf = useQuery<Performance>({ queryKey: ["insights-performance", filters], queryFn: () => get(`/insights/performance${query(filters)}`) });
@@ -37,7 +37,7 @@ export function PerformancePage() {
   return (
     <div className="page ins-page">
       <PageHeader title="MediBytes Performance" description="How MediBytes output is used: notes approved or corrected, report values confirmed or corrected, and how useful safety alerts are. Approval and correction rates, not accuracy." />
-      <FilterBar wards={data?.filters.wards} visits={data?.filters.visits} asOfTime={data?.as_of} refreshing={perf.isFetching}
+      <FilterBar wards={data?.filters.wards} visits={data?.filters.visits} asOfTime={data?.as_of} refreshing={perf.isFetching} allTime window={data?.window}
         onRefresh={() => void queryClient.invalidateQueries({ queryKey: ["insights-performance"] })} />
 
       <section className="his-box ins-section">

@@ -15,6 +15,8 @@ from ..services.identity import require
 router = APIRouter(prefix="/insights", dependencies=[Depends(require("view_insights"))])
 
 Period = Literal["today", "7d", "30d"]
+# Hospital Activity and MediBytes Performance also offer All time (no previous period).
+AnyPeriod = Literal["today", "7d", "30d", "all"]
 
 
 def _clean(value: str | None) -> str | None:
@@ -22,10 +24,10 @@ def _clean(value: str | None) -> str | None:
 
 
 @router.get("/overview")
-def overview(period: Period = insights.DEFAULT_PERIOD, ward: str | None = None, visit: str | None = None,
+def overview(period: AnyPeriod = insights.DEFAULT_PERIOD, ward: str | None = None, visit: str | None = None,
              db: Session = Depends(get_db)):
     d = insights.Data(db)
-    w = insights.window(period, d.now)
+    w = insights.period_window(d, period)
     ward, visit = _clean(ward), _clean(visit)
     return {
         "as_of": d.now.isoformat(),
@@ -37,15 +39,15 @@ def overview(period: Period = insights.DEFAULT_PERIOD, ward: str | None = None, 
 
 
 @router.get("/comparison")
-def comparison(period: Period = insights.DEFAULT_PERIOD, ward: str | None = None, visit: str | None = None,
+def comparison(period: AnyPeriod = insights.DEFAULT_PERIOD, ward: str | None = None, visit: str | None = None,
                db: Session = Depends(get_db)):
     d = insights.Data(db)
-    w = insights.window(period, d.now)
+    w = insights.period_window(d, period)
     ward, visit = _clean(ward), _clean(visit)
     wards = []
     for name in insights.filter_options(d)["wards"]:
         row = {"ward": name}
-        for key in ("admissions", "discharges", "in_care", "notes_signed", "alerts_raised", "tasks_completed"):
+        for key in ("admissions", "discharges", "critical_alerts_raised", "on_time_rate", "in_care"):
             row[key] = insights.metric_summary(d, insights.METRIC_BY_KEY[key], w, name, visit)["current"]
         wards.append(row)
     return {
@@ -58,10 +60,16 @@ def comparison(period: Period = insights.DEFAULT_PERIOD, ward: str | None = None
     }
 
 
+@router.get("/health")
+def health(db: Session = Depends(get_db)):
+    d = insights.Data(db)
+    return {"as_of": d.now.isoformat(), **insights.health(d)}
+
+
 @router.get("/records")
 def records(
     kind: str,
-    period: Period = insights.DEFAULT_PERIOD,
+    period: AnyPeriod = insights.DEFAULT_PERIOD,
     ward: str | None = None,
     visit: str | None = None,
     day: date | None = None,
@@ -73,14 +81,14 @@ def records(
     if kind not in insights.RECORD_KINDS:
         raise HTTPException(400, f"Unknown record list: {kind}")
     d = insights.Data(db)
-    w = insights.window(period, d.now)
+    w = insights.period_window(d, period)
     return insights.records(d, kind, w, _clean(ward), _clean(visit), day, _clean(rule), offset, limit)
 
 
 @router.get("/doctors")
 def doctors(period: Period = insights.DEFAULT_PERIOD, user_id: str | None = None, db: Session = Depends(get_db)):
     d = insights.Data(db)
-    w = insights.window(period, d.now)
+    w = insights.period_window(d, period)
     try:
         return {"as_of": d.now.isoformat(), "window": w.as_dict(), **insights.doctors(d, w, _clean(user_id))}
     except LookupError as exc:
@@ -88,10 +96,10 @@ def doctors(period: Period = insights.DEFAULT_PERIOD, user_id: str | None = None
 
 
 @router.get("/performance")
-def performance(period: Period = insights.DEFAULT_PERIOD, ward: str | None = None, visit: str | None = None,
+def performance(period: AnyPeriod = insights.DEFAULT_PERIOD, ward: str | None = None, visit: str | None = None,
                 db: Session = Depends(get_db)):
     d = insights.Data(db)
-    w = insights.window(period, d.now)
+    w = insights.period_window(d, period)
     return {"as_of": d.now.isoformat(), "window": w.as_dict(), "filters": insights.filter_options(d),
             **insights.performance(d, w, _clean(ward), _clean(visit))}
 
@@ -99,5 +107,5 @@ def performance(period: Period = insights.DEFAULT_PERIOD, ward: str | None = Non
 @router.get("/credits")
 def credit_usage(period: Period = insights.DEFAULT_PERIOD, db: Session = Depends(get_db)):
     d = insights.Data(db)
-    w = insights.window(period, d.now)
+    w = insights.period_window(d, period)
     return {"as_of": d.now.isoformat(), "window": w.as_dict(), **insights.credit_usage(d, w)}

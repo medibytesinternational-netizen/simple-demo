@@ -1,16 +1,20 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { KeyboardEvent } from "react";
 import { get } from "../api";
 import { PageHeader } from "../components/PageHeader";
 import { WARDS } from "../components/wards";
 import { KINDS, RECORDS_FOR, RecordDrawer } from "../features/insights/RecordDrawer";
 import { TrendChart } from "../features/insights/TrendChart";
 import { Basis, FilterBar, PeriodCard, SectionState } from "../features/insights/parts";
-import { changeText, formatValue, query, useInsightParams } from "../features/insights/state";
-import type { Comparison, Overview } from "../features/insights/types";
+import { NO_COMPARISON, changeText, changeTone, formatValue, query, useInsightParams } from "../features/insights/state";
+import type { Comparison, MetricSummary, Overview } from "../features/insights/types";
 
-/** Hospital Activity: period cards, this period against the previous one, wards and beds. */
+// The report's four period cards first, then the other period figures.
+const CARD_ORDER = ["admissions", "discharges", "registrations", "notes_signed", "in_care", "discharge_summaries", "reports_received"];
+
+/** Hospital Activity (Features 1 and 2): period cards, this period against the previous one, wards and beds. */
 export function HospitalActivityPage() {
-  const p = useInsightParams();
+  const p = useInsightParams(true);
   const queryClient = useQueryClient();
   const filters = { period: p.period, ward: p.ward, visit: p.visit };
   const overview = useQuery<Overview>({ queryKey: ["insights-overview", filters], queryFn: () => get(`/insights/overview${query(filters)}`) });
@@ -19,6 +23,8 @@ export function HospitalActivityPage() {
   const selected = metrics.find((m) => m.key === p.metric) || metrics.find((m) => m.key === "admissions") || metrics[0];
   const wards = overview.data?.filters.wards || [];
   const refreshing = overview.isFetching || comparison.isFetching;
+  const compare = p.period !== "all";
+  const cards = [...(overview.data?.cards || [])].sort((a, b) => CARD_ORDER.indexOf(a.key) - CARD_ORDER.indexOf(b.key));
 
   const occupancy = comparison.data?.occupancy || {};
   const beds = [
@@ -28,19 +34,30 @@ export function HospitalActivityPage() {
 
   const recordKind = (key: string) => RECORDS_FOR[key] || key;
   const panelOpen = !!p.panel && !!KINDS[p.panel];
+  const select = (m: MetricSummary) => p.update({ metric: m.key });
+  // ↑ ↓ move the selected metric row, as the report describes.
+  const onRowKey = (event: KeyboardEvent, index: number) => {
+    const next = event.key === "ArrowDown" ? index + 1 : event.key === "ArrowUp" ? index - 1 : -1;
+    if (next < 0 || next >= metrics.length) return;
+    event.preventDefault();
+    select(metrics[next]);
+    (document.querySelectorAll<HTMLElement>(".ins-metrics tbody tr")[next])?.focus();
+  };
+  const scrollToChart = () => document.getElementById("ins-compare-section")?.scrollIntoView({ behavior: "smooth" });
 
   return (
     <div className="page ins-page">
-      <PageHeader title="Hospital Activity" description="What happened in the chosen period, compared with the period before it. Click any figure to see the records." />
-      <FilterBar wards={wards} visits={overview.data?.filters.visits} asOfTime={comparison.data?.as_of || overview.data?.as_of}
+      <PageHeader title="Hospital Activity" description="What happened in the chosen period, compared with the period before it. Click any figure, chart day or ward to see what is behind it." />
+      <FilterBar wards={wards} visits={overview.data?.filters.visits} asOfTime={comparison.data?.as_of || overview.data?.as_of} allTime
+        window={comparison.data?.window || overview.data?.window}
         onRefresh={() => void queryClient.invalidateQueries({ queryKey: ["insights-overview"] }).then(() => queryClient.invalidateQueries({ queryKey: ["insights-comparison"] }))}
         refreshing={refreshing} />
 
       <section className="his-box ins-section" aria-labelledby="ins-period">
-        <h2 className="his-box-title" id="ins-period">This period</h2>
+        <h2 className="his-box-title" id="ins-period">Hospital activity · {compare ? "this period against the previous one" : "all time"}</h2>
         <SectionState loading={overview.isLoading} error={overview.error} onRetry={() => void overview.refetch()}>
           <div className="ins-cards">
-            {(overview.data?.cards || []).map((card) => <PeriodCard key={card.key} metric={card} onOpen={() => p.open(card.key)} />)}
+            {cards.map((card) => <PeriodCard key={card.key} metric={card} onOpen={() => p.open(card.key)} />)}
           </div>
         </SectionState>
       </section>
@@ -49,35 +66,43 @@ export function HospitalActivityPage() {
         <h2 className="his-box-title" id="ins-compare">Performance comparison</h2>
         <SectionState loading={comparison.isLoading} error={comparison.error} onRetry={() => void comparison.refetch()}>
           <div className="ins-compare">
-            <table className="table ins-metrics">
-              <caption className="sr-only">Metrics, this period against the previous period. Select a row to chart it.</caption>
-              <thead><tr><th>Metric</th><th className="right">This period</th><th className="right">Previous</th><th>Change</th><th>Basis</th></tr></thead>
-              <tbody>
-                {metrics.map((m) => (
-                  <tr key={m.key} className={selected?.key === m.key ? "is-selected" : ""} aria-selected={selected?.key === m.key}>
-                    <td>
-                      <button type="button" className="ins-link" onClick={() => p.update({ metric: m.key })}>{m.label}</button>
-                    </td>
-                    <td className="right strong">{formatValue(m.current, m.unit)}</td>
-                    <td className="right">{formatValue(m.previous, m.unit)}</td>
-                    <td className="muted">{m.current === null ? m.reason || "No data" : changeText(m)}</td>
-                    <td><Basis basis={m.basis} /></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="ins-table-scroll">
+              <table className="table ins-metrics">
+                <caption className="sr-only">Metrics, this period against the previous period. Select a row, or use the up and down arrow keys, to chart it.</caption>
+                <thead><tr><th>Metric</th><th className="right">This period</th>{compare ? <><th className="right">Previous</th><th>Change</th></> : null}</tr></thead>
+                <tbody>
+                  {metrics.map((m, i) => {
+                    const active = selected?.key === m.key;
+                    return (
+                      <tr key={m.key} className={active ? "is-selected" : ""} aria-selected={active} tabIndex={active ? 0 : -1}
+                        onClick={() => select(m)} onKeyDown={(e) => onRowKey(e, i)}>
+                        <td>
+                          <button type="button" className="ins-link" onClick={() => select(m)} onKeyDown={(e) => onRowKey(e, i)}>{m.label}</button>
+                          {m.basis === "derived" ? <> <Basis basis="derived" /></> : null}
+                        </td>
+                        <td className="right strong">{m.not_ward_specific ? "—" : formatValue(m.current, m.unit)}</td>
+                        {compare ? (
+                          <>
+                            <td className="right">{formatValue(m.previous, m.unit)}</td>
+                            <td className={`ins-change is-${changeTone(m)}`}>
+                              {m.not_ward_specific ? "— not ward-specific" : m.current === null ? m.reason || "No data" : changeText(m)}
+                            </td>
+                          </>
+                        ) : null}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+              {!compare ? <p className="ins-foot">{NO_COMPARISON}: there is no earlier period.</p> : null}
+            </div>
             {selected ? (
-              <div>
-                <p className="chart-caption">
-                  {selected.label}: {formatValue(selected.current, selected.unit)} against {formatValue(selected.previous, selected.unit)} · <Basis basis={selected.basis} />
-                </p>
-                {selected.current === null && selected.reason?.includes("no ward") ? (
-                  <p className="chart-empty">{selected.reason}</p>
-                ) : (
-                  <TrendChart series={selected.series || []} unit={selected.unit} label={selected.label}
-                    onDay={(day) => p.open(recordKind(selected.key), { day })} />
-                )}
-              </div>
+              selected.not_ward_specific ? (
+                <p className="chart-empty">{selected.label} has no ward or visit type, so it cannot be shown for {p.ward || "this filter"}.</p>
+              ) : (
+                <TrendChart metric={selected} window={comparison.data?.window}
+                  onDay={(day) => p.open(recordKind(selected.key), { day })} />
+              )
             ) : null}
           </div>
         </SectionState>
@@ -88,29 +113,37 @@ export function HospitalActivityPage() {
           <h2 className="his-box-title" id="ins-wards">Ward comparison</h2>
           <SectionState loading={comparison.isLoading} error={comparison.error} onRetry={() => void comparison.refetch()}
             empty={!comparison.data?.wards.length} emptyText="No wards on record yet.">
-            <table className="table">
-              <caption className="sr-only">This period by ward. Select a ward to filter the page.</caption>
-              <thead><tr><th>Ward</th><th className="right">In care now</th><th className="right">Admissions</th><th className="right">Discharges</th><th className="right">Notes signed</th><th className="right">Alerts raised</th><th className="right">Tasks completed</th></tr></thead>
-              <tbody>
-                {(comparison.data?.wards || []).map((row) => (
-                  <tr key={row.ward} className={p.ward === row.ward ? "is-selected" : ""}>
-                    <td><button type="button" className="ins-link" onClick={() => p.update({ ward: row.ward })} aria-label={`Filter the page to ${row.ward}`}>{row.ward}</button></td>
-                    <td className="right">{row.in_care}</td>
-                    <td className="right">{row.admissions}</td>
-                    <td className="right">{row.discharges}</td>
-                    <td className="right">{row.notes_signed}</td>
-                    <td className="right">{row.alerts_raised}</td>
-                    <td className="right">{row.tasks_completed}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="ins-table-scroll">
+              <table className="table">
+                <caption className="sr-only">This period by ward. Select a ward to filter the page.</caption>
+                <thead><tr><th>Ward</th><th className="right">Admissions</th><th className="right">Discharges</th><th className="right">Critical alerts raised</th><th className="right">Tasks on time</th><th /></tr></thead>
+                <tbody>
+                  {(comparison.data?.wards || []).map((row) => (
+                    <tr key={row.ward} className={p.ward === row.ward ? "is-selected" : ""}>
+                      <td className="strong">{row.ward}</td>
+                      <td className="right">{row.admissions}</td>
+                      <td className="right">{row.discharges}</td>
+                      <td className={`right ${row.critical_alerts_raised ? "his-tone-critical strong" : ""}`}>{row.critical_alerts_raised}</td>
+                      <td className="right">{formatValue(row.on_time_rate, "%")}</td>
+                      <td className="right">
+                        <button type="button" className="btn btn-ghost btn-sm" onClick={() => p.update({ ward: p.ward === row.ward ? null : row.ward })}
+                          aria-label={p.ward === row.ward ? `Remove the ${row.ward} filter` : `Filter the page to ${row.ward}`}>
+                          {p.ward === row.ward ? "Clear ×" : "Filter ›"}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="ins-foot">Filter › shows that ward only in the cards, table and chart (a Ward chip appears in the toolbar). Tasks on time is Derived: completed by the due time ÷ completed with a due time; "—" when none had one.</p>
           </SectionState>
         </section>
 
         <section className="his-box ins-section" aria-labelledby="ins-beds">
           <h2 className="his-box-title" id="ins-beds">Bed occupancy by ward</h2>
           <SectionState loading={comparison.isLoading} error={comparison.error} onRetry={() => void comparison.refetch()}>
+            <div className="ins-table-scroll">
             <table className="table">
               <thead><tr><th>Ward</th><th className="right">Occupied</th><th className="right">Beds</th><th className="right">Free</th></tr></thead>
               <tbody>
@@ -124,6 +157,7 @@ export function HospitalActivityPage() {
                 ))}
               </tbody>
             </table>
+            </div>
             <p className="ins-foot">Occupied: stays in care now (Measured). Beds: the configured bed list.</p>
           </SectionState>
         </section>
@@ -132,11 +166,12 @@ export function HospitalActivityPage() {
       {panelOpen ? (
         <RecordDrawer
           kind={p.panel} period={p.period} ward={p.ward} visit={p.visit} day={p.day || undefined} wards={wards}
+          days={comparison.data?.window.days}
           onClose={p.close}
           onDay={p.day ? (day) => p.update({ day }) : undefined}
           onTrend={!p.day && metrics.some((m) => m.key === p.panel) ? () => {
             p.update({ panel: null, metric: p.panel });
-            document.getElementById("ins-compare-section")?.scrollIntoView({ behavior: "smooth" });
+            scrollToChart();
           } : undefined}
         />
       ) : null}

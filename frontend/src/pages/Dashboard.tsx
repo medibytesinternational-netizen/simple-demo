@@ -10,6 +10,7 @@ import { useOpenChart } from "../components/openChart";
 import { WARDS } from "../components/wards";
 import { Banner, Disclosure, Skeleton } from "../components/ui";
 import { useCan } from "../session";
+import { Icon } from "../components/icons";
 import { RightNow } from "../features/insights/RightNow";
 import { asOf } from "../features/insights/state";
 import type { Overview } from "../features/insights/types";
@@ -181,8 +182,10 @@ function HospitalDashboard({ admin }: { admin: boolean }) {
           <Link className="btn" to="/patients">Patient list</Link>
           {admin ? (
             <>
-              <button type="button" className="btn" onClick={() => void queryClient.invalidateQueries()}>Refresh</button>
-              {overview.data ? <span className="ins-asof">Data as of {asOf(overview.data.as_of)}</span> : null}
+              <button type="button" className="btn" onClick={() => void queryClient.invalidateQueries()} disabled={overview.isFetching}>
+                <Icon name="refresh" size={14} /> {overview.isFetching ? "Refreshing…" : "Refresh"}
+              </button>
+              {overview.data ? <span className="ins-asof">Data as of {asOf(overview.data.as_of)} · updated when you press Refresh</span> : null}
             </>
           ) : null}
         </div>

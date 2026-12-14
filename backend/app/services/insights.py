@@ -32,7 +32,7 @@ from ..models import (
     Task,
     TimelineEvent,
 )
-from ..models_ext.s17_integration import OutboundMessage
+from ..models_ext.s17_integration import IntegrationSync, OutboundMessage
 from . import credits, identity
 from .approval.f09_discharge import discharge_readiness
 from .drafts import FEATURE_EVENT_TYPES, FEATURE_TITLES, REVENUE_DRAFTS, may_act_on_draft
@@ -40,15 +40,39 @@ from .leakage import leakage
 from .timeline import get_state
 
 PERIOD_DAYS = {"today": 1, "7d": 7, "30d": 30}
+ALL_TIME = "all"  # from the first record on; there is no previous period to compare with
 DEFAULT_PERIOD = "7d"
 
-# Green / amber / red limits per health indicator (lower values are better). None are approved yet
-# (Decision D-9), so every indicator shows "Target not set". Add approved limits here only, e.g.
-# "critical_alerts": {"green_max": 0, "amber_max": 2}.
-THRESHOLDS: dict[str, dict[str, float]] = {}
+# ---- Workflow-health targets: the one place to change them. ------------------------------------
+# Green up to green_max, amber up to amber_max, red above (lower is better). These are PROVISIONAL
+# starting values chosen by the product owner on 2026-12-14, awaiting hospital management approval
+# (Decision D-9). An indicator left out here shows "Target not set".
+THRESHOLDS: dict[str, dict[str, float]] = {
+    "critical_alerts": {"green_max": 0, "amber_max": 2},
+    "overdue_tasks": {"green_max": 0, "amber_max": 3},
+    "analysis_to_review": {"green_max": 2, "amber_max": 5},
+    "discharge_blockers": {"green_max": 0, "amber_max": 1},
+}
+THRESHOLDS_PROVISIONAL = True
+TARGETS_NOTE = "Targets: provisional - awaiting management approval"
+# The HMIS link is judged on its state, not a number. Not connected = No data.
+HMIS_TARGET = {
+    "green": "Connected, nothing failed",
+    "amber": "Messages waiting or held",
+    "red": "Last sync failed, or a message failed",
+}
 HEALTH_INDICATORS = (
     "critical_alerts", "overdue_tasks", "analysis_to_review", "discharge_blockers", "revenue_at_risk", "hmis",
 )
+# What each indicator counts, for "What is this?".
+HEALTH_COUNTS = {
+    "critical_alerts": "Critical safety alerts still open",
+    "overdue_tasks": "Open tasks past their due time",
+    "analysis_to_review": "MediBytes Analysis drafts waiting for a clinician to approve",
+    "discharge_blockers": "Stays with a discharge summary started that the readiness check holds up",
+    "revenue_at_risk": "Documented care not on the bill, in rupees (demo bill data)",
+    "hmis": "Connection to the hospital system and messages not sent",
+}
 
 PENDING_DRAFT = {"draft_ready", "human_edited", "model_unavailable"}
 CLOSED_TASK = {"completed", "cancelled"}
@@ -81,9 +105,13 @@ class Window:
     period: str
     start: datetime
     end: datetime
-    prev_start: datetime
-    prev_end: datetime
+    prev_start: datetime | None  # None for All time: nothing to compare with
+    prev_end: datetime | None
     days: tuple[date, ...]
+
+    @property
+    def compare(self) -> bool:
+        return self.prev_start is not None
 
     @property
     def shift(self) -> timedelta:
@@ -94,20 +122,30 @@ class Window:
             "period": self.period,
             "start": self.start.isoformat(),
             "end": self.end.isoformat(),
-            "previous_start": self.prev_start.isoformat(),
-            "previous_end": self.prev_end.isoformat(),
+            "previous_start": self.prev_start.isoformat() if self.prev_start else None,
+            "previous_end": self.prev_end.isoformat() if self.prev_end else None,
             "days": [day.isoformat() for day in self.days],
         }
 
 
-def window(period: str, now: datetime | None = None) -> Window:
-    if period not in PERIOD_DAYS:
-        raise ValueError(f"Period must be one of {', '.join(PERIOD_DAYS)}")
+def window(period: str, now: datetime | None = None, first: date | None = None) -> Window:
+    """``first`` is the first day with records, the start of All time."""
+    if period not in PERIOD_DAYS and period != ALL_TIME:
+        raise ValueError(f"Period must be one of {', '.join([*PERIOD_DAYS, ALL_TIME])}")
     now = now or utcnow()
+    if period == ALL_TIME:
+        # shortcut: one chart point per day; group by week if the history grows past a few hundred days.
+        begin = min(first or now.date(), now.date())
+        n = (now.date() - begin).days + 1
+        return Window(period, datetime.combine(begin, time.min), now, None, None, tuple(begin + timedelta(days=i) for i in range(n)))
     n = PERIOD_DAYS[period]
     start = datetime.combine(now.date() - timedelta(days=n - 1), time.min)
     shift = timedelta(days=n)
     return Window(period, start, now, start - shift, now - shift, tuple(start.date() + timedelta(days=i) for i in range(n)))
+
+
+def period_window(d: "Data", period: str) -> Window:
+    return window(period, d.now, d.first_day() if period == ALL_TIME else None)
 
 
 def _within(at: datetime | None, start: datetime, end: datetime) -> bool:
@@ -154,6 +192,14 @@ class Data:
         self.notes = list(
             db.scalars(select(TimelineEvent).where(TimelineEvent.type.in_(NOTE_TYPES), TimelineEvent.status == "approved"))
         )
+
+    def first_day(self) -> date | None:
+        times = [
+            *(e.admitted_at for e in self.encounters), *(p.created_at for p in self.patients.values()),
+            *(a.created_at for a in self.alerts), *(t.created_at for t in self.tasks), *(x.created_at for x in self.drafts),
+            *(doc.uploaded_at for doc in self.documents), *(n.approved_at for n in self.notes),
+        ]
+        return min((t for t in times if t), default=self.now).date()
 
     def items(self, metric: "Metric") -> list[Item]:
         if metric.key not in self._items:
@@ -256,6 +302,10 @@ def _alerts_raised(d: Data) -> list[Item]:
     return [_alert_item(a, a.created_at) for a in d.alerts]
 
 
+def _critical_raised(d: Data) -> list[Item]:
+    return [_alert_item(a, a.created_at) for a in d.alerts if a.severity == "critical"]
+
+
 def _alerts_resolved(d: Data) -> list[Item]:
     out = []
     for a in d.alerts:
@@ -303,23 +353,27 @@ class Metric:
     unit: str = ""
     aggregate: str = "count"  # count | rate | median
     no_ward: bool = False  # the records carry no ward or visit type
+    # Which way is an improvement, for the arrow colour: "up", "down", or "" when neither (volume of work).
+    better: str = ""
+    noun: str = "records"  # "4 discharges" in the chart tooltip
 
 
 METRICS: tuple[Metric, ...] = (
-    Metric("admissions", "Admissions (in)", "measured", _admissions),
-    Metric("discharges", "Discharges (out)", "measured", _discharges),
-    Metric("in_care", "In care now", "derived", lambda d: []),
-    Metric("registrations", "New registrations", "measured", _registrations, no_ward=True),
-    Metric("notes_signed", "Notes signed", "measured", _notes_signed),
-    Metric("discharge_summaries", "Discharge summaries signed", "measured", _discharge_summaries),
-    Metric("reports_received", "Scan/lab reports received", "measured", _reports_received),
-    Metric("alerts_raised", "Alerts raised", "measured", _alerts_raised),
-    Metric("alerts_resolved", "Alerts resolved", "measured", _alerts_resolved),
-    Metric("tasks_created", "Tasks created", "measured", _tasks_created),
-    Metric("tasks_completed", "Tasks completed", "measured", _tasks_completed),
-    Metric("on_time_rate", "On-time task completion", "derived", _tasks_completed, unit="%", aggregate="rate"),
-    Metric("escalations", "Escalations", "measured", _escalations),
-    Metric("alert_resolution_hours", "Median alert resolution time", "derived", _alerts_resolved, unit="h", aggregate="median"),
+    Metric("admissions", "Admissions (in)", "measured", _admissions, noun="admissions"),
+    Metric("discharges", "Discharges (out)", "measured", _discharges, better="up", noun="discharges"),
+    Metric("in_care", "In care now", "derived", lambda d: [], noun="patients"),
+    Metric("registrations", "New registrations", "measured", _registrations, no_ward=True, noun="registrations"),
+    Metric("notes_signed", "Notes signed", "measured", _notes_signed, better="up", noun="notes"),
+    Metric("discharge_summaries", "Discharge summaries signed", "measured", _discharge_summaries, better="up", noun="summaries"),
+    Metric("reports_received", "Scan/lab reports received", "measured", _reports_received, noun="reports"),
+    Metric("alerts_raised", "Alerts raised", "measured", _alerts_raised, better="down", noun="alerts"),
+    Metric("critical_alerts_raised", "Critical alerts raised", "measured", _critical_raised, better="down", noun="critical alerts"),
+    Metric("alerts_resolved", "Alerts resolved", "measured", _alerts_resolved, better="up", noun="alerts"),
+    Metric("tasks_created", "Tasks created", "measured", _tasks_created, noun="tasks"),
+    Metric("tasks_completed", "Tasks completed", "measured", _tasks_completed, better="up", noun="tasks"),
+    Metric("on_time_rate", "On-time task completion", "derived", _tasks_completed, unit="%", aggregate="rate", better="up"),
+    Metric("escalations", "Escalations", "measured", _escalations, better="down", noun="escalations"),
+    Metric("alert_resolution_hours", "Median alert resolution time", "derived", _alerts_resolved, unit="h", aggregate="median", better="down"),
 )
 METRIC_BY_KEY = {metric.key: metric for metric in METRICS}
 CARD_METRICS = ("admissions", "discharges", "in_care", "registrations", "notes_signed", "discharge_summaries", "reports_received")
@@ -360,27 +414,29 @@ def _change(current: float | None, previous: float | None) -> dict[str, Any]:
 
 
 def metric_summary(d: Data, metric: Metric, w: Window, ward: str | None, visit: str | None, series: bool = False) -> dict[str, Any]:
-    out: dict[str, Any] = {"key": metric.key, "label": metric.label, "basis": metric.basis, "unit": metric.unit}
+    out: dict[str, Any] = {"key": metric.key, "label": metric.label, "basis": metric.basis, "unit": metric.unit,
+                           "better": metric.better, "noun": metric.noun, "compare": w.compare}
     if metric.no_ward and (ward or visit):
         return {**out, "current": None, "previous": None, "change": None, "change_pct": None, "no_previous": False,
-                "reason": "Registrations have no ward or visit type", "series": []}
+                "not_ward_specific": True, "reason": "Registrations have no ward or visit type", "series": []}
     current = _value(d, metric, w.start, w.end, ward, visit)
-    previous = _value(d, metric, w.prev_start, w.prev_end, ward, visit)
-    out.update({"current": current, "previous": previous, **_change(current, previous)})
+    if w.compare:
+        previous = _value(d, metric, w.prev_start, w.prev_end, ward, visit)
+        out.update({"current": current, "previous": previous, **_change(current, previous)})
+    else:
+        out.update({"current": current, "previous": None, "change": None, "change_pct": None, "no_previous": False})
     if current is None:
         out["reason"] = "No records in this period to calculate from"
     if series:
         points = []
         for day in w.days:
             start, end = _day_bounds(day, w.end)
-            prev_day = day - w.shift
-            p_start, p_end = _day_bounds(prev_day, w.prev_end)
-            points.append({
-                "day": day.isoformat(),
-                "current": _value(d, metric, start, end, ward, visit),
-                "previous_day": prev_day.isoformat(),
-                "previous": _value(d, metric, p_start, p_end, ward, visit),
-            })
+            point = {"day": day.isoformat(), "current": _value(d, metric, start, end, ward, visit), "previous_day": None, "previous": None}
+            if w.compare:
+                prev_day = day - w.shift
+                p_start, p_end = _day_bounds(prev_day, w.prev_end)
+                point.update({"previous_day": prev_day.isoformat(), "previous": _value(d, metric, p_start, p_end, ward, visit)})
+            points.append(point)
         out["series"] = points
     return out
 
@@ -393,10 +449,27 @@ def filter_options(d: Data) -> dict[str, list[str]]:
 
 
 # ---------------------------------------------------------------------------- right now
+def _age(start: datetime | None, now: datetime) -> str:
+    """How long ago, in the largest unit that reads naturally: "35 min", "5 h", "2 days"."""
+    if not start:
+        return "—"
+    minutes = max(0, int((now - start).total_seconds() // 60))
+    if minutes < 60:
+        return f"{minutes} min"
+    if minutes < 48 * 60:
+        return f"{minutes // 60} h"
+    return f"{minutes // 1440} days"
+
+
 def _open_critical(d: Data) -> list[Item]:
     rows = [a for a in d.alerts if a.status == "open" and a.severity == "critical"]
     rows.sort(key=lambda a: a.created_at or datetime.max)  # open longest first
-    return [_alert_item(a, a.created_at) for a in rows]
+    out = []
+    for a in rows:
+        item = _alert_item(a, a.created_at)
+        item.extra["open_for"] = _age(a.created_at, d.now)
+        out.append(item)
+    return out
 
 
 def _overdue(d: Data) -> list[Item]:
@@ -405,27 +478,36 @@ def _overdue(d: Data) -> list[Item]:
     out = []
     for t in rows:
         item = _task_item(t, t.due_at)
-        item.detail = f"Overdue by {_hours(d.now - t.due_at)} h · escalation level {t.escalation_level or 0}"
+        item.detail = f"Overdue by {_age(t.due_at, d.now)}"
+        item.extra.update({"overdue_by": _age(t.due_at, d.now), "escalation_level": t.escalation_level or 0})
         out.append(item)
     return out
+
+
+DRAFT_STATUS = {"draft_ready": "Ready", "human_edited": "Edited", "model_unavailable": "Model unavailable"}
 
 
 def _to_review(d: Data) -> list[Item]:
     rows = [x for x in d.drafts if x.status in PENDING_DRAFT and x.feature not in REVENUE_DRAFTS]
     rows.sort(key=lambda x: x.created_at or datetime.max)
     return [Item(x.id, x.created_at, x.patient_id, x.encounter_id, FEATURE_TITLES.get(x.feature, x.feature),
-                 x.status.replace("_", " "), x.edited_by or "", x.status, extra={"feature": x.feature}) for x in rows]
+                 DRAFT_STATUS.get(x.status, x.status), x.edited_by or "", x.status,
+                 extra={"feature": x.feature, "age": _age(x.created_at, d.now)}) for x in rows]
 
 
 def _in_care_now(d: Data, at: datetime | None = None) -> list[Item]:
     at = at or d.now
     rows = sorted((e for e in d.encounters if _in_care_at(e, at)), key=lambda e: e.admitted_at)
-    return [Item(e.id, e.admitted_at, e.patient_id, e.id, f"{e.kind} stay",
-                 f"Day {(at.date() - e.admitted_at.date()).days + 1}", e.attending or "", e.status) for e in rows]
+    out = []
+    for e in rows:
+        days = (at.date() - e.admitted_at.date()).days + 1
+        out.append(Item(e.id, e.admitted_at, e.patient_id, e.id, f"{e.kind} stay", f"Day {days}", e.attending or "", e.status,
+                        extra={"days_admitted": days}))
+    return out
 
 
-def _discharge_blockers(d: Data) -> list[Item]:
-    """Stays whose discharge summary is started but not signed, and that the readiness check holds up."""
+def _discharge_checks(d: Data) -> list[Item]:
+    """Every active stay with a discharge summary started, blocked ones first; ``status`` says which."""
     started = {x.encounter_id for x in d.drafts if x.feature == "F9" and x.status in PENDING_DRAFT}
     out = []
     for e in d.encounters:
@@ -435,10 +517,11 @@ def _discharge_blockers(d: Data) -> list[Item]:
         check = discharge_readiness(d.db, patient, e)
         missing = [item["label"] for item in check["items"] if not item["present"]]
         warnings = [f"{len(rows)} {key.replace('_', ' ')}" for key, rows in check["warnings"].items() if rows]
-        if missing or warnings:
-            detail = "; ".join(filter(None, [f"Missing: {', '.join(missing)}" if missing else "", ", ".join(warnings)]))
-            out.append(Item(e.id, e.admitted_at, e.patient_id, e.id, "Discharge summary started", detail,
-                            status="not ready" if missing else "needs a reason"))
+        status = "not ready" if missing else "needs a reason" if warnings else "ready"
+        detail = "; ".join(filter(None, [f"Missing: {', '.join(missing)}" if missing else "", ", ".join(warnings)])) or "Ready"
+        out.append(Item(e.id, e.admitted_at, e.patient_id, e.id, "Discharge summary started", detail, status=status,
+                        extra={"missing": missing, "warnings": warnings, "ready": status == "ready"}))
+    out.sort(key=lambda i: i.extra["ready"])
     return out
 
 
@@ -452,15 +535,36 @@ def _revenue_at_risk(d: Data) -> list[Item]:
             continue
         result = leakage(d.db, patient, e, get_state(d.db, patient, e))
         if result["leakage_amount"] > 0:
+            gaps = [f for f in result["findings"] if f["billing_status"] in {"unbilled", "underbilled"} and f.get("variance")]
+            top = max(gaps, key=lambda f: f["variance"], default=None)
             out.append(Item(e.id, e.admitted_at, e.patient_id, e.id, f"{result['count']} billing gaps",
-                            f"₹{result['leakage_amount']:,.0f} not on the bill", value=result["leakage_amount"]))
+                            f"₹{result['leakage_amount']:,.0f} not on the bill", value=result["leakage_amount"],
+                            extra={"gap": result["leakage_amount"], "findings": result["count"],
+                                   "top_item": top["procedure"] if top else None,
+                                   "top_amount": round(top["variance"], 2) if top else None}))
+    out.sort(key=lambda i: -(i.value or 0))
     return out
 
 
 def _hmis_messages(d: Data) -> list[Item]:
     rows = d.db.scalars(select(OutboundMessage).where(OutboundMessage.status.in_(("failed", "queued", "not_configured"))))
-    return [Item(m.id, m.created_at, m.patient_id, None, m.resource_type, m.last_error or "", status=m.status,
+    status = {"failed": "Failed", "queued": "Waiting", "not_configured": "Held, not sent"}
+    return [Item(m.id, m.created_at, m.patient_id, None, m.resource_type, m.last_error or "", status=status.get(m.status, m.status),
                  extra={"attempts": m.attempts}) for m in rows]
+
+
+def hmis_link(d: Data) -> dict[str, Any]:
+    """The outbox status plus the last inbound exchange's counts, for the HMIS tile and drawer."""
+    out = outbox.status(d.db)
+    last = d.db.scalars(select(IntegrationSync).order_by(IntegrationSync.started_at.desc())).first()
+    out["last_sync"] = {"created": last.created, "skipped": last.skipped, "errors": last.errors} if last else None
+    last_at = parse_dt(out["last_sync_at"])
+    out["last_sync_ago"] = f"{_age(last_at, d.now)} ago" if last_at else None
+    return out
+
+
+def parse_dt(value: str | None) -> datetime | None:
+    return datetime.fromisoformat(value) if value else None
 
 
 def _health(key: str, value: float | None) -> str:
@@ -474,40 +578,102 @@ def _health(key: str, value: float | None) -> str:
     return "amber" if value <= limits["amber_max"] else "red"
 
 
+def _hmis_health(link: dict[str, Any]) -> str:
+    if not link["configured"]:
+        return "no_data"
+    if link["last_sync_status"] == "failed" or link["failed"]:
+        return "red"
+    return "amber" if link["queued"] or link["not_configured"] else "green"
+
+
+def _span(low: int, high: int) -> str:
+    return str(low) if low == high else f"{low}–{high}"
+
+
+def target(key: str) -> dict[str, str] | None:
+    """The target in words, for the tile and "What is this?"; None when no target is set."""
+    if key == "hmis":
+        return HMIS_TARGET
+    limits = THRESHOLDS.get(key)
+    if not limits:
+        return None
+    green, amber = int(limits["green_max"]), int(limits["amber_max"])
+    return {"green": _span(0, green), "amber": _span(green + 1, amber), "red": f"{amber + 1} or more"}
+
+
+def _plural(n: int, one: str, many: str | None = None) -> str:
+    return f"{n} {one if n == 1 else many or one + 's'}"
+
+
 def right_now(d: Data) -> dict[str, Any]:
     in_care = _in_care_now(d)
-    by_ward: dict[str, int] = {}
+    by_ward = {ward: 0 for ward in filter_options(d)["wards"]}  # every known ward, empty ones included
     for item in in_care:
         ward = d.place(item).ward or "Unassigned"
         by_ward[ward] = by_ward.get(ward, 0) + 1
+    critical = _open_critical(d)
+    open_alerts = sum(1 for a in d.alerts if a.status == "open")
     overdue = _overdue(d)
+    review = _to_review(d)
+    checks = _discharge_checks(d)
+    blocked = [i for i in checks if not i.extra["ready"]]
+    missing = [label for i in blocked for label in i.extra["missing"]]
+    top_missing = max(set(missing), key=missing.count) if missing else None
     revenue = _revenue_at_risk(d)
-    hmis = outbox.status(d.db)
-    hmis_open = hmis["queued"] + hmis["failed"] + hmis["not_configured"]
+    link = hmis_link(d)
+    if not link["configured"]:
+        hmis_display, hmis_note = "Not connected", None
+    elif link["last_sync_status"] == "failed":
+        hmis_display = "Sync failed"
+    else:
+        hmis_display = "Connected"
+    if link["configured"]:
+        hmis_note = " · ".join(filter(None, [
+            f"last sync {link['last_sync_ago']}" if link["last_sync_ago"] else "never synced",
+            f"{link['failed']} failed" if link["failed"] else "",
+            f"{link['queued']} waiting" if link["queued"] else "",
+            f"{link['not_configured']} held" if link["not_configured"] else "",
+        ]))
     tiles = [
-        {"key": "in_care", "label": "Patients in care", "value": len(in_care), "breakdown": by_ward},
-        {"key": "critical_alerts", "label": "Critical alerts", "value": len(_open_critical(d))},
-        {"key": "overdue_tasks", "label": "Overdue tasks", "value": len(overdue),
-         "note": f"{sum(1 for t in d.tasks if t.status not in CLOSED_TASK and (t.escalation_level or 0) > 0)} escalated"},
-        {"key": "analysis_to_review", "label": "MediBytes Analysis to review", "value": len(_to_review(d))},
-        {"key": "discharge_blockers", "label": "Discharge blockers", "value": len(_discharge_blockers(d))},
+        {"key": "in_care", "label": "Patients in care", "value": len(in_care), "breakdown": by_ward,
+         "note": "now · count only", "basis": "measured"},
+        {"key": "critical_alerts", "label": "Critical alerts", "value": len(critical), "basis": "measured",
+         "note": f"{_plural(open_alerts, 'alert')} open" + (f" · oldest {critical[0].extra['open_for']}" if critical else "")},
+        {"key": "overdue_tasks", "label": "Overdue tasks", "value": len(overdue), "basis": "measured",
+         "note": f"{sum(1 for i in overdue if i.extra['escalation_level'] > 0)} escalated"},
+        {"key": "analysis_to_review", "label": "MediBytes Analysis to review", "value": len(review), "basis": "measured",
+         "note": f"oldest {review[0].extra['age']}" if review else "nothing waiting"},
+        {"key": "discharge_blockers", "label": "Discharge blockers", "value": len(blocked), "basis": "derived",
+         "note": f"{len(blocked)} of {_plural(len(checks), 'stay')} with a summary started"
+                 + (f" · missing {top_missing.lower()}" if top_missing else "")},
         {"key": "revenue_at_risk", "label": "Revenue at risk", "value": round(sum(i.value or 0 for i in revenue), 2),
-         "unit": "INR", "note": f"{len(revenue)} {'stay' if len(revenue) == 1 else 'stays'}", "label_note": "Demo bill data"},
-        {"key": "hmis", "label": "HMIS link", "value": hmis_open if hmis["configured"] else None,
-         "note": hmis["banner"], "reason": None if hmis["configured"] else "No hospital system is connected"},
+         "unit": "INR", "basis": "derived", "label_note": "Demo bill data",
+         "note": f"{_plural(sum(i.extra['findings'] for i in revenue), 'finding')} · {_plural(len(revenue), 'stay')}"},
+        {"key": "hmis", "label": "HMIS link", "basis": "measured", "display": hmis_display,
+         "value": link["queued"] + link["failed"] + link["not_configured"] if link["configured"] else None,
+         "note": hmis_note, "reason": None if link["configured"] else "No hospital system is connected"},
     ]
     for tile in tiles:
         if tile["key"] in HEALTH_INDICATORS:
-            tile["status"] = _health(tile["key"], tile["value"])
-            tile["target"] = THRESHOLDS.get(tile["key"])
+            tile["status"] = _hmis_health(link) if tile["key"] == "hmis" else _health(tile["key"], tile["value"])
+            tile["target"] = target(tile["key"])
+            tile["counts"] = HEALTH_COUNTS[tile["key"]]
     statuses = [tile["status"] for tile in tiles if "status" in tile]
     health = {
         "indicators": len(statuses),
         "measured": sum(1 for s in statuses if s != "no_data"),
         **{s: statuses.count(s) for s in ("green", "amber", "red", "not_set", "no_data")},
         "targets_set": bool(THRESHOLDS),
+        "provisional": THRESHOLDS_PROVISIONAL,
+        "targets_note": TARGETS_NOTE if THRESHOLDS_PROVISIONAL else None,
     }
     return {"tiles": tiles, "health": health}
+
+
+def health(d: Data) -> dict[str, Any]:
+    """Feature 3: the six indicators with value, status, reason and target, and the headline counts."""
+    now = right_now(d)
+    return {"health": now["health"], "indicators": [tile for tile in now["tiles"] if "status" in tile]}
 
 
 # ---------------------------------------------------------------------------- performance
@@ -646,7 +812,7 @@ RIGHT_NOW_KINDS: dict[str, Callable[[Data], list[Item]]] = {
     "critical_alerts": _open_critical,
     "overdue_tasks": _overdue,
     "analysis_to_review": _to_review,
-    "discharge_blockers": _discharge_blockers,
+    "discharge_blockers": _discharge_checks,  # the drawer lists ready stays too, after the blocked ones
     "revenue_at_risk": _revenue_at_risk,
     "hmis": _hmis_messages,
 }
@@ -685,8 +851,17 @@ def records(
         items.sort(key=lambda i: i.at, reverse=True)
     items = [i for i in items if d.matches(i, ward, visit) and _rule_filter(rule)(i)]
     page = items[offset: offset + limit]
+    summary: dict[str, Any] | None = None
+    if kind == "discharge_blockers":
+        summary = {"blocked": sum(1 for i in items if not i.extra["ready"]), "started": len(items)}
+    elif kind == "revenue_at_risk":
+        summary = {"amount": round(sum(i.value or 0 for i in items), 2), "findings": sum(i.extra["findings"] for i in items),
+                   "stays": len(items)}
+    elif kind == "hmis":
+        summary = hmis_link(d)
     return {
         "kind": kind,
+        "summary": summary,
         "total": len(items),
         "offset": offset,
         "limit": limit,
