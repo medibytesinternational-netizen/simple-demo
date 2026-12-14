@@ -123,11 +123,21 @@ def _seed_world() -> dict:
                       author_name=ARJUN, approved_by=ARJUN, approved_at=at(0, 0, 2), status="approved"),
         TimelineEvent(id="evt_ins_3", patient_id="pat_ins_4", encounter_id="enc_ins_4", type="progress_note", title="Progress note",
                       author_name=ARJUN, approved_by=ARJUN, approved_at=at(9, 10), status="approved"),
+        # The notes the two approved progress-note drafts below became (an approved draft always has one).
+        TimelineEvent(id="evt_ins_4", patient_id="pat_ins_1", encounter_id="enc_ins_1", type="progress_note", title="Progress note",
+                      author_name=ARJUN, approved_by=ARJUN, approved_at=at(1, 9, 30), status="approved"),
+        TimelineEvent(id="evt_ins_5", patient_id="pat_ins_1", encounter_id="enc_ins_1", type="progress_note", title="Progress note",
+                      author_name=ARJUN, approved_by=ARJUN, approved_at=at(1, 9, 45), status="approved"),
     ]
     rows += [
-        Draft(id="drf_ins_1", feature="F4", patient_id="pat_ins_1", encounter_id="enc_ins_1", status="approved", created_at=at(1, 9)),
-        Draft(id="drf_ins_2", feature="F4", patient_id="pat_ins_1", encounter_id="enc_ins_1", status="approved", edited_by=KIRAN, created_at=at(1, 9)),
-        Draft(id="drf_ins_3", feature="F2", patient_id="pat_ins_2", encounter_id="enc_ins_2", status="rejected", created_at=at(2, 9)),
+        # Rows as the app writes them (the PostgreSQL schema checks this in CI): an approved draft points at
+        # the note it became, a rejected one carries its reason.
+        Draft(id="drf_ins_1", feature="F4", patient_id="pat_ins_1", encounter_id="enc_ins_1", status="approved", created_at=at(1, 9),
+              approved_by=ARJUN, committed_event_id="evt_ins_4"),
+        Draft(id="drf_ins_2", feature="F4", patient_id="pat_ins_1", encounter_id="enc_ins_1", status="approved", edited_by=KIRAN, created_at=at(1, 9),
+              approved_by=ARJUN, committed_event_id="evt_ins_5"),
+        Draft(id="drf_ins_3", feature="F2", patient_id="pat_ins_2", encounter_id="enc_ins_2", status="rejected", created_at=at(2, 9),
+              rejected_reason="History belongs to another patient"),
         Draft(id="drf_ins_4", feature="F2", patient_id="pat_ins_2", encounter_id="enc_ins_2", status="draft_ready", created_at=at(0, 0, 3)),
         # A billing review is not a note.
         Draft(id="drf_ins_5", feature="F12", patient_id="pat_ins_2", encounter_id="enc_ins_2", status="draft_ready", created_at=at(0, 0, 3)),
@@ -155,7 +165,7 @@ def test_period_cards_count_this_period_against_the_same_hours_before(world):
     assert admissions["change"] == 1 and admissions["change_pct"] == 50 and admissions["basis"] == "measured"
     discharges = _metric(cards, "discharges")
     assert (discharges["current"], discharges["previous"]) == (1, 1)  # closed stays are not discharges
-    assert (_metric(cards, "notes_signed")["current"], _metric(cards, "notes_signed")["previous"]) == (2, 1)
+    assert (_metric(cards, "notes_signed")["current"], _metric(cards, "notes_signed")["previous"]) == (4, 1)
     assert _metric(cards, "discharge_summaries")["current"] == 1
     assert _metric(cards, "reports_received")["current"] == 1
     in_care = _metric(cards, "in_care")
@@ -408,7 +418,7 @@ def test_staff_are_linked_to_patients_by_open_tasks_and_notes_in_the_current_sta
     assert "pat_ins_3" not in people[ARJUN]["patient_ids"] and "pat_ins_4" not in people[ARJUN]["patient_ids"]  # stays ended
     assert people[KIRAN]["open_tasks"] >= 1
     detail = _get(world["client"], "doctors", period="7d", user_id="u_arjun")["person"]
-    assert {r["id"] for r in detail["notes_signed"]} == {"evt_ins_1", "evt_ins_2"}
+    assert {r["id"] for r in detail["notes_signed"]} == {"evt_ins_1", "evt_ins_2", "evt_ins_4", "evt_ins_5"}
     assert "drf_ins_4" in {r["id"] for r in detail["awaiting_approval"]}  # the senior signs F2
     kiran = _get(world["client"], "doctors", user_id="u_kiran")["person"]
     assert "tsk_ins_1" in {r["id"] for r in kiran["open_tasks"]} and "drf_ins_4" not in {r["id"] for r in kiran["awaiting_approval"]}
