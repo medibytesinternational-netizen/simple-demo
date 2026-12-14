@@ -42,6 +42,8 @@ function find(path: string, bare: string, query: string): any {
   }
   const patient = bare.match(/^\/patients\/([^/]+)$/);
   if (patient && data.__patients__?.[patient[1]]) return { patient: data.__patients__[patient[1]] };
+  // The patient list reads the dashboard's patient rows.
+  if (bare === "/hospital/patients") return { patients: data["/hospital/dashboard"]?.patients || [] };
   const audit = bare.match(/^\/audit$/);
   if (audit) return data["/audit?limit=80"];
   throw new PreviewError("This information is not available in the current patient records.", 404);

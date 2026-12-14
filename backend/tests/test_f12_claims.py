@@ -15,7 +15,7 @@ from app.models import BillLineItem, Document, TimelineEvent
 
 from .helpers import discharge, inject_event
 
-DOCTOR = {"X-User-Id": "u_meera"}
+ADMIN = {"X-User-Id": "u_meera"}  # claim work is billing: the Admin's
 OVERRIDE = {"reason": "Test discharge with open alerts"}
 NOTE_TYPES = ["admission_note", "progress_note", "round_note", "consult_note", "nursing_note"]
 
@@ -314,16 +314,22 @@ def test_underbilled_amount_is_not_offset_by_a_line_billed_above_its_price(clien
 
 def test_claim_work_is_allowed_after_discharge(client):
     assert discharge(client, override=OVERRIDE).status_code == 200
-    assert client.post("/api/revenue/claim-prep/prepare").status_code == 200
-    assert client.post("/api/revenue/claim-prep/explain").status_code == 200
+    assert client.post("/api/revenue/claim-prep/prepare", headers=ADMIN).status_code == 200
+    assert client.post("/api/revenue/claim-prep/explain", headers=ADMIN).status_code == 200
 
 
-@pytest.mark.parametrize("headers", [{}, DOCTOR])
-def test_the_doctor_can_prepare_and_explain(client, headers):
-    prepared = client.post("/api/revenue/claim-prep/prepare", headers=headers)
+def test_the_admin_can_prepare_and_explain(client):
+    prepared = client.post("/api/revenue/claim-prep/prepare", headers=ADMIN)
     assert prepared.status_code == 200
     assert prepared.json()["review"]["status"] == "needs_clarification"
-    assert client.post("/api/revenue/claim-prep/explain", headers=headers).status_code == 200
+    assert client.post("/api/revenue/claim-prep/explain", headers=ADMIN).status_code == 200
+
+
+@pytest.mark.parametrize("user_id", ["u_arjun", "u_kiran", "u_anita"])
+def test_clinical_roles_cannot_do_claim_work(client, user_id):
+    headers = {"X-User-Id": user_id}
+    assert client.post("/api/revenue/claim-prep/prepare", headers=headers).status_code == 403
+    assert client.post("/api/revenue/claim-prep/explain", headers=headers).status_code == 403
 
 
 def test_tpa_state_follows_the_contradictions(client):

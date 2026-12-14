@@ -11,7 +11,7 @@ from app.models import Document, DocumentRequest, Patient
 
 from .helpers import text_pdf
 
-DOCTOR = {"X-User-Id": "u_meera"}
+DOCTOR = {"X-User-Id": "u_arjun"}  # senior doctor reviews results
 
 CRITICAL = ["CITY LAB REPORT", "Collected: 03 Sep 2026 07:40", "Sodium 118 mmol/L (135-145)", "Potassium 6.8 mmol/L (3.5-5.1)"]
 

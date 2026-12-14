@@ -293,7 +293,9 @@ def test_only_the_hospital_system_link_may_ingest(client):
 
 
 def test_the_patient_is_matched_by_mrn_and_an_unknown_mrn_is_an_error(client):
-    other = client.post("/api/patients", json={"name": "Other Patient", "age": 50, "sex": "Female", "no_known_allergies": True}).json()["patient"]
+    other = client.post(
+        "/api/patients", json={"name": "Other Patient", "age": 50, "sex": "Female", "no_known_allergies": True}, headers={"X-User-Id": "u_meera"}
+    ).json()["patient"]
     other_id = other["id"]
     result = client.post("/api/ingest/fhir", json={"system": SYSTEM, "bundle": bundle(
         lab("o1", "Potassium", 4.0, "mmol/L"), mrn=other["mrn"])}, headers=HMS).json()

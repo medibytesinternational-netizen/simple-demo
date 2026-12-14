@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { get, openStoredFile, post } from "../../api";
-import { currentRole } from "../../components/roles";
+import { useCan } from "../../session";
 
 type Report = { event_id: string; document_id: string; time: string; by: string };
 
@@ -12,7 +12,7 @@ const when = (iso: string) => {
 /** Discharge summary in the hospital format, generated from the whole record. Doctors generate; everyone views. */
 export function DischargeReport() {
   const queryClient = useQueryClient();
-  const canGenerate = ["admin", "senior", "junior"].includes(currentRole());
+  const canGenerate = useCan("discharge_report");
   const reports = useQuery({ queryKey: ["discharge-reports"], queryFn: () => get<{ reports: Report[] }>("/discharge/reports") });
   const generate = useMutation({
     mutationFn: () => post<{ document_id: string }>("/discharge/report"),

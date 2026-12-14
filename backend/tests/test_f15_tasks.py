@@ -14,8 +14,10 @@ from app import background
 from app.db import SessionLocal, utcnow
 from app.models import Task
 
+from .helpers import ADMIN, NURSE, SENIOR, acting_as, user
+
 NURSE_NAME = "Nurse Anita Rao"
-DOCTOR_NAME = "Dr. Meera Shah"
+SENIOR_NAME = "Dr. Arjun Rao"
 
 STATES = ["proposed", "accepted", "acknowledged", "in_progress", "completed", "cancelled"]
 ALLOWED = {
@@ -37,7 +39,13 @@ def _make(client, **body) -> dict:
     return response.json()
 
 
-def _insert(status: str, assigned_to: str | None = NURSE_NAME, due_in_hours: float = 24, tid: str | None = None) -> str:
+def _insert(
+    status: str,
+    assigned_to: str | None = NURSE_NAME,
+    due_in_hours: float = 24,
+    tid: str | None = None,
+    assignee_role: str | None = "nurse",
+) -> str:
     """A task in any state, written directly (the API creates tasks as accepted)."""
     db = SessionLocal()
     try:
@@ -52,6 +60,7 @@ def _insert(status: str, assigned_to: str | None = NURSE_NAME, due_in_hours: flo
             due_at=utcnow() + timedelta(hours=due_in_hours),
             owner=assigned_to,
             assigned_to=assigned_to,
+            assignee_role=assignee_role,
             created_by="test",
             escalation_level=0,
         )
@@ -80,7 +89,7 @@ def _row(task_id: str) -> dict:
 
 
 def _audit(client, task_id: str, action: str) -> list[dict]:
-    rows = client.get(f"/api/audit/{task_id}").json()["audit"]
+    rows = client.get(f"/api/audit/{task_id}", headers=user(ADMIN)).json()["audit"]  # audit is Admin's
     return [row for row in rows if row["action"] == action]
 
 
@@ -89,7 +98,9 @@ def _audit(client, task_id: str, action: str) -> list[dict]:
 @pytest.mark.parametrize("old,new", PAIRS)
 def test_task_status_follows_the_transition_table(client, old, new):
     task_id = _insert(old, tid=f"tsk_f15_matrix_{old}_{new}")
-    response = client.patch(f"/api/tasks/{task_id}", json={"status": new})
+    # Accepting proposed work is the senior doctor's; every other move is the assignee's (the nurse).
+    actor = SENIOR if (old, new) == ("proposed", "accepted") else NURSE
+    response = client.patch(f"/api/tasks/{task_id}", json={"status": new}, headers=user(actor))
     if new in ALLOWED[old]:
         assert response.status_code == 200, response.text
         assert response.json()["status"] == new
@@ -102,7 +113,7 @@ def test_task_status_follows_the_transition_table(client, old, new):
 
 def test_task_cannot_skip_acknowledgement(client):
     task = _make(client)
-    response = client.patch(f"/api/tasks/{task['id']}", json={"status": "completed"})
+    response = client.patch(f"/api/tasks/{task['id']}", json={"status": "completed"}, headers=user(NURSE))
     assert response.status_code == 409
     assert "acknowledged" in response.json()["detail"]
     assert _row(task["id"])["status"] == "accepted"
@@ -111,15 +122,16 @@ def test_task_cannot_skip_acknowledgement(client):
 
 def test_completing_without_acknowledgement_is_refused_even_when_started(client):
     task = _make(client)
-    assert client.patch(f"/api/tasks/{task['id']}", json={"status": "in_progress"}).status_code == 409
+    assert client.patch(f"/api/tasks/{task['id']}", json={"status": "in_progress"}, headers=user(NURSE)).status_code == 409
     assert _row(task["id"])["status"] == "accepted"
 
 
 def test_task_runs_the_whole_path_with_the_right_people_recorded(client):
-    task = _make(client)
-    assert client.post(f"/api/tasks/{task['id']}/acknowledge").status_code == 200
-    assert client.patch(f"/api/tasks/{task['id']}", json={"status": "in_progress"}).status_code == 200
-    done = client.patch(f"/api/tasks/{task['id']}", json={"status": "completed"})
+    task = _make(client)  # the senior doctor assigns it to the nurse
+    with acting_as(client, NURSE):
+        assert client.post(f"/api/tasks/{task['id']}/acknowledge").status_code == 200
+        assert client.patch(f"/api/tasks/{task['id']}", json={"status": "in_progress"}).status_code == 200
+        done = client.patch(f"/api/tasks/{task['id']}", json={"status": "completed"})
     assert done.status_code == 200
     body = done.json()
     assert body["status"] == "completed"
@@ -128,24 +140,28 @@ def test_task_runs_the_whole_path_with_the_right_people_recorded(client):
     assert body["completed_at"]
     changed = _audit(client, task["id"], "task_status_changed")
     assert {row["after"]["status"] for row in changed} == {"in_progress", "completed"}
-    # The doctor did it, on behalf of the assignee; both are on the record.
-    assert all(row["actor_name"] == DOCTOR_NAME for row in changed)
-    assert all(row["meta"]["on_behalf_of"] == NURSE_NAME for row in changed)
+    # The assignee did the work herself: she is the actor and nobody acted on her behalf.
+    assert all(row["actor_name"] == NURSE_NAME for row in changed)
+    assert all("on_behalf_of" not in (row["meta"] or {}) for row in changed)
 
 
 def test_acknowledge_only_works_on_an_accepted_task(client):
     proposed = _insert("proposed", tid="tsk_f15_ack_proposed")
-    response = client.post(f"/api/tasks/{proposed}/acknowledge")
+    response = client.post(f"/api/tasks/{proposed}/acknowledge", headers=user(NURSE))
     assert response.status_code == 409
     assert _row(proposed)["status"] == "proposed"
 
 
 # ---------------- assignee rule ----------------
 
-def test_the_doctor_acknowledges_on_behalf_of_the_assignee(client):
-    task = _make(client)  # assigned to the nurse; the acting user is the doctor
+def test_only_the_assignee_acknowledges_their_task(client):
+    task = _make(client)  # assigned to the nurse by the senior doctor
     assert task["assigned_to"] == NURSE_NAME
-    ok = client.post(f"/api/tasks/{task['id']}/acknowledge")
+    # Neither the senior doctor who assigned it nor the Admin may acknowledge it for her.
+    assert client.post(f"/api/tasks/{task['id']}/acknowledge").status_code == 403
+    assert client.post(f"/api/tasks/{task['id']}/acknowledge", headers=user(ADMIN)).status_code == 403
+    assert _row(task["id"])["status"] == "accepted"
+    ok = client.post(f"/api/tasks/{task['id']}/acknowledge", headers=user(NURSE))
     assert ok.status_code == 200
     assert ok.json()["acknowledged_by"] == NURSE_NAME  # the assignee name stays
     assert ok.json()["assigned_to"] == NURSE_NAME
@@ -153,31 +169,33 @@ def test_the_doctor_acknowledges_on_behalf_of_the_assignee(client):
     assert _row(task["id"])["acknowledged_by"] == NURSE_NAME
     entry = _audit(client, task["id"], "task_acknowledged")
     assert len(entry) == 1
-    assert entry[0]["actor_name"] == DOCTOR_NAME
-    assert entry[0]["meta"]["on_behalf_of"] == NURSE_NAME
+    assert entry[0]["actor_name"] == NURSE_NAME
+    assert "on_behalf_of" not in (entry[0]["meta"] or {})
 
 
-def test_acknowledging_through_patch_is_also_on_behalf_of_the_assignee(client):
+def test_acknowledging_through_patch_is_the_same_as_the_acknowledge_route(client):
     task = _make(client)
-    allowed = client.patch(f"/api/tasks/{task['id']}", json={"status": "acknowledged"})
+    assert client.patch(f"/api/tasks/{task['id']}", json={"status": "acknowledged"}).status_code == 403  # the senior
+    allowed = client.patch(f"/api/tasks/{task['id']}", json={"status": "acknowledged"}, headers=user(NURSE))
     assert allowed.status_code == 200
     assert allowed.json()["acknowledged_by"] == NURSE_NAME
     entry = _audit(client, task["id"], "task_acknowledged")
-    assert entry[0]["actor_name"] == DOCTOR_NAME and entry[0]["meta"]["on_behalf_of"] == NURSE_NAME
+    assert entry[0]["actor_name"] == NURSE_NAME
 
 
 def test_actor_in_the_body_is_ignored_when_acknowledging(client):
     task = _make(client)
-    response = client.post(f"/api/tasks/{task['id']}/acknowledge", json={"actor": "Somebody Else"})
+    response = client.post(f"/api/tasks/{task['id']}/acknowledge", json={"actor": "Somebody Else"}, headers=user(NURSE))
     assert response.status_code == 200
     assert response.json()["acknowledged_by"] == NURSE_NAME
     entry = _audit(client, task["id"], "task_acknowledged")
-    assert entry[0]["actor_name"] == DOCTOR_NAME
+    assert entry[0]["actor_name"] == NURSE_NAME
 
 
 def test_unassigned_task_cannot_be_acknowledged(client):
-    task_id = _insert("accepted", assigned_to=None, tid="tsk_f15_unassigned")
-    response = client.post(f"/api/tasks/{task_id}/acknowledge")
+    # Given to the nurses' queue but to no named nurse yet.
+    task_id = _insert("accepted", assigned_to=None, tid="tsk_f15_unassigned", assignee_role="nurse")
+    response = client.post(f"/api/tasks/{task_id}/acknowledge", headers=user(NURSE))
     assert response.status_code == 400
     assert "Assign" in response.json()["detail"]
 
@@ -197,8 +215,9 @@ def test_background_job_takes_late_tasks_to_the_right_level_and_leaves_others(cl
     late9 = _make(client, due_in_hours=-9)["id"]
     future = _make(client, due_in_hours=5)["id"]
     finished = _make(client, due_in_hours=-6)["id"]
-    assert client.post(f"/api/tasks/{finished}/acknowledge").status_code == 200
-    assert client.patch(f"/api/tasks/{finished}", json={"status": "completed"}).status_code == 200
+    with acting_as(client, NURSE):
+        assert client.post(f"/api/tasks/{finished}/acknowledge").status_code == 200
+        assert client.patch(f"/api/tasks/{finished}", json={"status": "completed"}).status_code == 200
     assert "task-escalation" in background.JOBS
     assert [_row(i)["level"] for i in (late3, late9, future, finished)] == [0, 0, 0, 0]
 
@@ -254,7 +273,7 @@ def test_manual_escalation_stores_the_reason(client):
     assert _row(task["id"])["reason"] == "Bed needed urgently"
     entry = _audit(client, task["id"], "task_escalated")[0]
     assert entry["after"]["escalation_reason"] == "Bed needed urgently"
-    assert entry["actor_name"] == "Dr. Meera Shah"
+    assert entry["actor_name"] == SENIOR_NAME
     assert entry["after"]["kind"] == "manual"
 
 
@@ -263,6 +282,7 @@ def test_manual_escalation_stores_the_reason(client):
 def test_completed_task_cannot_be_reopened_without_a_reason(client):
     task = _make(client)
     tid = task["id"]
+    client.headers["X-User-Id"] = NURSE  # the assignee works and reopens her own task
     assert client.post(f"/api/tasks/{tid}/acknowledge").status_code == 200
     assert client.patch(f"/api/tasks/{tid}", json={"status": "completed"}).status_code == 200
     for status in ("proposed", "accepted", "in_progress"):
@@ -283,8 +303,7 @@ def test_completed_task_cannot_be_reopened_without_a_reason(client):
     assert len(entry) == 1
     assert entry[0]["after"]["reason"] == "Result was entered on the wrong patient"
     assert entry[0]["before"]["status"] == "completed"
-    assert entry[0]["actor_name"] == DOCTOR_NAME
-    assert entry[0]["meta"]["on_behalf_of"] == NURSE_NAME
+    assert entry[0]["actor_name"] == NURSE_NAME
 
     again = client.post(url, json={"reason": "Trying a second reopen"})
     assert again.status_code == 409  # works once: the task is open now
@@ -294,6 +313,7 @@ def test_cancelled_task_can_be_reopened_and_open_task_cannot(client):
     task = _make(client)
     tid = task["id"]
     url = f"/api/tasks/{tid}/reopen"
+    client.headers["X-User-Id"] = NURSE  # the assignee
     assert client.post(url, json={"reason": "Not finished at all"}).status_code == 409
     assert client.patch(f"/api/tasks/{tid}", json={"status": "cancelled"}).status_code == 200
     ok = client.post(url, json={"reason": "Cancelled by mistake"})

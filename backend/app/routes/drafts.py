@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
-from ..services.identity import acting_name, acting_user, can, current_patient_id, require
+from ..services.identity import acting_name, acting_user, current_patient_id, require
 from ..db import get_db, utcnow
 from ..models import (
     Draft,
@@ -15,6 +15,7 @@ from ..services.drafts import (
     accept_tasks,
     approve_draft,
     draft_to_dict,
+    may_act_on_draft,
     reject_draft,
     revise_draft,
     update_draft,
@@ -37,13 +38,9 @@ from .common import (
 router = APIRouter()
 
 
-def _can_write_progress_draft(draft: Draft) -> bool:
-    if draft.feature != "F4" or (draft.content or {}).get("format") != "progress_v2":
-        return False
-    from ..services import progress
-
-    role = (draft.content or {}).get("role") or progress.default_role()
-    return progress.may_write(role)
+def _require_step(draft: Draft, step: str) -> None:
+    if not may_act_on_draft(draft, step):
+        raise HTTPException(403, f"{acting_user().name} may not {step} this draft")
 
 
 # --------------------------------------------------------------------------
@@ -79,8 +76,7 @@ def draft_patch(draft_id: str, body: DraftPatchRequest, db: Session = Depends(ge
     draft = db.get(Draft, draft_id)
     if not draft:
         raise HTTPException(404, "Draft not found")
-    if not can("edit_draft") and not _can_write_progress_draft(draft):
-        raise HTTPException(403, f"{acting_user().name} may not edit this draft")
+    _require_step(draft, "edit")
     update_draft(db, draft, body.content, body.editor)
     db.commit()
     return draft_to_dict(draft)
@@ -136,8 +132,7 @@ def draft_approve(draft_id: str, body: ApproveRequest, db: Session = Depends(get
     draft = db.get(Draft, draft_id)
     if not draft:
         raise HTTPException(404, "Draft not found")
-    if not can("approve_draft") and not _can_write_progress_draft(draft):
-        raise HTTPException(403, f"{acting_user().name} may not approve this draft")
+    _require_step(draft, "approve")
     event = approve_draft(db, draft, body.content, body.approved_by, override=body.override)
     patient, encounter, state = _state(db, draft.encounter_id)
     created_alerts = evaluate_rules(db, patient, encounter, state)
@@ -149,22 +144,24 @@ def draft_approve(draft_id: str, body: ApproveRequest, db: Session = Depends(get
     }
 
 
-@router.post("/drafts/{draft_id}/revise", dependencies=[Depends(require("edit_draft"))])
+@router.post("/drafts/{draft_id}/revise")
 def draft_revise(draft_id: str, db: Session = Depends(get_db)):
     """Edit a signed note: returns a new draft with its content. Signing that draft updates the timeline."""
     draft = db.get(Draft, draft_id)
     if not draft or draft.patient_id != current_patient_id():
         raise HTTPException(404, "Draft not found")
+    _require_step(draft, "edit")
     revision = revise_draft(db, draft)
     db.commit()
     return draft_to_dict(revision)
 
 
-@router.post("/drafts/{draft_id}/reject", dependencies=[Depends(require("reject_draft"))])
+@router.post("/drafts/{draft_id}/reject")
 def draft_reject(draft_id: str, body: RejectRequest, db: Session = Depends(get_db)):
     draft = db.get(Draft, draft_id)
     if not draft:
         raise HTTPException(404, "Draft not found")
+    _require_step(draft, "reject")
     reject_draft(db, draft, body.reason, body.actor)
     db.commit()
     return draft_to_dict(draft)

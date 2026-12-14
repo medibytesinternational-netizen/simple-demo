@@ -17,7 +17,7 @@ import type { Medication } from "../types";
 import { Icon } from "../components/icons";
 import { Banner, DataTable, EmptyState, MetaChip, Panel, Pill, Skeleton, SummaryPanel, Tabs, Toolbar } from "../components/ui";
 import type { Column } from "../components/ui";
-import { usePatientId } from "../session";
+import { useCan, usePatientId } from "../session";
 
 /** The demo rule file shown in the rail. Detection lives in the backend rule engine. */
 const RULES: { id: string; check: string; severity: "critical" | "warning" }[] = [
@@ -48,6 +48,10 @@ export function SafetyPage() {
   const [reason, setReason] = useState("");
   const [category, setCategory] = useState<DismissCategory | "">("");
   const [error, setError] = useState("");
+  const canAcknowledge = useCan("acknowledge_alert");
+  const canAcknowledgeCritical = useCan("acknowledge_critical_alert");
+  const canDismiss = useCan("dismiss_alert");
+  const canReconcile = useCan("reconcile");
 
   const alerts = useQuery<{ alerts: AlertRow[]; open_count: number }>({
     queryKey: ["alerts"],
@@ -81,11 +85,6 @@ export function SafetyPage() {
     },
     onError: (err: any) => setError(String(err?.message || err)),
   });
-  const evaluate = useMutation({
-    mutationFn: () => post("/alerts/evaluate"),
-    onSuccess: () => queryClient.invalidateQueries(),
-    onError: (err: any) => setError(String(err?.message || err)),
-  });
   const explain = useMutation({
     mutationFn: () => post<any>(`/medications/reconciliation/generate?encounter_id=${encodeURIComponent(activeEncounterId)}`),
     onSuccess: () => queryClient.invalidateQueries(),
@@ -106,11 +105,6 @@ export function SafetyPage() {
         description={tab === "meds"
           ? "Medicines the patient takes at home compared with current hospital orders. Differences are found by fixed rules."
           : "Safety rules check medicines, results and records. Acknowledge an alert, or dismiss it with a category and a written reason. An alert closes by itself when the problem is no longer true."}
-        actions={tab === "meds" ? (
-          <button className="btn" onClick={() => evaluate.mutate()} disabled={evaluate.isPending} aria-busy={evaluate.isPending || undefined}>
-            {evaluate.isPending ? <><span className="spinner" /> Checking…</> : <><Icon name="refresh" size={15} /> Re-run safety checks</>}
-          </button>
-        ) : undefined}
       />
 
       <Tabs
@@ -131,17 +125,13 @@ export function SafetyPage() {
             <Toolbar bare label="Alert actions">
               <Pill tone={open.length ? "critical" : "success"} dot>{open.length} open</Pill>
               {criticalOpen ? <MetaChip icon="alert" tone="critical">{criticalOpen} critical</MetaChip> : null}
-              <span className="toolbar-spacer" />
-              <button className="btn" onClick={() => evaluate.mutate()} disabled={evaluate.isPending} aria-busy={evaluate.isPending || undefined}>
-                {evaluate.isPending ? <><span className="spinner" /> Checking…</> : <><Icon name="refresh" size={15} /> Re-run safety checks</>}
-              </button>
             </Toolbar>
 
             {alerts.isLoading ? <Skeleton variant="rows" count={3} /> : null}
             {!open.length && !alerts.isLoading ? (
               <Panel>
                 <EmptyState icon="check" title="No open alerts.">
-                  Re-run the safety checks after changing an order or confirming a result.
+                  Safety checks run by themselves when orders, results or signed notes change.
                 </EmptyState>
               </Panel>
             ) : null}
@@ -171,13 +161,17 @@ export function SafetyPage() {
                         {alert.recommended_action}
                       </div>
                       <div className="button-row alert-buttons">
-                        <button className="btn btn-sm" onClick={() => acknowledge.mutate(alert.id)} disabled={acknowledge.isPending} aria-busy={acking || undefined}>
-                          {acking ? <span className="spinner" /> : <Icon name="check" size={14} />}
-                          Acknowledge
-                        </button>
-                        <button className="btn btn-danger btn-sm" onClick={() => { setDismissing(alert); setReason(""); setCategory(""); }}>
-                          Dismiss with reason
-                        </button>
+                        {canAcknowledge && (alert.severity !== "critical" || canAcknowledgeCritical) ? (
+                          <button className="btn btn-sm" onClick={() => acknowledge.mutate(alert.id)} disabled={acknowledge.isPending} aria-busy={acking || undefined}>
+                            {acking ? <span className="spinner" /> : <Icon name="check" size={14} />}
+                            Acknowledge
+                          </button>
+                        ) : null}
+                        {canDismiss ? (
+                          <button className="btn btn-danger btn-sm" onClick={() => { setDismissing(alert); setReason(""); setCategory(""); }}>
+                            Dismiss with reason
+                          </button>
+                        ) : null}
                         {ALERT_TARGET[alert.rule_id] ? (
                           <Link className="btn btn-ghost btn-sm" to={ALERT_TARGET[alert.rule_id].to}>
                             {ALERT_TARGET[alert.rule_id].label} →
@@ -277,7 +271,7 @@ export function SafetyPage() {
               { label: "Current orders", value: reconciliation.data?.current_medications.length ?? 0, note: "Active in hospital" },
               { label: "Differences found", value: discrepancyCount, tone: discrepancyCount ? "warning" : "success", note: "Found by fixed rules" },
             ]}
-            actions={(
+            actions={canReconcile && (
               <button className="btn btn-primary btn-sm" onClick={() => explain.mutate()} disabled={explain.isPending || reconciliation.isLoading || reconciliation.isError || !activeEncounterId} aria-busy={explain.isPending || undefined}>
                 {explain.isPending ? <><span className="spinner" /> Drafting…</> : <><Icon name="spark" size={14} /> Generate explanation</>}
               </button>

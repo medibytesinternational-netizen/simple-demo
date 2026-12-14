@@ -17,19 +17,27 @@ type RoleConfig = {
   label: string;
   /** Page the role lands on after sign-in or role switch. */
   home: string;
-  /** Nav item ids (see modules.ts) this role sees, or "all". */
-  pages: "all" | string[];
+  /** Nav item ids (see modules.ts) this role sees. */
+  pages: string[];
 };
 
-// PLACEHOLDER access for Senior, Junior and Nurse: to be replaced with the hospital's
-// confirmed list. Admin sees everything.
+// Page access per role. The server enforces every action; a page here may still be read-only.
+// Admin runs the hospital (dashboard, registration, audit, billing) and keeps read-only patient pages
+// for the dashboard's drill-downs. Senior, Junior and Nurse lists follow the agreed permission table.
 export const ROLES: Record<AppRole, RoleConfig> = {
-  admin: { label: "Admin", home: "/dashboard", pages: "all" },
+  admin: {
+    label: "Admin",
+    home: "/dashboard",
+    pages: [
+      "dashboard", "new-patient", "patients", "audit",
+      "overview-patient", "timeline", "alerts", "tasks", "discharge", "followup", "claim", "leakage",
+    ],
+  },
   senior: {
     label: "Senior doctor",
     home: "/tasks",
     pages: [
-      "dashboard", "new-patient", "patients", "overview-patient", "timeline", "patient-progress",
+      "dashboard", "patients", "overview-patient", "timeline", "patient-progress",
       "consult", "admission", "round", "progress", "icu", "referral", "discharge",
       "alerts", "meds", "labs", "inbound", "requisition", "followup", "tasks",
     ],
@@ -38,7 +46,7 @@ export const ROLES: Record<AppRole, RoleConfig> = {
     label: "Junior doctor",
     home: "/tasks",
     pages: [
-      "new-patient", "patients", "overview-patient", "timeline", "patient-progress",
+      "patients", "overview-patient", "timeline", "patient-progress",
       "consult", "admission", "round", "progress", "icu", "referral", "discharge",
       "alerts", "meds", "labs", "inbound", "requisition", "tasks",
     ],
@@ -46,7 +54,7 @@ export const ROLES: Record<AppRole, RoleConfig> = {
   nurse: {
     label: "Nurse",
     home: "/tasks",
-    pages: ["patients", "overview-patient", "timeline", "round", "progress", "icu", "discharge", "alerts", "meds", "labs", "tasks"],
+    pages: ["patients", "overview-patient", "timeline", "round", "progress", "icu", "discharge", "alerts", "meds", "labs", "inbound", "tasks"],
   },
 };
 
@@ -60,6 +68,5 @@ export function currentRole(): AppRole {
 }
 
 export function canSee(role: AppRole, itemId: string): boolean {
-  const pages = ROLES[role].pages;
-  return pages === "all" || pages.includes(itemId);
+  return ROLES[role].pages.includes(itemId);
 }

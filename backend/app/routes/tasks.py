@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from ..services.timeline import require_open_encounter
 from ..services.identity import require
-from ..services.identity import acting_name
+from ..services.identity import acting_name, can
 from ..db import get_db, utcnow
 from ..models import (
     Task,
@@ -181,7 +181,12 @@ def task_update(task_id: str, body: TaskUpdateRequest, db: Session = Depends(get
     task = db.get(Task, task_id)
     if not task:
         raise HTTPException(404, "Task not found")
-    engine.require_own_task(task)
+    if task.status == "proposed" and body.status == "accepted":
+        # Accepting proposed work is the task manager's decision, not the assignee's.
+        if not (can("manage_task") or can("accept_tasks")):
+            raise HTTPException(403, f"{acting_name()} may not accept a proposed task")
+    else:
+        engine.require_own_task(task)
     engine.change_status(db, task, body.status)
     db.commit()
     return _task_dict(task)

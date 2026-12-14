@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { generateVoiceDraft, get, openStoredFile, patch, post } from "../../api";
 import { VoiceInput } from "../../components/VoiceInput";
-import { currentRole } from "../../components/roles";
+import { useCan } from "../../session";
 import type { Draft } from "../../types";
 import { referralStatusLabel } from "./rules";
 
@@ -29,8 +29,8 @@ async function dictate(audio: Blob, filename?: string): Promise<Draft> {
 export function ReferralForm() {
   const queryClient = useQueryClient();
   // Known from the signed-in role straight away, so the voice box never flashes away while loading.
-  const canRefer = ["admin", "senior"].includes(currentRole());
-  const canRecordConsent = currentRole() === "admin";
+  const canRefer = useCan("refer");
+  const canRecordConsent = useCan("consent");
   const meta = useQuery<{ patient: { id: string }; encounter: { id: string } }>({ queryKey: ["meta"], queryFn: () => get("/meta") });
   const consents = useQuery<{ consents: Array<{ granted: boolean; consent_type: string }> }>({
     queryKey: ["consents", "referral", meta.data?.patient.id, meta.data?.encounter.id],

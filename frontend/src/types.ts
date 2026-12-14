@@ -240,6 +240,8 @@ export type Draft = {
   committed_event_id?: string | null;
   created_at: string;
   updated_at: string;
+  /** What the signed-in user may do with this draft (server rule by draft type). */
+  allowed_steps?: ("edit" | "approve" | "reject")[];
 };
 
 export type Reconciliation = {

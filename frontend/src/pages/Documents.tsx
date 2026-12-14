@@ -60,6 +60,9 @@ export function DocumentsPage() {
   const [docType, setDocType] = useState<DocType>("lab_report");
   const canUpload = useCan("upload_document");
   const canConfirm = useCan("confirm_document");
+  const canDraft = useCan("clinical_draft");
+  const canSend = useCan("send_request");
+  const canRecordsRequest = useCan("records_request");
 
   const documents = useQuery<{ documents: DocumentSummary[] }>({
     queryKey: ["documents"],
@@ -420,14 +423,16 @@ export function DocumentsPage() {
             <Toolbar label="Requisition actions">
               <span className="small muted">{reqRows.length} requests</span>
               <span className="toolbar-spacer" />
-              <button
-                className="btn btn-primary btn-sm"
-                onClick={() => generateInvestigation.mutate()}
-                disabled={generateInvestigation.isPending}
-                aria-busy={generateInvestigation.isPending || undefined}
-              >
-                {generateInvestigation.isPending ? <><span className="spinner" /> Drafting…</> : <><Icon name="plus" size={15} /> Draft requisition</>}
-              </button>
+              {canDraft ? (
+                <button
+                  className="btn btn-primary btn-sm"
+                  onClick={() => generateInvestigation.mutate()}
+                  disabled={generateInvestigation.isPending}
+                  aria-busy={generateInvestigation.isPending || undefined}
+                >
+                  {generateInvestigation.isPending ? <><span className="spinner" /> Drafting…</> : <><Icon name="plus" size={15} /> Draft requisition</>}
+                </button>
+              ) : null}
             </Toolbar>
             <DataTable<InvestigationRequest>
               caption="Investigation requests"
@@ -484,11 +489,11 @@ export function DocumentsPage() {
                   header: "Action",
                   align: "right",
                   cell: (request) =>
-                    request.status !== "exported" ? (
+                    request.status !== "exported" ? (canSend ? (
                       <button className="btn btn-sm" onClick={() => exportInvestigation.mutate(request.id)} disabled={exportInvestigation.isPending}>
                         {request.status === "requested" ? "Send request" : "Mark exported"}
                       </button>
-                    ) : <span className="small muted">Export complete</span>,
+                    ) : null) : <span className="small muted">Export complete</span>,
                 },
               ]}
             />
@@ -511,14 +516,16 @@ export function DocumentsPage() {
             <Toolbar label="Follow-up actions">
               <span className="small muted">{requests.data?.requests.length || 0} requests</span>
               <span className="toolbar-spacer" />
-              <button
-                className="btn btn-primary btn-sm"
-                onClick={() => generateRequest.mutate()}
-                disabled={generateRequest.isPending}
-                aria-busy={generateRequest.isPending || undefined}
-              >
-                {generateRequest.isPending ? <><span className="spinner" /> Drafting…</> : <><Icon name="plus" size={15} /> Create follow-up request</>}
-              </button>
+              {canRecordsRequest ? (
+                <button
+                  className="btn btn-primary btn-sm"
+                  onClick={() => generateRequest.mutate()}
+                  disabled={generateRequest.isPending}
+                  aria-busy={generateRequest.isPending || undefined}
+                >
+                  {generateRequest.isPending ? <><span className="spinner" /> Drafting…</> : <><Icon name="plus" size={15} /> Create follow-up request</>}
+                </button>
+              ) : null}
             </Toolbar>
             <DataTable<DocumentRequest>
               caption="Records follow-up requests"
@@ -566,10 +573,10 @@ export function DocumentsPage() {
                   align: "right",
                   cell: (request) => (
                     <div className="doc-row-actions">
-                      {["approved", "overdue"].includes(request.status) ? (
+                      {canRecordsRequest && ["approved", "overdue"].includes(request.status) ? (
                         <button className="btn btn-sm" onClick={() => exportRequest.mutate(request.id)}>Mark exported</button>
                       ) : null}
-                      {request.status !== "matched" ? (
+                      {canRecordsRequest && request.status !== "matched" ? (
                         <>
                           <select
                             className="select select-sm doc-match-select"

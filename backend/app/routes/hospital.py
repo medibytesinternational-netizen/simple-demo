@@ -40,8 +40,25 @@ router = APIRouter()
 # --------------------------------------------------------------------------
 # Dashboard and audit
 # --------------------------------------------------------------------------
-@router.get("/hospital/dashboard")
-def hospital_dashboard(db: Session = Depends(get_db)):
+@router.get("/hospital/dashboard", dependencies=[Depends(identity.require("view_dashboard"))])
+def hospital_dashboard_view(db: Session = Depends(get_db)):
+    return hospital_dashboard(db)
+
+
+# What the Patient list and search show; billing and queue counts stay on the dashboard.
+PATIENT_LIST_FIELDS = (
+    "patient_id", "name", "mrn", "age", "sex", "kind", "ward", "bed", "encounter_status",
+    "open_alerts", "critical_alerts", "overdue_tasks", "flags", "browsable",
+)
+
+
+@router.get("/hospital/patients")
+def hospital_patients(db: Session = Depends(get_db)):
+    """The patient-list rows of the dashboard, for every role's Patient list and search."""
+    return {"patients": [{key: row[key] for key in PATIENT_LIST_FIELDS} for row in hospital_dashboard(db)["patients"]]}
+
+
+def hospital_dashboard(db: Session) -> dict:
     """Hospital-scoped operational queue for F14.
 
     This is deliberately a queue view, not a clinical decision surface. Every
@@ -216,7 +233,7 @@ def hospital_dashboard(db: Session = Depends(get_db)):
     }
 
 
-@router.get("/dashboard")
+@router.get("/dashboard", dependencies=[Depends(identity.require("view_dashboard"))])
 def dashboard(encounter_id: str | None = None, db: Session = Depends(get_db)):
     patient, encounter, state = _state(db, encounter_id)
     prep = claim_prep(db, patient, encounter, state)
@@ -294,7 +311,7 @@ def dashboard(encounter_id: str | None = None, db: Session = Depends(get_db)):
     }
 
 
-@router.get("/audit")
+@router.get("/audit", dependencies=[Depends(identity.require("view_audit"))])
 def audit_list(
     patient_id: str = "pat_ravi",
     limit: int = Query(50, ge=1, le=500),
@@ -311,7 +328,7 @@ def audit_list(
     return {"audit": [_audit_dict(entry) for entry in rows], "count": len(rows)}
 
 
-@router.get("/audit/{entity_id}")
+@router.get("/audit/{entity_id}", dependencies=[Depends(identity.require("view_audit"))])
 def audit_entity(entity_id: str, db: Session = Depends(get_db)):
     rows = list(
         db.scalars(
@@ -337,7 +354,7 @@ def demo_status(db: Session = Depends(get_db)):
     }
 
 
-@router.post("/demo/reset")
+@router.post("/demo/reset", dependencies=[Depends(identity.require("reset_workspace"))])
 def demo_reset(mode: Literal["start", "rehearsal"] = "rehearsal", db: Session = Depends(get_db)):
     reset_demo(db, mode)
     credits.reset(db)

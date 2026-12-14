@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..services.identity import require
-from ..services.identity import acting_name
+from ..services.identity import acting_name, can
 from ..db import get_db, utcnow
 from ..models import (
     Alert,
@@ -113,6 +113,8 @@ def acknowledge_alert(alert_id: str, db: Session = Depends(get_db)):
     alert = db.get(Alert, alert_id)
     if not alert:
         raise HTTPException(404, "Alert not found")
+    if alert.severity == "critical" and not can("acknowledge_critical_alert"):
+        raise HTTPException(403, f"{acting_name()} may not acknowledge a critical alert; a senior doctor must")
     alert.status = "acknowledged"
     alert.acknowledged_by = acting_name()
     alert.resolved_at = utcnow()

@@ -10,14 +10,12 @@ type Json = Record<string, any>;
 const TIMELINE_KEY = "/patients/pat_ravi/timeline?limit=250";
 const CLOSED_TASK_STATES = new Set(["completed", "cancelled"]);
 
-// backend/app/services/identity.py: the one demo user and the actions the doctor role may take.
+// backend/app/services/identity.py: the preview user (Admin, role id "doctor") and the actions it holds.
 // The preview still refuses every write; these only decide which buttons are shown.
-const PREVIEW_USER = { id: "u_meera", name: "Dr. Meera Shah", role: "doctor", home: "/timeline" };
-const DOCTOR_ACTIONS = [
-  "accept_tasks", "acknowledge_alert", "approve_draft", "buy_credits", "clinical_draft", "confirm_document",
-  "consent", "discharge_draft", "dismiss_alert", "edit_draft", "give_medicine", "manage_task", "order_medicine",
-  "reconcile", "record_reading", "records_request", "reject_draft", "resolve_discrepancy", "revenue_work",
-  "review_lab", "run_rules", "send_request", "upload_document", "verify_allergy", "work_task",
+const PREVIEW_USER = { id: "u_meera", name: "Dr. Meera Shah", role: "doctor", home: "/dashboard" };
+const ADMIN_ACTIONS = [
+  "buy_credits", "progress_report", "records_request", "register_patient", "reset_workspace", "revenue_work",
+  "upload_document", "view_audit", "view_dashboard",
 ];
 
 // backend/app/routes/meta.py SOURCE_LABELS and source_label().
@@ -153,7 +151,7 @@ export function upgrade(bare: string, value: Json, data: Json): Json {
   if (!value || typeof value !== "object") return value;
   switch (bare) {
     case "/meta":
-      return { ...value, user: value.user ?? PREVIEW_USER, allowed_actions: value.allowed_actions ?? DOCTOR_ACTIONS };
+      return { ...value, user: value.user ?? PREVIEW_USER, allowed_actions: value.allowed_actions ?? ADMIN_ACTIONS };
     case "/medications/reconciliation":
       return reconciliation(value);
     case "/discharge/readiness":

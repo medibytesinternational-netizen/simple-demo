@@ -2,9 +2,9 @@
 
 The demo has no passwords. The browser sends ``X-User-Id`` and ``X-Patient-Id``; a middleware
 stores them in a per-request context so routes and services can read them without a request
-object. Staff roles are Admin (Dr. Meera Shah, role id ``doctor``, holds every action), Senior
-doctor, Junior doctor and Nurse; the last three work the tasks given to their role. The patient
-is Ravi.
+object. Staff roles are Admin (Dr. Meera Shah, role id ``doctor``: registration, billing, audit and
+the dashboard, with read-only patient pages), Senior doctor, Junior doctor and Nurse, who do the
+clinical work (see ``PERMISSIONS``). The patient is Ravi.
 
 ``ingest`` belongs to a system actor (the hospital system link). It is not selectable and is
 not a person: it is chosen by the ``X-System-Id`` header on the ingest routes only.
@@ -29,8 +29,8 @@ class User:
 
 
 USERS = [
-    # Admin ("doctor" role id, kept for compatibility): holds every action and hands out tasks.
-    User("u_meera", "Dr. Meera Shah", "doctor", "/timeline"),
+    # Admin ("doctor" role id, kept for compatibility): registration, billing, audit, dashboard; no clinical sign-off.
+    User("u_meera", "Dr. Meera Shah", "doctor", "/dashboard"),
     # Staff who receive tasks. They see and work only the tasks given to their role.
     User("u_arjun", "Dr. Arjun Rao", "senior_doctor", "/tasks"),
     User("u_kiran", "Dr. Kiran Patel", "junior_doctor", "/tasks"),
@@ -54,7 +54,7 @@ SYSTEM_ACTORS = {
 
 
 def _home_for(role: str) -> str:
-    return "/timeline" if role == "doctor" else "/dashboard" if role == SYSTEM_ROLE else "/tasks"
+    return "/dashboard" if role in ("doctor", SYSTEM_ROLE) else "/tasks"
 
 
 def seed_database_users() -> None:
@@ -107,40 +107,48 @@ def load_database_users() -> None:
     TASK_ASSIGNEES.clear()
     TASK_ASSIGNEES.update({user.role: user for user in loaded if user.role in TASK_ROLES})
 
-# action -> roles allowed. Every action is the doctor's, except ingest, which is the system's.
+# action -> roles allowed. Admin (role id "doctor") runs the hospital: registration, billing, audit and
+# the dashboard. Clinical work belongs to the clinical roles; Admin keeps read-only patient pages.
+ADMIN, SENIOR, JUNIOR, NURSE = "doctor", "senior_doctor", "junior_doctor", "nurse"
+DOCTORS = {SENIOR, JUNIOR}
+CLINICAL = {SENIOR, JUNIOR, NURSE}
 PERMISSIONS: dict[str, set[str]] = {
-    "consent": {"doctor"},
-    "edit_draft": {"doctor"},
-    "approve_draft": {"doctor"},
-    "reject_draft": {"doctor"},
-    "verify_allergy": {"doctor"},
-    "accept_tasks": {"doctor"},
-    "clinical_draft": {"doctor"},
-    "transcribe_voice": {"doctor", "senior_doctor", "junior_doctor", "nurse"},
-    "discharge_draft": {"doctor"},
-    "review_lab": {"doctor"},
-    "run_rules": {"doctor"},
-    "acknowledge_alert": {"doctor"},
-    "dismiss_alert": {"doctor"},
-    "reconcile": {"doctor"},
-    "manage_task": {"doctor"},
-    "work_task": {"doctor", "senior_doctor", "junior_doctor", "nurse"},
-    "upload_document": {"doctor"},
-    "confirm_document": {"doctor"},
-    "send_request": {"doctor"},
-    "records_request": {"doctor"},
-    "revenue_work": {"doctor"},
-    "order_medicine": {"doctor"},
-    "give_medicine": {"doctor"},
-    "resolve_discrepancy": {"doctor"},
-    "record_reading": {"doctor"},
+    "register_patient": {ADMIN},
+    "revenue_work": {ADMIN},  # also edits, approves and rejects the F12/F13 billing drafts
+    "buy_credits": {ADMIN},
+    "view_audit": {ADMIN},
+    "reset_workspace": {ADMIN},
+    "view_dashboard": {ADMIN, SENIOR},
+    "progress_report": {ADMIN, *CLINICAL},
+    "consent": DOCTORS,
+    "clinical_draft": DOCTORS,
+    "edit_draft": DOCTORS,
+    "approve_draft": {SENIOR},  # clinical drafts into the record
+    "reject_draft": {SENIOR},
+    "discharge_draft": DOCTORS,
+    "sign_discharge": {SENIOR},
+    "discharge_report": DOCTORS,
+    "verify_allergy": DOCTORS,
+    "acknowledge_alert": CLINICAL,  # critical alerts: also needs acknowledge_critical_alert
+    "acknowledge_critical_alert": {SENIOR},
+    "dismiss_alert": {SENIOR},
+    "run_rules": {SYSTEM_ROLE},  # rules run automatically after approvals and orders; no person's button
+    "order_medicine": {SENIOR},  # Junior is provisional: add JUNIOR here once the clinical lead confirms
+    "give_medicine": {NURSE},
+    "reconcile": DOCTORS,
+    "resolve_discrepancy": DOCTORS,
+    "review_lab": DOCTORS,
+    "record_reading": {JUNIOR, NURSE},
+    "upload_document": {ADMIN, *CLINICAL},
+    "confirm_document": DOCTORS,
+    "send_request": DOCTORS,
+    "records_request": {ADMIN, SENIOR},
+    "manage_task": {SENIOR},
+    "accept_tasks": {SENIOR},
+    "work_task": CLINICAL,
+    "transcribe_voice": CLINICAL,
+    "refer": {SENIOR},
     "ingest": {SYSTEM_ROLE},
-    "buy_credits": {"doctor"},
-    "register_patient": {"doctor"},
-    # Dictate, edit and approve a referral (part one of the hospital referral form).
-    "refer": {"doctor", "senior_doctor"},
-    # Generate the discharge summary report from the record (everyone may view it).
-    "discharge_report": {"doctor", "senior_doctor", "junior_doctor"},
 }
 
 _user_id: ContextVar[str] = ContextVar("acting_user_id", default=DEFAULT_USER_ID)

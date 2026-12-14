@@ -10,9 +10,10 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-from tests.helpers import inject_event, inject_lab
+from tests.helpers import NURSE, SENIOR, inject_event, inject_lab, user
 
-DOCTOR = {"X-User-Id": "u_meera"}
+# Senior doctors order and decide medicines; nurses record doses given.
+DOCTOR = user(SENIOR)
 
 ORDER_KEYS = {"drug", "dose", "route", "frequency", "indication", "kind", "status", "reason", "action", "ordered_by"}
 ADMIN_KEYS = {"drug", "dose", "route", "status", "given_at", "order_event_id", "note", "recorded_by"}
@@ -189,7 +190,7 @@ def test_resolve_stores_the_decision_and_changes_no_order(client):
     proposed = body["proposed_order_change"]
     assert proposed["action"] == "stop" and proposed["drug"] == target["drug"] and proposed["ordered"] is False
     assert proposed["evidence_event_ids"] == target["evidence_event_ids"]
-    assert body["decided_by"] == "Dr. Meera Shah"
+    assert body["decided_by"] == "Dr. Arjun Rao"
 
     assert client.get("/api/medications").json() == meds_before
     assert len(events_of(client, "med_order")) == orders_before
@@ -198,7 +199,7 @@ def test_resolve_stores_the_decision_and_changes_no_order(client):
     after = recon(client)
     resolved = by_id(after)[target["id"]]
     assert resolved["status"] == "resolved" and resolved["decision"] == "stop"
-    assert resolved["decided_by"] == "Dr. Meera Shah" and resolved["note"] == "eGFR too low, stop metformin"
+    assert resolved["decided_by"] == "Dr. Arjun Rao" and resolved["note"] == "eGFR too low, stop metformin"
     assert after["unresolved_count"] == before["unresolved_count"] - 1
 
     events = events_of(client, "reconciliation_decision")
@@ -254,7 +255,7 @@ def test_the_doctor_resolves_a_difference_and_is_recorded_as_the_decider(client)
     assert recon(client)["discrepancies"][0]["status"] == "open"
     response = client.post(f"/api/medications/reconciliation/{ident}/resolve", json=body)
     assert response.status_code == 200
-    assert by_id(recon(client))[ident]["decided_by"] == "Dr. Meera Shah"
+    assert by_id(recon(client))[ident]["decided_by"] == "Dr. Arjun Rao"
 
 
 def test_a_decision_reopens_when_the_order_it_was_made_on_changes(client):
@@ -312,10 +313,10 @@ def test_start_writes_a_human_order_with_the_exact_payload(fresh):
     assert response.status_code == 200, response.text
     event = response.json()["event"]
     assert event["type"] == "med_order" and event["author_type"] == "human"
-    assert event["author_name"] == "Dr. Meera Shah"
+    assert event["author_name"] == "Dr. Arjun Rao"
     assert event["payload"] == {
         "drug": "Paracetamol", "dose": "500 mg", "route": "PO", "frequency": "QDS", "indication": "Pain",
-        "kind": "inpatient", "status": "active", "reason": REASON, "action": "start", "ordered_by": "Dr. Meera Shah",
+        "kind": "inpatient", "status": "active", "reason": REASON, "action": "start", "ordered_by": "Dr. Arjun Rao",
     }
     assert set(event["payload"]) == ORDER_KEYS
     current = fresh.get("/api/medications").json()["current_medications"]
@@ -412,7 +413,7 @@ def start_paracetamol(client) -> str:
     return order(client, action="start", drug="Paracetamol", dose="500 mg", route="PO").json()["event"]["id"]
 
 
-def give(client, event_id, headers=DOCTOR, **body):
+def give(client, event_id, headers=user(NURSE), **body):
     body.setdefault("status", "given")
     return client.post(f"/api/medications/orders/{event_id}/administrations", json=body, headers=headers)
 
@@ -426,7 +427,7 @@ def test_a_given_dose_is_recorded_with_the_exact_payload(fresh):
     assert event["payload"] == {
         "drug": "Paracetamol", "dose": "500 mg", "route": "PO", "status": "given",
         "given_at": "2026-10-20T09:30:00", "order_event_id": order_id, "note": "Taken with water",
-        "recorded_by": "Dr. Meera Shah",
+        "recorded_by": "Nurse Anita Rao",
     }
     assert set(event["payload"]) == ADMIN_KEYS
     listed = fresh.get("/api/medications/administrations").json()["administrations"]

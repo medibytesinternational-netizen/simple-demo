@@ -144,7 +144,7 @@ def test_the_opd_format_has_the_hospital_headings_only(client):
     # The record headings are filled from registration, not from speech.
     header = content["header"]
     assert header["patient_name"] == "Ravi Menon" and header["hospital_number"] == "MB-1001"
-    assert header["recorded_by"] == "Dr. Meera Shah"
+    assert header["recorded_by"] == "Dr. Arjun Rao"
 
 
 def test_a_multi_turn_visit_quotes_only_sentences_that_were_said(client):
@@ -285,8 +285,8 @@ def test_a_draft_citing_real_segments_is_approved_and_the_model_is_the_author(cl
     event = response.json()["event"]
     assert event["author_name"] == "cached (v2)"
     assert event["author_type"] == "model"
-    assert event["approved_by"] == "Dr. Meera Shah"
-    assert response.json()["draft"]["approved_by"] == "Dr. Meera Shah"
+    assert event["approved_by"] == "Dr. Arjun Rao"
+    assert response.json()["draft"]["approved_by"] == "Dr. Arjun Rao"
 
 
 def test_approval_still_needs_consent(client):  # guard

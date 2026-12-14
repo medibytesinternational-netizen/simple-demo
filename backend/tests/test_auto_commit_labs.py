@@ -12,9 +12,9 @@ import pytest
 from app.db import SessionLocal
 from app.models import AuditEntry
 
-from .helpers import text_pdf
+from .helpers import ADMIN, SENIOR, text_pdf, user
 
-DOCTOR = {"X-User-Id": "u_meera"}
+DOCTOR = user(SENIOR)  # uploads, reviews and confirms; the audit log is read as the Admin
 PNG = b"\x89PNG\r\n\x1a\n"
 
 CRITICAL = ["CITY LAB REPORT", "Collected: 03 Sep 2026 07:40", "Sodium 118 mmol/L (135-145)", "Potassium 6.8 mmol/L (3.5-5.1)"]
@@ -53,7 +53,7 @@ def r3(client):
 
 
 def audit_of(client, doc_id):
-    return client.get(f"/api/audit/{doc_id}").json()["audit"]
+    return client.get(f"/api/audit/{doc_id}", headers=user(ADMIN)).json()["audit"]
 
 
 def balance(client):

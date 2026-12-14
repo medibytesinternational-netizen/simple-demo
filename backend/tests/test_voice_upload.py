@@ -14,9 +14,10 @@ from app.db import SessionLocal
 from app.models import AuditEntry, Encounter, Patient
 from app.services.medibytes_note import format_note_sections
 
-from .helpers import FakeMediBytesHTTP, discharge, text_pdf
+from .helpers import SENIOR, FakeMediBytesHTTP, discharge, text_pdf, user
 
-DOCTOR = {"X-User-Id": "u_meera"}
+# Recording consultations, consent and drafting are clinical work: the senior doctor.
+DOCTOR = user(SENIOR)
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend" / "src"
 MB = 1024 * 1024
 TRANSCRIPT = FakeMediBytesHTTP.TRANSCRIPT
@@ -441,7 +442,9 @@ def test_voice_screens_share_the_api_upload_path_and_keep_their_feature():
     assert 'feature="F3"' in notes and "feature={tab.feature}" in notes
     assert 'feature="F4"' in _source("features/f04/ProgressNotes.tsx")
     assert 'feature="F11"' in _source("features/f11/ReferralForm.tsx")
-    assert "intakeAudio(audio" in _source("pages/NewPatient.tsx")
+    # Registration is Admin work: the New patient page no longer records the consultation.
+    assert "intakeAudio" not in _source("pages/NewPatient.tsx")
+    assert "<VoiceInput" not in _source("pages/NewPatient.tsx")
     api_source = _source("api.ts")
     assert '`/notes/transcribe?encounter_id=' in api_source
     assert '`/notes/transcriptions/${encodeURIComponent(audioId)}?encounter_id=' in api_source

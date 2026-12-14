@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, get, post, session } from "../api";
+import { useCan } from "../session";
 import type { AppState, Credits, Meta } from "../types";
 import { EvidenceDrawer } from "./Evidence";
 import { Modal } from "./Modal";
@@ -37,6 +38,7 @@ export function Shell() {
   const [navOpen, setNavOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [role, setRole] = useState(currentRole);
+  const canReset = useCan("reset_workspace");
 
   const meta = useQuery<Meta>({ queryKey: ["meta"], queryFn: () => get<Meta>("/meta"), refetchInterval: 30000 });
   const patientId = meta.data?.patient.id;
@@ -168,7 +170,9 @@ export function Shell() {
           <p className="fs-13 muted" style={{ marginTop: 0 }}>
             {DEMO_MODE
               ? "Workspace reset is not available in the preview environment. Refresh the page to clear anything added in this tab."
-              : "Reset the patient workspace. All reports, tasks, alerts, documents and audit entries are replaced."}
+              : canReset
+                ? "Reset the patient workspace. All reports, tasks, alerts, documents and audit entries are replaced."
+                : "Only the Admin can reset the patient workspace."}
           </p>
           {!DEMO_MODE ? (
             <p className="small muted" style={{ marginTop: 0 }}>
@@ -176,7 +180,7 @@ export function Shell() {
               {credits.data ? ` ${credits.data.balance.toLocaleString()} of ${credits.data.pack_size.toLocaleString()} credits remaining.` : ""}
             </p>
           ) : null}
-          <div className="grid-2 mt-3">
+          {canReset ? <div className="grid-2 mt-3">
             <button className="choice-card" onClick={() => reset.mutate("start")} disabled={reset.isPending || DEMO_MODE}>
               <span className="card-title">Fresh start</span>
               <span className="small muted mt-1">Demographics and allergy only. Empty timeline.</span>
@@ -185,7 +189,7 @@ export function Shell() {
               <span className="card-title">Rehearsal data</span>
               <span className="small muted mt-1">Existing admission, labs, medicines, tasks, alerts, bill and outside scan.</span>
             </button>
-          </div>
+          </div> : null}
           <div className="button-row mt-3">
             <button className="btn" onClick={() => {
               if (document.fullscreenElement) void document.exitFullscreen();

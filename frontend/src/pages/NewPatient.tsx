@@ -1,10 +1,7 @@
 import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiError, get, intakeAudio, intakeDocument, openStoredFile, post, session, type Intake } from "../api";
-import type { Meta } from "../types";
-import { VoiceInput } from "../components/VoiceInput";
-import { OPD_HEARD_SECTIONS } from "../features/f01/opdFormat";
+import { useQueryClient } from "@tanstack/react-query";
+import { ApiError, intakeDocument, post, session, type Intake } from "../api";
 import { useCan } from "../session";
 import { DEMO_MODE, PREVIEW_WRITE_MESSAGE } from "../demo/config";
 
@@ -15,13 +12,12 @@ type Registered = {
   encounter: { id: string };
   attached: { intake_id: string; kind: "audio" | "document"; draft_id?: string; document_id?: string }[];
 };
-type Saved = { patientId: string; name: string; mrn: string; noteDocumentId?: string | null; toCheck: string[] };
+type Saved = { patientId: string; name: string; mrn: string; documents: number };
 
 type Details = { name: string; age: string; sex: string; phone: string; allergies: string; nkda: boolean; problems: string };
 const EMPTY: Details = { name: "", age: "", sex: "", phone: "", allergies: "", nkda: false, problems: "" };
 
 const listOf = (value: string) => value.split(/[,;\n]/).map((x) => x.trim()).filter(Boolean);
-const text = (v: any): string => (v && typeof v === "object" ? String(v.text ?? "") : String(v ?? "")).trim();
 
 /** Merge what one recording or document found into the details. Values typed by hand stay. */
 function merge(current: Details, sources: Record<string, string>, typed: Set<string>, item: Intake) {
@@ -63,18 +59,16 @@ function validate(d: Details) {
 }
 
 /**
- * New patient on one screen: record or upload the consultation and the old documents, read the
- * OPD report straight away below, check it, and sign and save. Saving registers the patient, signs
- * the OPD note and adds the documents' values to the record.
+ * New patient on one screen (Admin): upload old documents, check the details they pre-fill, and save.
+ * Saving registers the patient only. Clinical sign-off is not Admin's: a doctor records the consultation
+ * (with the patient's consent) and confirms the documents' values before they reach the record.
  */
 export function NewPatientPage() {
   const queryClient = useQueryClient();
   const canRegister = useCan("register_patient");
-  const meta = useQuery<Meta>({ queryKey: ["meta"], queryFn: () => get<Meta>("/meta") });
   const [intakes, setIntakes] = useState<Intake[]>([]);
   const [details, setDetails] = useState<Details>(EMPTY);
   const [sources, setSources] = useState<Record<string, string>>({});
-  const [consent, setConsent] = useState(false);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [tried, setTried] = useState(false);
@@ -101,7 +95,7 @@ export function NewPatientPage() {
   };
   const reset = () => {
     live.current = { details: EMPTY, sources: {}, typed: new Set() };
-    setIntakes([]); setDetails(EMPTY); setSources({}); setConsent(false); setTried(false); setSaved(null); setError("");
+    setIntakes([]); setDetails(EMPTY); setSources({}); setTried(false); setSaved(null); setError("");
   };
 
   const readDocuments = async (files: FileList | null) => {
@@ -136,24 +130,10 @@ export function NewPatientPage() {
         problems: listOf(details.problems),
         intake_ids: intakes.filter((x) => x.status === "ready").map((x) => x.intake_id),
       });
-      // Everything after this is about the new patient.
+      // Everything after this is about the new patient. Attached documents stay for a doctor to confirm.
       session.setPatient(result.patient.id);
-      let noteDocumentId: string | null | undefined;
-      const toCheck: string[] = [];
-      for (const item of result.attached) {
-        if (item.kind === "audio" && item.draft_id) {
-          // The clinician has read the report on this screen; Sign and save signs it.
-          const signed = await post<{ event: { document_id?: string | null } }>(`/drafts/${item.draft_id}/approve`, {});
-          noteDocumentId = signed.event?.document_id;
-        }
-        if (item.kind === "document" && item.document_id) {
-          const doc = await get<{ ocr_status: string; filename: string }>(`/documents/${item.document_id}`);
-          if (doc.ocr_status === "reviewed") await post(`/documents/${item.document_id}/commit`);
-          else toCheck.push(doc.filename);
-        }
-      }
       queryClient.clear();
-      setSaved({ patientId: result.patient.id, name: result.patient.name, mrn: result.patient.mrn, noteDocumentId, toCheck });
+      setSaved({ patientId: result.patient.id, name: result.patient.name, mrn: result.patient.mrn, documents: result.attached.length });
     } catch (err: any) {
       setError(err instanceof ApiError && err.status === 409 ? err.message : String(err?.message || err));
     } finally {
@@ -177,16 +157,14 @@ export function NewPatientPage() {
         <section className="his-box">
           <h2 className="his-box-title">Saved</h2>
           <div className="npf-body">
-            <p style={{ marginTop: 0 }}><strong>{saved.name}</strong> ({saved.mrn}) is registered. The OPD report is signed and everything is on the timeline.</p>
-            {saved.toCheck.length ? (
-              <div className="banner warning mb-3">
-                Some values in {saved.toCheck.join(", ")} were unclear. Check them in <Link to="/documents?tab=inbound">Reports</Link> before they are added.
+            <p style={{ marginTop: 0 }}><strong>{saved.name}</strong> ({saved.mrn}) is registered. A doctor records the consultation with the patient's consent.</p>
+            {saved.documents ? (
+              <div className="banner mb-3">
+                {saved.documents} document{saved.documents === 1 ? "" : "s"} wait{saved.documents === 1 ? "s" : ""} in Inbound reports for a doctor to confirm the values before they reach the record.
               </div>
             ) : null}
             <div className="button-row">
-              <Link className="btn btn-primary" to="/timeline">Open timeline</Link>
-              {saved.noteDocumentId ? <button className="btn" onClick={() => openStoredFile(saved.noteDocumentId!).catch((e) => setError(String(e?.message || e)))}>Print OPD report</button> : null}
-              <Link className="btn" to="/patient">Patient overview</Link>
+              <Link className="btn btn-primary" to="/patient">Patient overview</Link>
               <button className="btn" onClick={reset}>New patient</button>
             </div>
             {error ? <div className="error-box mt-3" role="alert">{error}</div> : null}
@@ -199,43 +177,18 @@ export function NewPatientPage() {
   const show = (key: keyof Details) => (tried ? errors[key] : undefined);
   const hint = (key: string) => (sources[key] ? <span className="pf-from" title={sources[key]}>From {sources[key]}</span> : null);
   const cls = (key: string) => `input${sources[key] ? " npf-auto" : ""}`;
-  const recording = intakes.find((x) => x.kind === "audio");
   const docs = intakes.filter((x) => x.kind === "document");
-  const report = recording?.preview;
   const today = new Date().toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
-  const me = meta.data?.user?.name || "";
 
   return (
     <div className="page npf">
       <PageTitle />
 
       <section className="his-box">
-        <h2 className="his-box-title">Recording and documents</h2>
+        <h2 className="his-box-title">Previous documents</h2>
         <div className="npf-body">
           {!canRegister ? <div className="banner warning mb-3">Your role cannot register patients.</div> : null}
           <div className="npf-intake-grid">
-            <div className="npf-capture">
-              <div className="npf-capture-title">Consultation voice</div>
-              <label className="check-inline">
-                <input type="checkbox" className="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
-                The patient consents to recording this consultation
-              </label>
-              <div className="mt-2">
-                <VoiceInput
-                  consentGranted={consent}
-                  disabled={!!busy || !canRegister || saving}
-                  capture={async (audio, filename) => {
-                    setError("");
-                    setBusy("Transcribing the consultation and writing the OPD report. This usually takes under a minute.");
-                    try {
-                      added(await intakeAudio(audio, filename));
-                    } finally {
-                      setBusy("");
-                    }
-                  }}
-                />
-              </div>
-            </div>
             <div className="npf-capture">
               <div className="npf-capture-title">Previous documents</div>
               <label className={`btn btn-sm${busy || !canRegister || saving ? " is-disabled" : ""}`}>
@@ -252,7 +205,7 @@ export function NewPatientPage() {
       </section>
 
       <section className="his-box npf-report">
-        <h2 className="his-box-title">OPD report</h2>
+        <h2 className="his-box-title">Registration</h2>
         <div className="npf-body">
           <div className="npf-capture-title">Patient record {Object.keys(sources).length ? <span className="muted small">(yellow = filled automatically; check it)</span> : null}</div>
           <div className="npf-details-grid">
@@ -275,32 +228,7 @@ export function NewPatientPage() {
             <div><dt>Date of admission</dt><dd>{today}</dd></div>
             <div><dt>Hospital number</dt><dd>Given on saving</dd></div>
             <div><dt>Department</dt><dd>Outpatient department (OPD)</dd></div>
-            <div><dt>Unit and consultant</dt><dd>{me || "-"}</dd></div>
-            <div><dt>History and physical recorded by</dt><dd>{me || "-"}</dd></div>
           </dl>
-
-          {report ? (
-            <div className="npf-opd mt-3">
-              {OPD_HEARD_SECTIONS.map(([key, label, many]) => {
-                const items = (many ? report[key] || [] : [report[key]]).map(text).filter(Boolean);
-                return (
-                  <div key={key} className="npf-opd-row">
-                    <div className="npf-opd-label">{label}</div>
-                    <div className="npf-opd-value">
-                      {items.length ? (items.length > 1 ? <ul>{items.map((t: string, i: number) => <li key={i}>{t}</li>)}</ul> : items[0]) : <span className="muted">Not documented</span>}
-                    </div>
-                  </div>
-                );
-              })}
-              {report.needs_review?.length ? (
-                <div className="banner warning mt-2">
-                  Check these against the recording: {report.needs_review.map((r: any) => `${r.section}: ${r.text}`).join("; ")}
-                </div>
-              ) : null}
-            </div>
-          ) : (
-            <p className="small muted mt-3">The heard part of the report (complaints, history, allergies, pain...) appears here as soon as the consultation voice is read.</p>
-          )}
 
           {docs.length ? (
             <div className="mt-3">
@@ -323,9 +251,9 @@ export function NewPatientPage() {
           <div className="button-row mt-3">
             <Link className="btn" to="/patients">Cancel</Link>
             <button className="btn btn-primary" onClick={save} disabled={!canRegister || saving || !!busy}>
-              {saving ? <><span className="spinner" /> Saving...</> : report ? "Sign and save to record" : "Save to record"}
+              {saving ? <><span className="spinner" /> Saving...</> : "Register patient"}
             </button>
-            <span className="small muted">{report ? "Saving registers the patient and signs this OPD report as you." : "Registers the patient and keeps the documents."}</span>
+            <span className="small muted">Registers the patient and keeps the documents for a doctor to confirm.</span>
           </div>
         </div>
       </section>
@@ -338,7 +266,7 @@ function PageTitle() {
     <header className="page-header">
       <div className="page-header-text">
         <h1 className="page-h1">New patient</h1>
-        <p className="page-desc">Record the consultation and upload old documents. The OPD report is written below; check it, then sign and save.</p>
+        <p className="page-desc">Upload old documents to pre-fill the details, check them, and register the patient. A doctor records the consultation afterwards.</p>
       </div>
     </header>
   );
