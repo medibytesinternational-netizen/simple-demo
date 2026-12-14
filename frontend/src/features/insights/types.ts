@@ -93,6 +93,8 @@ export type InsightRecord = {
   at: string | null;
   by: string;
   status: string;
+  /** Draft records: the MediBytes feature (F1, F9, ...). */
+  feature?: string;
 };
 
 export type RecordPage = {

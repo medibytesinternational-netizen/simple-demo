@@ -31,6 +31,8 @@ export const ROLES: Record<AppRole, RoleConfig> = {
     pages: [
       "dashboard", "new-patient", "patients", "audit",
       "activity", "staff", "performance", "credits", "billing",
+      // Draft pages, read-only, reached only through "Open to review" in the Admin's record drawers.
+      "consult", "admission", "round", "progress", "icu", "referral", "meds", "requisition",
       "overview-patient", "timeline", "alerts", "tasks", "discharge", "followup", "claim", "leakage",
     ],
   },

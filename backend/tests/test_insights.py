@@ -301,6 +301,9 @@ def test_medibytes_performance_counts_notes_documents_and_safety(world):
     assert body["documents"]["read"] == 1
     drawer = _get(world["client"], "records", kind="drafts_edited", ward=T)
     assert [r["id"] for r in drawer["records"]] == ["drf_ins_2"]
+    assert drawer["records"][0]["feature"] == "F4"  # "Open to review" opens that feature's page
+    waiting = _get(world["client"], "records", kind="analysis_to_review", ward=T)
+    assert {(r["id"], r["feature"]) for r in waiting["records"]} == {("drf_ins_4", "F2")}  # F12 is billing, not a note
 
 
 def test_document_corrections_are_counted_from_the_first_confirmation_that_kept_the_old_value(world):

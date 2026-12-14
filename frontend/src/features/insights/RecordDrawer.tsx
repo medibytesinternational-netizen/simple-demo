@@ -41,6 +41,12 @@ export const KINDS: Record<string, KindInfo> = {
   alerts_false_positive: { title: "Alerts dismissed as false positive", what: "Alert", detail: "Rule", at: "Raised" },
   contradictions: { title: "Allergy conflicts found", what: "Alert", detail: "Rule", at: "Raised" },
 };
+// Where each draft type is reviewed, for "Open to review".
+export const REVIEW_PAGE: Record<string, string> = {
+  F1: "/notes?tab=consult", F2: "/notes?tab=admission", F3: "/notes?tab=round", F4: "/notes?tab=progress",
+  F7: "/notes?tab=icu", F11: "/notes?tab=referral", F6: "/safety?tab=meds", F9: "/discharge", F10: "/documents?tab=requisition",
+};
+
 // Chart metrics whose day records come from another list.
 export const RECORDS_FOR: Record<string, string> = { on_time_rate: "tasks_completed", alert_resolution_hours: "alerts_resolved" };
 
@@ -84,6 +90,7 @@ export function RecordDrawer({ kind, period, ward: pageWard, visit, day, rule, w
       <span className="button-row">
         <button type="button" className="btn btn-sm" onClick={() => openChart(r.patient_id!)}>Open patient</button>
         {info.to ? <button type="button" className="btn btn-sm" onClick={() => openChart(r.patient_id!, info.to!.path)}>{info.to.label}</button> : null}
+        {r.feature && REVIEW_PAGE[r.feature] ? <button type="button" className="btn btn-sm" onClick={() => openChart(r.patient_id!, REVIEW_PAGE[r.feature!])}>Open to review</button> : null}
       </span>
     );
   };

@@ -13,6 +13,11 @@
 /* filters */
 .ins-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .ins-select { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--muted); }
+.ins-period-select { display: none; }
+@media (max-width: 600px) {
+  .ins-period-buttons { display: none; }
+  .ins-period-select { display: inline-flex; }
+}
 .ins-select select { min-height: 30px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); padding: 2px 8px; }
 
 /* health headline */

@@ -6,6 +6,7 @@ import { useOpenChart } from "../components/openChart";
 import { DataTable, Drawer, EmptyState, Skeleton, Banner } from "../components/ui";
 import type { Column } from "../components/ui";
 import { FilterBar, SectionState } from "../features/insights/parts";
+import { REVIEW_PAGE } from "../features/insights/RecordDrawer";
 import { PERIODS, query, useInsightParams, when } from "../features/insights/state";
 import type { Doctors, InsightRecord, StaffRow } from "../features/insights/types";
 
@@ -52,7 +53,12 @@ function PersonDrawer({ id, onClose }: { id: string; onClose: () => void }) {
   const periodLabel = PERIODS.find((x) => x.key === p.period)?.label.toLowerCase();
 
   const open = (r: InsightRecord) => (!r.patient_id ? null : r.browsable
-    ? <button type="button" className="btn btn-sm" onClick={() => openChart(r.patient_id!)}>Open patient</button>
+    ? (
+      <span className="button-row">
+        <button type="button" className="btn btn-sm" onClick={() => openChart(r.patient_id!)}>Open patient</button>
+        {r.feature && REVIEW_PAGE[r.feature] ? <button type="button" className="btn btn-sm" onClick={() => openChart(r.patient_id!, REVIEW_PAGE[r.feature!])}>Open to review</button> : null}
+      </span>
+    )
     : <Link className="btn btn-sm" to={`/patients?patient=${encodeURIComponent(r.patient_id)}`}>View summary</Link>);
   const cols = (what: string, detail: string, at?: string): Column<InsightRecord>[] => [
     { key: "patient", header: "Patient", cell: (r) => <><div className="cell-strong">{r.patient_name || "—"}</div><div className="cell-sub">{r.mrn}</div></> },

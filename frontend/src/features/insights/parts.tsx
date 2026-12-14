@@ -101,7 +101,14 @@ export function FilterBar({ wards, visits, asOfTime, onRefresh, refreshing, peri
   const p = useInsightParams();
   return (
     <div className="ins-filters">
-      <div className="segmented" role="group" aria-label="Period">
+      {/* Below 600 px the period buttons become this dropdown (styles/insights.css). */}
+      <label className="ins-select ins-period-select">
+        <span>Period</span>
+        <select value={p.period} onChange={(e) => p.update({ period: e.target.value, day: null })}>
+          {PERIODS.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
+        </select>
+      </label>
+      <div className="segmented ins-period-buttons" role="group" aria-label="Period">
         {PERIODS.map((item) => (
           <button key={item.key} type="button" className={p.period === item.key ? "active" : ""} aria-pressed={p.period === item.key}
             onClick={() => p.update({ period: item.key, day: null })}>{item.label}</button>
