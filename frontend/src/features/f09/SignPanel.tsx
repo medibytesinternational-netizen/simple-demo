@@ -10,7 +10,7 @@ import { MIN_REASON, reasonOk, warningCount } from "./types";
 /** Approve (with a reason when there are open alerts or tasks) or reject a discharge summary draft. */
 export function SignPanel({ draft, readiness }: { draft: Draft; readiness: Readiness | undefined }) {
   const queryClient = useQueryClient();
-  const canApprove = useCan("approve_draft");
+  const canApprove = useCan("sign_discharge");
   const meta = useQuery<Meta>({ queryKey: ["meta"], queryFn: () => get<Meta>("/meta") });
   const [reason, setReason] = useState("");
   const [rejecting, setRejecting] = useState(false);
@@ -44,7 +44,8 @@ export function SignPanel({ draft, readiness }: { draft: Draft; readiness: Readi
     onError: (err: any) => setError(String(err?.message || err)),
   });
 
-  if (draft.status === "approved" || draft.status === "rejected") return null;
+  // Only the senior doctor signs the discharge; other roles see the summary without a Sign button.
+  if (!canApprove || draft.status === "approved" || draft.status === "rejected") return null;
 
   return (
     <Panel

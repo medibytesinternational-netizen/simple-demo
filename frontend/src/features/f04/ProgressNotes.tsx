@@ -4,7 +4,7 @@ import { generateVoiceDraft, get, openStoredFile, post } from "../../api";
 import { Link } from "react-router-dom";
 import { VoiceInput } from "../../components/VoiceInput";
 import { DraftReview } from "../../components/DraftReview";
-import { currentRole } from "../../components/roles";
+import { useCan } from "../../session";
 import type { Draft } from "../../types";
 
 type Order = { study: string; request_type: string; request_id: string; priority: string };
@@ -27,12 +27,16 @@ export function ProgressNotes() {
     enabled: Boolean(meta.data?.patient.id && meta.data?.encounter.id),
   });
   const consentGranted = Boolean(consents.data?.consents?.some((item) => item.granted && ["consultation_capture", "audio_recording"].includes(item.consent_type)));
-  const canRecordConsent = currentRole() === "admin";
+  const canRecordConsent = useCan("consent");
   const rows = table.data?.entries || [];
   const canWrite = !table.isSuccess || table.data.can_write.length > 0;
   const [saved, setSaved] = useState("");
   const [error, setError] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
+  // Doctors' rows from other writers (a junior doctor) wait here for the senior doctor's approval.
+  const pendingDrafts = useQuery<{ drafts: Draft[] }>({ queryKey: ["drafts", "F4", "pending"], queryFn: () => get("/drafts?feature=F4&limit=20") });
+  const toApprove = (pendingDrafts.data?.drafts || []).filter((d) =>
+    d.id !== draft?.id && d.content?.format === "progress_v2" && ["draft_ready", "human_edited"].includes(d.status) && d.allowed_steps?.includes("approve"));
 
   const recordConsent = useMutation({
     mutationFn: () => post(`/patients/${meta.data!.patient.id}/consents?encounter_id=${encodeURIComponent(meta.data!.encounter.id)}`, {
@@ -89,6 +93,12 @@ export function ProgressNotes() {
         </div>
       </div>
       {draft ? <DraftReview draft={draft} /> : null}
+      {toApprove.length ? (
+        <div className="card">
+          <div className="card-header"><h2>Waiting for your approval</h2></div>
+          <div className="card-body">{toApprove.map((d) => <DraftReview key={d.id} draft={d} />)}</div>
+        </div>
+      ) : null}
       <div className="card">
         <div className="card-header">
           <h2>Progress notes</h2>

@@ -10,6 +10,7 @@ import type { Readiness } from "../features/f09/types";
 import { Banner, Skeleton } from "../components/ui";
 import { NextStepCta } from "../components/NextStepCta";
 import { DischargeReport } from "../features/f09/DischargeReport";
+import { useCan } from "../session";
 
 type Mode = "print" | "view" | "clear";
 type TabKey = "summary" | "doctor" | "result" | "unit";
@@ -40,12 +41,18 @@ const fmtDate = (v?: string | null) => (v ? formatHospitalDate(v, "en-GB") : "")
 type Section = { heading: string; paragraphs?: { text: string }[] };
 type Med = { drug: string; dose?: string; route?: string; frequency?: string };
 
-/** Discharge summary in the hospital format (generated from the record). */
+/** Discharge: the hospital-format report, then the discharge summary draft and its sign-off.
+ * Doctors draft; only the senior doctor signs (sign_discharge). Other roles read. */
 export function DischargePage() {
-  return <DischargeReport />;
+  return (
+    <>
+      <DischargeReport />
+      <DischargeDraftPage />
+    </>
+  );
 }
 
-/** The earlier AI-drafted discharge screen, no longer routed. */
+/** The discharge summary draft: generate, review and sign (signing locks the encounter). */
 export function DischargeDraftPage() {
   const queryClient = useQueryClient();
   const [mode, setMode] = useState<Mode>("view");
@@ -54,6 +61,7 @@ export function DischargeDraftPage() {
   const [logo, setLogo] = useState(true);
   const [printLogo, setPrintLogo] = useState(false);
 
+  const canDraft = useCan("discharge_draft");
   const meta = useQuery<Meta>({ queryKey: ["meta"], queryFn: () => get<Meta>("/meta") });
   const readiness = useQuery<Readiness>({ queryKey: ["discharge-readiness"], queryFn: () => get("/discharge/readiness") });
   const drafts = useQuery<{ drafts: Draft[] }>({ queryKey: ["drafts", "F9"], queryFn: () => get("/drafts?feature=F9&limit=1") });
@@ -103,16 +111,17 @@ export function DischargeDraftPage() {
           </div>
           <h1 className="dc-form-title">Discharge Summary</h1>
           <div className="dc-form-tools">
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => generate.mutate()}
-              disabled={generate.isPending || !readiness.data?.ready || signed}
-              aria-busy={generate.isPending || undefined}
-            >
-              {generate.isPending ? "Generating..." : draft ? "Regenerate" : "Generate"}
-            </button>
-            <button type="button" className="dc-mic" aria-label="Dictate" title="Dictate"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg></button>
+            {canDraft ? (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => generate.mutate()}
+                disabled={generate.isPending || !readiness.data?.ready || signed}
+                aria-busy={generate.isPending || undefined}
+              >
+                {generate.isPending ? "Generating..." : draft ? "Regenerate" : "Generate"}
+              </button>
+            ) : null}
           </div>
         </div>
 

@@ -54,7 +54,7 @@ def referrals(encounter_id: str | None = None, db: Session = Depends(get_db)):
     return {"referrals": [_referral_dict(referral) for referral in rows]}
 
 
-@router.post("/referrals/generate", dependencies=[Depends(require("clinical_draft"))])
+@router.post("/referrals/generate", dependencies=[Depends(require("refer"))])
 def generate_referral(body: ReferralGenerateBody | None = None, db: Session = Depends(get_db)):
     patient, encounter, state = _state(db)
     context = build_context(db, patient, encounter, state, "F11")
@@ -73,7 +73,7 @@ def generate_referral(body: ReferralGenerateBody | None = None, db: Session = De
     return {"draft": draft_to_dict(draft), "llm": {"mode": llm_call.mode, "latency_ms": llm_call.latency_ms}}
 
 
-@router.post("/referrals/{referral_id}/acknowledge", dependencies=[Depends(require("send_request"))])
+@router.post("/referrals/{referral_id}/acknowledge", dependencies=[Depends(require("refer"))])
 def acknowledge_referral(referral_id: str, body: TaskActionRequest, db: Session = Depends(get_db)):
     referral = db.get(Referral, referral_id)
     if not referral:
@@ -108,7 +108,7 @@ def acknowledge_referral(referral_id: str, body: TaskActionRequest, db: Session 
     return _referral_dict(referral)
 
 
-@router.post("/referrals/{referral_id}/complete", dependencies=[Depends(require("send_request"))])
+@router.post("/referrals/{referral_id}/complete", dependencies=[Depends(require("refer"))])
 def complete_referral(referral_id: str, body: ReferralCompleteRequest, db: Session = Depends(get_db)):
     referral = db.get(Referral, referral_id)
     if not referral:

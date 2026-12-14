@@ -6,7 +6,7 @@ import { referralBody } from "./rules";
 
 /** Ask for a referral draft: specialty, urgency and the question. The draft is then reviewed and edited as usual. */
 export default function ReferralRequestForm() {
-  const allowed = useCan("clinical_draft");
+  const allowed = useCan("refer");
   const queryClient = useQueryClient();
   const [specialty, setSpecialty] = useState("");
   const [urgency, setUrgency] = useState("");

@@ -128,7 +128,7 @@ def test_a_record_without_home_medicines_has_no_medicine_warning(fresh):
 
 def _register_other(client) -> dict:
     body = {"name": "Joseph Fernandes", "age": 72, "sex": "Male", "no_known_allergies": True}
-    response = client.post("/api/patients", json=body)
+    response = client.post("/api/patients", json=body, headers={"X-User-Id": "u_meera"})  # Admin registers
     assert response.status_code == 200, response.text
     return response.json()["patient"]
 

@@ -201,21 +201,6 @@ export async function intakeDocument(file: File, docType: string) {
 const TRANSCRIPTION_POLL_MS = 5_000;
 const TRANSCRIPTION_MAX_POLLS = 60;
 
-/** Sends the consented intake recording through the same backend MediBytes client. */
-export async function intakeAudio(blob: Blob, filename = "consultation.webm") {
-  const form = new FormData();
-  form.append("file", blob, filename);
-  form.append("consent", "true");
-  const receipt = await api<Intake>("/intake/audio", { method: "POST", body: form });
-  for (let attempt = 0; attempt < TRANSCRIPTION_MAX_POLLS; attempt += 1) {
-    await new Promise((resolve) => setTimeout(resolve, TRANSCRIPTION_POLL_MS));
-    const status = await api<Intake>(`/intake/${encodeURIComponent(receipt.intake_id)}`);
-    if (status.status === "ready") return status;
-    if (status.status === "failed") throw new Error(status.error || "The recording could not be processed");
-  }
-  throw new Error("MediBytes is still processing the intake recording. Check the intake again shortly.");
-}
-
 /** Submit any encounter recording to the single /notes/transcribe route. */
 export async function transcribeAudio(
   blob: Blob,

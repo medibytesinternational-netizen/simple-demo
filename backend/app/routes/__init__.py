@@ -12,7 +12,7 @@ router = APIRouter(prefix="/api")
 
 # Hospital-level modules read the whole cohort (or no patient at all), so they skip the
 # "only a browsable patient" check that every clinical module gets:
-#   hospital:    /hospital/dashboard, /dashboard, /demo/status, /demo/reset
+#   hospital:    /hospital/dashboard, /hospital/patients, /dashboard, /demo/status, /demo/reset
 #   platform:    /users, /patients, /credits, /credits/packs
 #   integration: /ingest/fhir, /integrations/status, /integrations/outbox/retry
 HOSPITAL_LEVEL_MODULES = {"hospital", "platform", "integration"}

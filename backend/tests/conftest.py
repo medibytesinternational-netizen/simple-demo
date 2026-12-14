@@ -31,6 +31,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app.main import app  # noqa: E402
 
+from .helpers import ADMIN, SENIOR  # noqa: E402
+
 
 @pytest.fixture(scope="session")
 def _client():
@@ -38,15 +40,22 @@ def _client():
         yield client
 
 
+def _reset(client, mode: str):
+    """Reset as the Admin (the only role that may), then act as the senior doctor, who holds most
+    clinical actions. Tests switch with ``headers=`` or ``helpers.acting_as`` for other roles."""
+    client.headers["X-User-Id"] = ADMIN
+    assert client.post(f"/api/demo/reset?mode={mode}").status_code == 200
+    client.headers["X-User-Id"] = SENIOR
+    return client
+
+
 @pytest.fixture()
 def client(_client):
-    """Client reset to the full rehearsal data before every test."""
-    assert _client.post("/api/demo/reset?mode=rehearsal").status_code == 200
-    return _client
+    """Client reset to the full rehearsal data before every test, acting as the senior doctor."""
+    return _reset(_client, "rehearsal")
 
 
 @pytest.fixture()
 def fresh(_client):
-    """Client reset to the empty record (demographics and allergy only)."""
-    assert _client.post("/api/demo/reset?mode=start").status_code == 200
-    return _client
+    """Client reset to the empty record (demographics and allergy only), acting as the senior doctor."""
+    return _reset(_client, "start")

@@ -114,6 +114,29 @@ def discharge(client, **approve_body) -> dict:
     return client.post(f"/api/drafts/{draft['id']}/approve", json=approve_body)
 
 
+# Staff ids for the X-User-Id header (role ids: doctor = Admin, senior_doctor, junior_doctor, nurse).
+ADMIN, SENIOR, JUNIOR, NURSE = "u_meera", "u_arjun", "u_kiran", "u_anita"
+
+
+def user(user_id: str) -> dict[str, str]:
+    """Headers acting as one staff member for a single request."""
+    return {"X-User-Id": user_id}
+
+
+@contextmanager
+def acting_as(client, user_id: str):
+    """Act as another staff member for several requests, then go back to the previous one."""
+    before = client.headers.get("X-User-Id")
+    client.headers["X-User-Id"] = user_id
+    try:
+        yield client
+    finally:
+        if before is None:
+            client.headers.pop("X-User-Id", None)
+        else:
+            client.headers["X-User-Id"] = before
+
+
 @contextmanager
 def as_patient(patient_id: str):
     """Act on a patient through services, as the seed does.

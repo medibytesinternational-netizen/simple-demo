@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from .. import background
 from ..db import utcnow
 from ..models import Task
-from .identity import TASK_ROLES, USERS, acting_name, acting_user
+from .identity import TASK_ROLES, USERS, acting_name, acting_user, can
 from .timeline import add_audit, add_event
 
 MIN_REASON = 10
@@ -105,16 +105,21 @@ def role_for_assignee(name: str | None) -> str | None:
 
 
 def visible_to_actor(task: Task) -> bool:
-    """Role-based viewing: the chief sees every task; staff see only work given to their role."""
+    """Role-based viewing: Admin and task managers (Senior) see every task; others see only work given to their role."""
     user = acting_user()
-    if user.role not in TASK_ROLES:
-        return True
+    return user.role not in TASK_ROLES or can("manage_task", user) or _is_own(task, user)
+
+
+def _is_own(task: Task, user) -> bool:
     return task.assignee_role == user.role or task.assigned_to == user.name
 
 
 def require_own_task(task: Task) -> None:
-    """Senior doctors and nurses may work only tasks given to them (403 otherwise)."""
-    if not visible_to_actor(task):
+    """Clinical staff work only tasks given to them, even a Senior who can see every task (403 otherwise).
+    A task with no clinical role (a name such as a pharmacist's) is worked by the task manager (Senior)."""
+    user = acting_user()
+    unowned = task.assignee_role not in TASK_ROLES and can("manage_task", user)
+    if user.role in TASK_ROLES and not _is_own(task, user) and not unowned:
         raise HTTPException(403, f"{acting_name()} may only work tasks assigned to their role")
 
 

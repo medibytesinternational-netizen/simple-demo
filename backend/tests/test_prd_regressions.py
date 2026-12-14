@@ -8,7 +8,11 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from .helpers import ASTHMA, SHORT_VISIT, discharge, generate_note, inject_event, inject_lab, joined, text_pdf
+from .helpers import (
+    ADMIN, ASTHMA, NURSE, SHORT_VISIT, discharge, generate_note, inject_event, inject_lab, joined, text_pdf, user,
+)
+
+SYSTEM = {"X-System-Id": "sys_hms"}  # the rules are run by hand only by the hospital system link
 
 
 # ---------- Rule: never invent (F1, F2, F4, F9, F11) ----------
@@ -119,14 +123,14 @@ def test_empty_record_cannot_be_discharged(fresh):
 
 def test_revenue_work_continues_after_discharge(client):
     assert discharge(client, override={"reason": "Test discharge with open alerts"}).status_code == 200
-    assert client.post("/api/revenue/claim-prep/explain").status_code == 200
+    assert client.post("/api/revenue/claim-prep/explain", headers=user(ADMIN)).status_code == 200
 
 
 # ---------- Safety alerts (F5) ----------
 
 def test_new_result_updates_the_existing_alert_instead_of_adding_one(client):
     inject_lab("eGFR", "18", "mL/min/1.73m²", "> 90", "low", datetime(2026, 10, 20, 10, 0))
-    client.post("/api/alerts/evaluate")
+    client.post("/api/alerts/evaluate", headers=SYSTEM)
     open_kidney = [a for a in client.get("/api/alerts").json()["alerts"] if a["rule_id"] == "R1" and a["status"] == "open"]
     assert len(open_kidney) == 1
     assert "18" in open_kidney[0]["explanation"]
@@ -139,7 +143,7 @@ def test_alert_closes_when_the_problem_is_gone(client):
         source="test_feed", author_type="system", author_name="Test order feed",
         occurred_at=datetime(2026, 10, 20, 10, 5),
     )
-    client.post("/api/alerts/evaluate")
+    client.post("/api/alerts/evaluate", headers=SYSTEM)
     by_rule = {a["rule_id"]: a["status"] for a in client.get("/api/alerts").json()["alerts"]}
     assert by_rule["R1"] != "open"
     assert by_rule["R6"] != "open"
@@ -175,15 +179,16 @@ def test_overdue_task_escalates_without_a_manual_sweep(client):
 
 def test_task_cannot_skip_acknowledgement(client):
     task = _task(client)
-    response = client.patch(f"/api/tasks/{task['id']}", json={"status": "completed"})
+    response = client.patch(f"/api/tasks/{task['id']}", json={"status": "completed"}, headers=user(NURSE))
     assert response.status_code in (400, 409)
 
 
 def test_completed_task_cannot_be_reopened_without_a_reason(client):
     task = _task(client)
-    assert client.post(f"/api/tasks/{task['id']}/acknowledge").status_code == 200
-    assert client.patch(f"/api/tasks/{task['id']}", json={"status": "completed"}).status_code == 200
-    assert client.patch(f"/api/tasks/{task['id']}", json={"status": "proposed"}).status_code in (400, 409)
+    nurse = user(NURSE)
+    assert client.post(f"/api/tasks/{task['id']}/acknowledge", headers=nurse).status_code == 200
+    assert client.patch(f"/api/tasks/{task['id']}", json={"status": "completed"}, headers=nurse).status_code == 200
+    assert client.patch(f"/api/tasks/{task['id']}", json={"status": "proposed"}, headers=nurse).status_code in (400, 409)
 
 
 def test_manual_escalation_needs_a_reason(client):
@@ -191,9 +196,10 @@ def test_manual_escalation_needs_a_reason(client):
     assert client.post(f"/api/tasks/{task['id']}/escalate", json={}).status_code in (400, 422)
 
 
-def test_the_doctor_acknowledges_on_behalf_of_the_assignee(client):
-    task = _task(client)  # assigned to the nurse; the acting user is the doctor
-    response = client.post(f"/api/tasks/{task['id']}/acknowledge")
+def test_the_assignee_acknowledges_and_the_senior_doctor_cannot_for_them(client):
+    task = _task(client)  # created by the senior doctor, assigned to the nurse
+    assert client.post(f"/api/tasks/{task['id']}/acknowledge").status_code == 403
+    response = client.post(f"/api/tasks/{task['id']}/acknowledge", headers=user(NURSE))
     assert response.status_code == 200
     assert response.json()["acknowledged_by"] == "Nurse Anita Rao"
 

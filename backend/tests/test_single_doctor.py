@@ -1,8 +1,8 @@
-"""Staff roles. The chief doctor does everything; a senior doctor and a nurse can sign in to
-work the tasks given to them (ward-round tasking), and nothing else.
+"""Staff roles: Admin (role id ``doctor``) runs the hospital without clinical sign-off; the senior
+doctor, junior doctor and nurse do the clinical work (the full matrix is in test_role_permissions.py).
 
-``ingest`` is the one action the doctor does not hold: it belongs to the hospital system link,
-which is not a person and is chosen by ``X-System-Id`` on the ingest routes only.
+``ingest`` belongs to the hospital system link, which is not a person and is chosen by
+``X-System-Id`` on the ingest routes only.
 """
 
 from __future__ import annotations
@@ -17,18 +17,21 @@ from app.db import SessionLocal, utcnow
 from app.models import Task
 from app.services import identity
 
+from .helpers import ADMIN, NURSE, SENIOR, user
+
 REMOVED = ["u_dev", "u_billing", "u_mgmt", "u_hms"]
 ROUTES = Path(identity.__file__).resolve().parents[1] / "routes"
 SHELL = Path(__file__).resolve().parents[2] / "frontend" / "src" / "components" / "Shell.tsx"
 NURSE_NAME = "Nurse Anita Rao"
 
 
-def test_users_are_the_chief_a_senior_doctor_and_a_nurse(client):
-    body = client.get("/api/users").json()
+def test_users_are_the_admin_and_three_clinical_roles(client):
+    body = client.get("/api/users", headers={"X-User-Id": ""}).json()  # no user named: the default
     assert [u["id"] for u in body["users"]] == ["u_meera", "u_arjun", "u_kiran", "u_anita"]
     assert [u["role"] for u in body["users"]] == ["doctor", "senior_doctor", "junior_doctor", "nurse"]
     assert body["users"][0]["name"] == "Dr. Meera Shah"
     assert body["acting"]["id"] == "u_meera"
+    assert body["users"][0]["home"] == "/dashboard"
 
 
 @pytest.mark.parametrize("user_id", [*REMOVED, "u_nobody", "sys_hms"])
@@ -39,19 +42,17 @@ def test_an_unknown_or_removed_user_id_is_rejected(client, user_id):
     assert [t for t in client.get("/api/tasks").json()["tasks"] if t["title"] == "Nope"] == []
 
 
-def test_the_doctor_holds_every_action_except_ingest(client):
-    me = client.get("/api/meta").json()
-    assert set(me["allowed_actions"]) == set(identity.PERMISSIONS) - {"ingest"}
+def test_admin_holds_only_the_hospital_actions(client):
+    me = client.get("/api/meta", headers=user(ADMIN)).json()
     assert me["user"]["role"] == "doctor"
+    assert set(me["allowed_actions"]) == {
+        "register_patient", "revenue_work", "buy_credits", "view_audit", "reset_workspace", "view_dashboard",
+        "progress_report", "upload_document", "records_request",
+    }
     roles = set().union(*identity.PERMISSIONS.values())
     assert roles == {"doctor", "senior_doctor", "junior_doctor", "nurse", identity.SYSTEM_ROLE}
-    # Staff roles can transcribe; task work is available to staff, while referral/discharge remain role-scoped.
-    for role, extra in (("senior_doctor", {"refer", "discharge_report", "transcribe_voice"}),
-                        ("junior_doctor", {"discharge_report", "transcribe_voice"}),
-                        ("nurse", {"transcribe_voice"})):
-        assert {a for a, allowed in identity.PERMISSIONS.items() if role in allowed} == {"work_task"} | extra
     assert identity.PERMISSIONS["ingest"] == {identity.SYSTEM_ROLE}
-    assert not identity.can("ingest")
+    assert identity.PERMISSIONS["run_rules"] == {identity.SYSTEM_ROLE}
 
 
 def test_roles_machinery_for_billing_is_gone():
@@ -63,20 +64,21 @@ def test_roles_machinery_for_billing_is_gone():
     assert callable(identity.require("approve_draft"))
 
 
-def test_the_doctor_can_do_work_that_used_to_belong_to_other_roles(fresh):
+def test_each_piece_of_work_is_done_by_its_role_and_not_by_admin(fresh):
     client = fresh
-    assert client.post("/api/tasks", json={"title": "Nurse-style task"}).status_code == 200  # nurse
-    assert client.post("/api/alerts/evaluate").status_code == 200  # pharmacist / integration
-    assert client.post("/api/revenue/claim-prep/prepare").status_code == 200  # billing
-    assert client.post("/api/credits/packs", json={"size": 15000}).status_code == 200  # billing
-    ordered = client.post(
-        "/api/medications/orders", json={"action": "start", "drug": "Paracetamol", "dose": "500 mg", "route": "PO", "reason": "Fever on the ward"}
-    )
+    assert client.post("/api/tasks", json={"title": "Nurse-style task"}, headers=user(ADMIN)).status_code == 403
+    assert client.post("/api/tasks", json={"title": "Nurse-style task"}, headers=user(SENIOR)).status_code == 200
+    assert client.post("/api/revenue/claim-prep/prepare", headers=user(SENIOR)).status_code == 403
+    assert client.post("/api/revenue/claim-prep/prepare", headers=user(ADMIN)).status_code == 200
+    assert client.post("/api/credits/packs", json={"size": 15000}, headers=user(ADMIN)).status_code == 200
+    order = {"action": "start", "drug": "Paracetamol", "dose": "500 mg", "route": "PO", "reason": "Fever on the ward"}
+    assert client.post("/api/medications/orders", json=order, headers=user(ADMIN)).status_code == 403
+    ordered = client.post("/api/medications/orders", json=order, headers=user(SENIOR))
     assert ordered.status_code == 200, ordered.text
-    given = client.post(
-        f"/api/medications/orders/{ordered.json()['event']['id']}/administrations", json={"status": "given"}
-    )
-    assert given.status_code == 200, given.text  # nurse
+    given_url = f"/api/medications/orders/{ordered.json()['event']['id']}/administrations"
+    assert client.post(given_url, json={"status": "given"}, headers=user(SENIOR)).status_code == 403
+    given = client.post(given_url, json={"status": "given"}, headers=user(NURSE))
+    assert given.status_code == 200, given.text
 
 
 def test_ingest_belongs_to_the_system_link_not_the_doctor(client):

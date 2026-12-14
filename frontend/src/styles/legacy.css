@@ -167,8 +167,6 @@ body { font-size: var(--fs-md); line-height: 1.4; }
 .dc-radios input, .dc-checks input { accent-color: var(--his-blue); width: 15px; height: 15px; margin: 0; }
 .dc-form-title { margin: 0; font-size: 17px !important; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; color: var(--his-navy-deep) !important; text-align: center; }
 .dc-form-tools { justify-self: end; display: flex; gap: 6px; align-items: center; }
-.dc-mic { width: 34px; height: 30px; display: grid; place-items: center; background: #fff; border: 1px solid var(--border-strong); color: var(--his-blue); border-radius: 2px !important; }
-.dc-mic:hover { border-color: var(--his-blue); }
 .dc-checks { margin-top: 12px; padding-left: 4px; }
 .field-grid-3 .gf-wide { grid-column: span 2; grid-template-columns: 110px 1fr; }
 .field-grid-3 .input { width: 100%; }

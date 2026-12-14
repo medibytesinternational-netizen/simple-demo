@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .identity import TASK_ASSIGNEES, acting_name, current_patient_id
+from .identity import TASK_ASSIGNEES, acting_name, can, current_patient_id
 from ..db import utcnow
 from ..models import (
     Draft,
@@ -609,8 +609,31 @@ def accept_tasks(
     return created
 
 
+# Claim and leakage reviews are billing work that Admin signs off, not clinical notes.
+REVENUE_DRAFTS = {"F12", "F13"}
+DRAFT_STEPS = {"edit": "edit_draft", "approve": "approve_draft", "reject": "reject_draft"}
+
+
+def may_act_on_draft(draft: Draft, step: str) -> bool:
+    """Whether the acting user may edit, approve or reject this draft; the permission depends on its type."""
+    content = draft.content or {}
+    if draft.feature in REVENUE_DRAFTS:
+        return can("revenue_work")
+    if draft.feature == "F9" and step == "approve":
+        return can("sign_discharge")
+    if draft.feature == "F4" and content.get("format") == "progress_v2":
+        from . import progress
+
+        table = content.get("role") or progress.default_role()
+        # Writers edit their own table; nurses also sign the nurse table; doctors' rows need the Senior's approval.
+        if (step == "edit" or table == "nurse") and progress.may_write(table):
+            return True
+    return can(DRAFT_STEPS[step])
+
+
 def draft_to_dict(draft: Draft) -> dict[str, Any]:
     return {
+        "allowed_steps": [step for step in DRAFT_STEPS if may_act_on_draft(draft, step)],
         "id": draft.id,
         "feature": draft.feature,
         "patient_id": draft.patient_id,

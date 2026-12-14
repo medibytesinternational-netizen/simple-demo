@@ -262,7 +262,7 @@ def test_a_proper_reason_discharges_and_is_audited(client):
     assert len(entries) == 1
     assert entries[0].after["reason"] == REASON
     assert entries[0].entity_id == "enc_ipd_1"
-    assert entries[0].actor_name == "Dr. Meera Shah"
+    assert entries[0].actor_name == "Dr. Arjun Rao"  # the senior doctor signs the discharge
     assert {a["title"] for a in entries[0].after["open_critical_alerts"]} >= {"Contradicting allergy documentation"}
     assert {t["id"] for t in entries[0].after["open_tasks"]} == {"tsk_seed_metformin", "tsk_seed_potassium", "tsk_seed_followup"}
 
@@ -351,7 +351,7 @@ def test_after_discharge_notes_are_409_and_claim_work_continues(client):
     assert client.post("/api/notes/generate", json={"feature": "F4", "transcript": SHORT_VISIT}).status_code == 409
     assert client.post("/api/tasks", json={"title": "After discharge"}).status_code == 409
     assert client.post("/api/discharge/generate").status_code == 409
-    assert client.post("/api/revenue/claim-prep/explain").status_code == 200
+    assert client.post("/api/revenue/claim-prep/explain", headers={"X-User-Id": "u_meera"}).status_code == 200  # billing is the Admin's
 
 
 def test_a_refused_generation_after_discharge_is_not_charged(client):

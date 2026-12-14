@@ -5,7 +5,9 @@ from __future__ import annotations
 
 
 def test_a_doctor_generates_the_report_from_the_record(client):
-    for user in ("u_arjun", "u_kiran", "u_meera"):
+    # The Admin views it but does not write clinical reports.
+    assert client.post("/api/discharge/report", headers={"X-User-Id": "u_meera"}).status_code == 403
+    for user in ("u_arjun", "u_kiran"):
         r = client.post("/api/discharge/report", headers={"X-User-Id": user})
         assert r.status_code == 200, r.text
     page = client.get(f"/api/documents/{r.json()['document_id']}/file").text

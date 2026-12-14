@@ -133,7 +133,7 @@ def test_export_marks_exported_and_audits(client):
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "exported" and body["exported_at"]
-    entries = client.get(f"/api/audit/{request['id']}").json()["audit"]
+    entries = client.get(f"/api/audit/{request['id']}", headers={"X-User-Id": "u_meera"}).json()["audit"]
     assert [e["action"] for e in entries].count("investigation_request_exported") == 1
 
 

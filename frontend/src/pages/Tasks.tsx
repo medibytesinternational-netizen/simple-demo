@@ -9,6 +9,7 @@ import type { ReasonTarget } from "../features/f15/types";
 import { Banner, Skeleton } from "../components/ui";
 import { NextStepCta } from "../components/NextStepCta";
 import { STAFF } from "../components/roles";
+import { useCan } from "../session";
 
 const CATEGORIES: { key: string; label: string }[] = [
   { key: "general", label: "General" },
@@ -45,11 +46,18 @@ export function TasksPage() {
   const meta = useQuery<Meta>({ queryKey: ["meta"], queryFn: () => get<Meta>("/meta") });
   const tasks = useQuery<{ tasks: AppTask[] }>({ queryKey: ["tasks"], queryFn: () => get("/tasks") });
 
-  const role = meta.data?.user?.role || "doctor";
+  const role = meta.data?.user?.role || "";
   const me = meta.data?.user?.name || "";
-  const isChief = role === "doctor";
+  const canManage = useCan("manage_task");
+  const canAccept = useCan("accept_tasks") || canManage;
+  const canWork = useCan("work_task");
+  // Admin (no task work) and task managers see every task; staff work only the tasks given to their role.
+  const seesAll = canManage || !canWork;
+  // Tasks with no clinical role (a pharmacist's name, say) are worked by the task manager, as on the server.
+  const isOwn = (t: AppTask) =>
+    t.assignee_role === role || t.assigned_to === me || (canManage && !ASSIGNABLE.some((s) => s.role === t.assignee_role));
 
-  // assignment form (chief only)
+  // assignment form (task managers only)
   const [title, setTitle] = useState("");
   const [detail, setDetail] = useState("");
   const [assignee, setAssignee] = useState(ASSIGNABLE[0].id);
@@ -126,16 +134,17 @@ export function TasksPage() {
 
   const actions = (t: AppTask) => {
     const out: JSX.Element[] = [];
-    if (t.status === "proposed" && isChief) out.push(<button key="a" className="btn btn-sm" onClick={() => status.mutate({ id: t.id, to: "accepted" })}>Accept</button>);
-    if (t.status === "accepted") out.push(<button key="k" className="btn btn-sm" onClick={() => status.mutate({ id: t.id, to: "acknowledged" })}>Acknowledge</button>);
-    if (t.status === "acknowledged") out.push(<button key="s" className="btn btn-sm" onClick={() => status.mutate({ id: t.id, to: "in_progress" })}>Start</button>);
-    if (t.status === "acknowledged" || t.status === "in_progress") out.push(<button key="c" className="btn btn-sm btn-primary" onClick={() => status.mutate({ id: t.id, to: "completed" })}>Complete</button>);
-    if (isOpen(t) && isChief && !(isUrgent(t) && all.filter(isOpen)[0]?.id === t.id)) {
+    if (t.status === "proposed" && canAccept) out.push(<button key="a" className="btn btn-sm" onClick={() => status.mutate({ id: t.id, to: "accepted" })}>Accept</button>);
+    const works = canWork && isOwn(t);
+    if (t.status === "accepted" && works) out.push(<button key="k" className="btn btn-sm" onClick={() => status.mutate({ id: t.id, to: "acknowledged" })}>Acknowledge</button>);
+    if (t.status === "acknowledged" && works) out.push(<button key="s" className="btn btn-sm" onClick={() => status.mutate({ id: t.id, to: "in_progress" })}>Start</button>);
+    if ((t.status === "acknowledged" || t.status === "in_progress") && works) out.push(<button key="c" className="btn btn-sm btn-primary" onClick={() => status.mutate({ id: t.id, to: "completed" })}>Complete</button>);
+    if (isOpen(t) && canManage && !(isUrgent(t) && all.filter(isOpen)[0]?.id === t.id)) {
       out.push(<button key="u" className="btn btn-sm tk-urgent-btn" onClick={() => urgent.mutate(t.id)} title="Mark urgent and move to the top of the queue">Urgent</button>);
     }
-    if (isOpen(t) && isChief) out.push(<button key="e" className="btn btn-sm" onClick={() => setReasonFor({ id: t.id, mode: "escalate" })}>Escalate</button>);
+    if (isOpen(t) && canManage) out.push(<button key="e" className="btn btn-sm" onClick={() => setReasonFor({ id: t.id, mode: "escalate" })}>Escalate</button>);
     if (t.status === "completed" && t.completion_event_id) out.push(<button key="v" className="btn btn-sm" onClick={() => showEvent(t.completion_event_id!)}>In chart</button>);
-    if (!isOpen(t)) out.push(<button key="r" className="btn btn-sm" onClick={() => setReasonFor({ id: t.id, mode: "reopen" })}>Reopen</button>);
+    if (!isOpen(t) && works) out.push(<button key="r" className="btn btn-sm" onClick={() => setReasonFor({ id: t.id, mode: "reopen" })}>Reopen</button>);
     return out;
   };
 
@@ -154,7 +163,7 @@ export function TasksPage() {
           </div>
         </div>
 
-        {isChief ? (
+        {canManage ? (
           <form
             className="field-grid-3"
             onSubmit={(e) => {
@@ -201,8 +210,10 @@ export function TasksPage() {
               </button>
             </div>
           </form>
-        ) : (
+        ) : canWork ? (
           <p className="tk-note">You see the tasks assigned to you as {ROLE_LABEL[role] || role}. Acknowledge, start and complete them here; finished tasks go into the patient chart.</p>
+        ) : (
+          <p className="tk-note">Read-only view of every task. Senior doctors create and assign tasks; staff work them.</p>
         )}
       </section>
 
@@ -218,7 +229,7 @@ export function TasksPage() {
             </button>
           ))}
         </div>
-        {isChief ? (
+        {seesAll ? (
           <label className="tk-filter">
             SHOW
             <select className="select" value={roleFilter} onChange={(e) => setRoleFilter(e.target.value as typeof roleFilter)}>

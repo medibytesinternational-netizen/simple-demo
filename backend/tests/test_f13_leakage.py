@@ -245,7 +245,7 @@ def test_an_outpatient_visit_still_reports_other_services(client):
 
 def test_a_newly_registered_outpatient_has_no_bed_day_charge(client):
     # The reported case: a registered patient with only an OPD visit, open for several days, no bill.
-    created = client.post("/api/patients", json={"name": "OPD Only", "age": 40, "sex": "Male", "no_known_allergies": True})
+    created = client.post("/api/patients", json={"name": "OPD Only", "age": 40, "sex": "Male", "no_known_allergies": True}, headers={"X-User-Id": "u_meera"})
     assert created.status_code == 200, created.text
     patient_id = created.json()["patient"]["id"]
     db = SessionLocal()
@@ -332,7 +332,7 @@ def test_tariff_seed_is_idempotent_and_survives_reset(client):
         assert db.query(TariffItem).filter(TariffItem.code != "ZZ-F13").count() == len(DEFAULT_TARIFF)
     finally:
         db.close()
-    assert client.post("/api/demo/reset?mode=rehearsal").status_code == 200
+    assert client.post("/api/demo/reset?mode=rehearsal", headers={"X-User-Id": "u_meera"}).status_code == 200
     db = SessionLocal()
     try:
         assert db.get(TariffItem, "ZZ-F13").unit_price == 7  # not resettable
@@ -365,7 +365,7 @@ def test_amounts_follow_the_tariff_not_a_constant(client):
 def test_explanation_is_built_from_the_findings(client):
     _pin()
     leak = client.get("/api/revenue/leakage").json()
-    response = client.post("/api/revenue/leakage/explain")
+    response = client.post("/api/revenue/leakage/explain", headers={"X-User-Id": "u_meera"})
     assert response.status_code == 200, response.text
     content = response.json()["draft"]["content"]
     assert [(f["procedure"], f["billing_status"], f["evidence_event_ids"]) for f in content["findings"]] == [
@@ -385,7 +385,7 @@ def test_explanation_validates_with_a_quantity_mismatch_finding(client):
     mismatch = _by_code(leak, "97597")[0]
     assert (mismatch["kind"], mismatch["billing_status"]) == ("quantity_mismatch", "underbilled")
     assert (mismatch["documented_quantity"], mismatch["billed_quantity"]) == (2, 1)
-    response = client.post("/api/revenue/leakage/explain")
+    response = client.post("/api/revenue/leakage/explain", headers={"X-User-Id": "u_meera"})
     assert response.status_code == 200, response.text
     statuses = {f["procedure"]: f["billing_status"] for f in response.json()["draft"]["content"]["findings"]}
     assert statuses["Wound debridement"] == "underbilled"

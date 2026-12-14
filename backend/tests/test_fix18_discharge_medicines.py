@@ -5,7 +5,7 @@ A doctor can stop a drug by an order or by a reconciliation decision; both leave
 
 from __future__ import annotations
 
-DOCTOR = {"X-User-Id": "u_meera"}
+DOCTOR = {"X-User-Id": "u_arjun"}  # senior doctor: orders, decides and drafts the discharge
 REASON = "Stopped after the ward round review"
 
 
