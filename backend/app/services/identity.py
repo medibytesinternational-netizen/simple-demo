@@ -119,6 +119,7 @@ PERMISSIONS: dict[str, set[str]] = {
     "view_audit": {ADMIN},
     "reset_workspace": {ADMIN},
     "view_dashboard": {ADMIN, SENIOR},
+    "view_insights": {ADMIN},  # the Admin tabs: hospital activity, staff workload, MediBytes performance, credits
     "progress_report": {ADMIN, *CLINICAL},
     "consent": DOCTORS,
     "clinical_draft": DOCTORS,

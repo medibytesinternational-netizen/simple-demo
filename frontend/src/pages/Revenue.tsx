@@ -46,7 +46,7 @@ export function RevenuePage() {
         description={tab === "leakage"
           ? "Checks this stay's bill against the care record and the hospital price list, and lists anything that may need correcting."
           : "Checks this stay's insurance claim for missing documents, billing problems and conflicting records before a person reviews it."}
-        meta={<Pill icon="info">Review only: nothing is submitted or charged</Pill>}
+        meta={<><Pill icon="info">Review only: nothing is submitted or charged</Pill> <Pill tone="warning">Demo bill data</Pill></>}
       />
 
       <Tabs label="Revenue" items={tabItems} value={tab} onSelect={(key) => { prepare.reset(); explain.reset(); setParams({ tab: key }); }} />

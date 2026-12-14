@@ -89,12 +89,14 @@ def test_hospital_level_routes_work_whichever_patient_is_open(client):
         # /audit is hospital-wide too (it lives in the hospital module and lists every patient's writes).
         for path in (
             "/api/hospital/dashboard", "/api/hospital/patients", "/api/dashboard", "/api/demo/status", "/api/audit", "/api/users", "/api/patients", "/api/credits",
+            "/api/insights/overview", "/api/insights/comparison", "/api/insights/records?kind=admissions",
+            "/api/insights/doctors", "/api/insights/performance", "/api/insights/credits",
         ):
             assert client.get(path, headers=header).status_code == 200, (patient_id, path)
 
 
 def test_exempt_modules_are_exactly_the_hospital_level_ones():
-    assert HOSPITAL_LEVEL_MODULES == {"hospital", "platform", "integration"}
+    assert HOSPITAL_LEVEL_MODULES == {"hospital", "platform", "integration", "insights"}
 
 
 

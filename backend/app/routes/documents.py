@@ -209,6 +209,7 @@ def document_confirm_field(document_id: str, body: ConfirmFieldRequest, db: Sess
     fields = extracted.get("fields", [])
     if body.index < 0 or body.index >= len(fields):
         raise HTTPException(400, "Field index out of range")
+    before = {"field": fields[body.index].get("name"), "value": fields[body.index].get("value")}
     if body.value is not None:
         fields[body.index]["value"] = body.value
     fields[body.index]["confidence"] = 1.0
@@ -224,6 +225,8 @@ def document_confirm_field(document_id: str, body: ConfirmFieldRequest, db: Sess
         document.id,
         document.patient_id,
         actor_name=acting_name(),
+        # The value as read, so a correction can be told apart from a confirmation (MediBytes Performance).
+        before=before,
         after={"field": fields[body.index].get("name"), "value": fields[body.index].get("value")},
     )
     db.commit()

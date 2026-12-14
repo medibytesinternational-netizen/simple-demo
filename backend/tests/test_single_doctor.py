@@ -46,7 +46,7 @@ def test_admin_holds_only_the_hospital_actions(client):
     me = client.get("/api/meta", headers=user(ADMIN)).json()
     assert me["user"]["role"] == "doctor"
     assert set(me["allowed_actions"]) == {
-        "register_patient", "revenue_work", "buy_credits", "view_audit", "reset_workspace", "view_dashboard",
+        "register_patient", "revenue_work", "buy_credits", "view_audit", "reset_workspace", "view_dashboard", "view_insights",
         "progress_report", "upload_document", "records_request",
     }
     roles = set().union(*identity.PERMISSIONS.values())

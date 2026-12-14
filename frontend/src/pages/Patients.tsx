@@ -1,4 +1,8 @@
+import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
+import { get } from "../api";
+import { useCan } from "../session";
+import type { Doctors } from "../features/insights/types";
 import { Link, useSearchParams } from "react-router-dom";
 import { DEMO_MODE } from "../demo/config";
 import { previewStore } from "../demo/previewStore";
@@ -24,6 +28,11 @@ export function PatientsPage() {
   const [ward, setWard] = useState("all");
   const [status, setStatus] = useState("all");
   const [criticalOnly, setCriticalOnly] = useState(false);
+  // Admin only: filter by the doctor or nurse working with the patient (open tasks and notes in the current stay).
+  const byStaff = useCan("view_insights");
+  const staff = useQuery<Doctors>({ queryKey: ["insights-doctors", "7d"], queryFn: () => get("/insights/doctors"), enabled: byStaff });
+  const [doctor, setDoctor] = useState("all");
+  const doctorRow = staff.data?.staff.find((s) => s.id === doctor);
   const [sort, setSort] = useState<SortKey>("urgency");
   // ?patient=<id> (e.g. from the dashboard) opens that patient's details on arrival.
   const [params, setParams] = useSearchParams();
@@ -42,7 +51,8 @@ export function PatientsPage() {
       (!q || r.name.toLowerCase().includes(q) || r.mrn.toLowerCase().includes(q) || r.id.toLowerCase().includes(q)) &&
       (ward === "all" || r.ward === ward) &&
       (status === "all" || r.status === status) &&
-      (!criticalOnly || r.criticalAlerts > 0),
+      (!criticalOnly || r.criticalAlerts > 0) &&
+      (!doctorRow || doctorRow.patient_ids.includes(r.id)),
     );
     const sorters: Record<SortKey, (a: DirectoryRow, b: DirectoryRow) => number> = {
       urgency: (a, b) => urgency(b) - urgency(a) || a.name.localeCompare(b.name),
@@ -51,12 +61,12 @@ export function PatientsPage() {
       ward: (a, b) => (a.ward || "~").localeCompare(b.ward || "~") || (a.bed || "").localeCompare(b.bed || ""),
     };
     return [...filtered].sort(sorters[sort]);
-  }, [directory.rows, query, ward, status, criticalOnly, sort]);
+  }, [directory.rows, query, ward, status, criticalOnly, sort, doctorRow]);
 
   const selected = directory.rows.find((r) => r.id === selectedId) || null;
   const editing = form?.mode === "edit" ? directory.rows.find((r) => r.id === form.id)?.previewPatient : undefined;
   const existing = directory.rows.map((r) => ({ id: r.id, name: r.name, dob: r.dob }));
-  const filtersActive = query || ward !== "all" || status !== "all" || criticalOnly;
+  const filtersActive = query || ward !== "all" || status !== "all" || criticalOnly || doctor !== "all";
 
   // ---------- Render-only state and values ----------
   // Gallery is the default on phones, where the wide table would scroll sideways.
@@ -68,8 +78,8 @@ export function PatientsPage() {
   // The table header shows the page's own sort; clicking the active column again returns to "most urgent".
   const tableSort: SortState = { key: sort, dir: sort === "name" || sort === "ward" ? "asc" : "desc" };
   const onTableSort = (next: SortState) => setSort(next && next.key !== sort && next.key in SORT_LABEL ? (next.key as SortKey) : "urgency");
-  const activeFilters = (ward !== "all" ? 1 : 0) + (status !== "all" ? 1 : 0) + (criticalOnly ? 1 : 0);
-  const clearFilters = () => { setQuery(""); setWard("all"); setStatus("all"); setCriticalOnly(false); };
+  const activeFilters = (ward !== "all" ? 1 : 0) + (status !== "all" ? 1 : 0) + (criticalOnly ? 1 : 0) + (doctor !== "all" ? 1 : 0);
+  const clearFilters = () => { setQuery(""); setWard("all"); setStatus("all"); setCriticalOnly(false); setDoctor("all"); };
   const total = directory.rows.length;
   const activeCount = directory.rows.filter((r) => r.status === "active").length;
   const criticalCount = directory.rows.filter((r) => r.criticalAlerts > 0).length;
@@ -205,6 +215,14 @@ export function PatientsPage() {
             ))}
             <div className="menu-sep" />
             <MenuItem checkbox checked={criticalOnly} onSelect={() => setCriticalOnly(!criticalOnly)}>Critical alerts only</MenuItem>
+            {byStaff && staff.data ? (
+              <>
+                <div className="menu-sep" />
+                <div className="menu-label">Doctor or nurse (from tasks and notes)</div>
+                <MenuItem checked={doctor === "all"} onSelect={() => setDoctor("all")}>Anyone</MenuItem>
+                {staff.data.staff.map((s) => <MenuItem key={s.id} checked={doctor === s.id} onSelect={() => setDoctor(s.id)}>{s.name}</MenuItem>)}
+              </>
+            ) : null}
           </Menu>
           <Menu label={`Sort: ${SORT_LABEL[sort].toLowerCase()}`} icon="sort">
             {(close) => (Object.keys(SORT_LABEL) as SortKey[]).map((key) => (
@@ -237,6 +255,11 @@ export function PatientsPage() {
             {status !== "all" ? (
               <button type="button" className="chip active" onClick={() => setStatus("all")} aria-label={`Remove status filter ${STATUS_LABEL[status] || status}`}>
                 {STATUS_LABEL[status] || status}<span className="chip-x" aria-hidden="true"><Icon name="close" size={12} /></span>
+              </button>
+            ) : null}
+            {doctorRow ? (
+              <button type="button" className="chip active" onClick={() => setDoctor("all")} aria-label={`Remove doctor filter ${doctorRow.name}`}>
+                Working with: {doctorRow.name}<span className="chip-x" aria-hidden="true"><Icon name="close" size={12} /></span>
               </button>
             ) : null}
             {criticalOnly ? (

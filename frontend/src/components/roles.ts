@@ -30,6 +30,7 @@ export const ROLES: Record<AppRole, RoleConfig> = {
     home: "/dashboard",
     pages: [
       "dashboard", "new-patient", "patients", "audit",
+      "activity", "staff", "performance", "credits", "billing",
       "overview-patient", "timeline", "alerts", "tasks", "discharge", "followup", "claim", "leakage",
     ],
   },

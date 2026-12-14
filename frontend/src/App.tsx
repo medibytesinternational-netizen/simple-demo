@@ -14,6 +14,10 @@ import { AuditPage } from "./pages/Audit";
 import { PatientOverviewPage } from "./pages/PatientOverview";
 import { ProgressPage } from "./pages/Progress";
 import { NewPatientPage } from "./pages/NewPatient";
+import { HospitalActivityPage } from "./pages/HospitalActivity";
+import { StaffPage } from "./pages/Staff";
+import { PerformancePage } from "./pages/Performance";
+import { CreditsPage } from "./pages/Credits";
 
 export default function App() {
   return (
@@ -33,6 +37,10 @@ export default function App() {
         <Route path="/patients" element={<PatientsPage />} />
         <Route path="/patients/new" element={<NewPatientPage />} />
         <Route path="/audit" element={<AuditPage />} />
+        <Route path="/activity" element={<HospitalActivityPage />} />
+        <Route path="/staff" element={<StaffPage />} />
+        <Route path="/performance" element={<PerformancePage />} />
+        <Route path="/credits" element={<CreditsPage />} />
         <Route path="*" element={<RoleHome />} />
       </Route>
     </Routes>

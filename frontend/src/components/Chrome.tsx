@@ -1,5 +1,5 @@
 import { Link, Navigate, useLocation } from "react-router-dom";
-import { COUNT_TONE, NAV_GROUPS, type CountKey } from "./modules";
+import { ADMIN_NAV, ALL_ITEMS, COUNT_TONE, NAV_GROUPS, type CountKey, type NavGroup } from "./modules";
 import { ROLES, STAFF, canSee, currentRole, type AppRole } from "./roles";
 import { Icon } from "./icons";
 
@@ -90,9 +90,21 @@ export function Sidebar({ role, counts, patientName, inPatient, open, collapsed,
   const location = useLocation();
   const tab = new URLSearchParams(location.search).get("tab");
 
-  const groups = NAV_GROUPS
+  const visible = NAV_GROUPS
     .map((g) => ({ ...g, items: g.items.filter((i) => canSee(role, i.id)) }))
     .filter((g) => g.items.length);
+  const isAdmin = role === "admin";
+  const groups: NavGroup[] = isAdmin
+    ? ADMIN_NAV.map((g): NavGroup => ({
+      id: `admin-${g.title}`, title: g.title, scope: "hospital",
+      items: g.items.flatMap(({ id, label }) => {
+        const item = ALL_ITEMS.find((i) => i.id === id);
+        return item && canSee(role, id) ? [{ ...item, label: label || item.label }] : [];
+      }),
+    })).filter((g) => g.items.length)
+      // No clinical groups for the Admin: on a patient page only the read-only record pages show.
+      .concat(visible.filter((g) => g.id === "patient"))
+    : visible;
   const hospital = groups.filter((g) => g.scope === "hospital");
   const patient = groups.filter((g) => g.scope === "patient");
   const patientHome = patient[0]?.items[0];
@@ -140,7 +152,7 @@ export function Sidebar({ role, counts, patientName, inPatient, open, collapsed,
                 </div>
                 {patient.map((g, i) => renderGroup(g, i > 0))}
               </div>
-            ) : patientHome ? (
+            ) : patientHome && !isAdmin ? (
               <div className="hx-nav-group">
                 <div className="hx-nav-title">Patient</div>
                 <Link to={patientHome.to} className="hx-nav-item hx-open-patient" onClick={onClose} title="Open patient record">

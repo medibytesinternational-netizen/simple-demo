@@ -1,4 +1,4 @@
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { get } from "../api";
 import { parseHospitalDateTime } from "../dates";
@@ -9,6 +9,10 @@ import type { F14Dashboard, F14Row } from "../features/f14/types";
 import { useOpenChart } from "../components/openChart";
 import { WARDS } from "../components/wards";
 import { Banner, Disclosure, Skeleton } from "../components/ui";
+import { useCan } from "../session";
+import { RightNow } from "../features/insights/RightNow";
+import { asOf } from "../features/insights/state";
+import type { Overview } from "../features/insights/types";
 
 type Row = F14Row;
 type Referral = { id: string; specialty: string; status: string };
@@ -52,8 +56,18 @@ function patientStatus(row: Row): { tone: "neutral" | "critical" | "warning" | "
   return { tone: "success", text: "Stable" };
 }
 
+/** The Admin (view_insights) gets the Right now band and Pending work; every other role keeps the hospital dashboard as it was. */
 export function DashboardPage() {
+  return <HospitalDashboard admin={useCan("view_insights")} />;
+}
+
+// Pending work for the Admin: the queues that did not move into Right now.
+const PENDING_WORK = ["documents", "referrals", "requests", "discharge", "meds"];
+
+function HospitalDashboard({ admin }: { admin: boolean }) {
   const openChart = useOpenChart();
+  const queryClient = useQueryClient();
+  const overview = useQuery<Overview>({ queryKey: ["insights-overview"], queryFn: () => get("/insights/overview"), enabled: admin });
   const meta = useQuery<Meta>({ queryKey: ["meta"], queryFn: () => get<Meta>("/meta") });
   const dashboard = useQuery<F14Dashboard>({ queryKey: ["hospital-dashboard"], queryFn: () => get("/hospital/dashboard") });
   const alerts = useQuery<{ alerts: Alert[] }>({ queryKey: ["alerts"], queryFn: () => get("/alerts") });
@@ -165,6 +179,12 @@ export function DashboardPage() {
         </div>
         <div className="page-header-actions button-row">
           <Link className="btn" to="/patients">Patient list</Link>
+          {admin ? (
+            <>
+              <button type="button" className="btn" onClick={() => void queryClient.invalidateQueries()}>Refresh</button>
+              {overview.data ? <span className="ins-asof">Data as of {asOf(overview.data.as_of)}</span> : null}
+            </>
+          ) : null}
         </div>
       </header>
 
@@ -173,6 +193,8 @@ export function DashboardPage() {
           The hospital dashboard could not be loaded. {(dashboard.error as Error).message}
         </Banner>
       ) : null}
+
+      {admin ? <RightNow overview={overview} /> : null}
 
       <section className="his-box">
         <h2 className="his-box-title">Needs attention</h2>
@@ -203,12 +225,12 @@ export function DashboardPage() {
 
       <div className="his-dash-cols">
         <section className="his-box">
-          <h2 className="his-box-title">Hospital summary</h2>
+          <h2 className="his-box-title">{admin ? "Pending work" : "Hospital summary"}</h2>
           {summary ? (
             <table className="table">
               <thead><tr><th>Item</th><th className="right">Count</th><th>Note</th></tr></thead>
               <tbody>
-                {counts.map((c) => (
+                {(admin ? counts.filter((c) => PENDING_WORK.includes(c.key)) : counts).map((c) => (
                   <tr key={c.key}>
                     <td>{c.to ? <Link to={c.to}>{c.label}</Link> : c.label}</td>
                     <td className={`right strong ${c.tone && c.value ? `his-tone-${c.tone}` : ""}`}>{c.value}</td>
@@ -240,7 +262,7 @@ export function DashboardPage() {
         </section>
       </div>
 
-      <section className="his-box">
+      {admin ? null : <section className="his-box">
         <h2 className="his-box-title">Patients</h2>
         {dashboard.isLoading ? <Skeleton variant="rows" count={5} /> : patients.length ? (
           <table className="table">
@@ -267,10 +289,10 @@ export function DashboardPage() {
             </tbody>
           </table>
         ) : <p className="his-box-empty">No patients on record.</p>}
-      </section>
+      </section>}
 
-      {/* F14 alert quality: live backend only (not in the preview fixtures). */}
-      {DEMO_MODE ? null : (
+      {/* F14 alert quality: live backend only (not in the preview fixtures). The Admin sees it under MediBytes Performance. */}
+      {DEMO_MODE || admin ? null : (
         <Disclosure title="Alert quality (optional details)">
           <AlertQualityTable />
         </Disclosure>

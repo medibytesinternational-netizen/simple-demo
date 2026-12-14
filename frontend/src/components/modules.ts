@@ -97,6 +97,28 @@ export const NAV_GROUPS: NavGroup[] = [
       { id: "leakage", label: "Revenue leakage", to: "/revenue?tab=leakage", icon: "leakage", hint: "Documented care compared with the bill", match: tabIs("/revenue", "leakage") },
     ],
   },
+  {
+    // Admin tabs; listed last so /revenue keeps its Claim review / Revenue leakage titles.
+    id: "insights",
+    title: "Admin",
+    scope: "hospital",
+    items: [
+      { id: "activity", label: "Hospital Activity", to: "/activity", icon: "chart", hint: "Admissions, discharges and signed notes over a period, against the period before", match: (p) => p === "/activity", keywords: ["period", "trend", "comparison", "wards", "beds"] },
+      { id: "staff", label: "Doctors & Staff", to: "/staff", icon: "patients", hint: "Each doctor's and nurse's patients, open tasks and notes waiting", match: (p) => p === "/staff", keywords: ["doctors", "nurses", "workload"] },
+      { id: "performance", label: "MediBytes Performance", to: "/performance", icon: "overview", hint: "Notes approved or corrected, report values corrected, alert usefulness", match: (p) => p === "/performance", keywords: ["approval", "correction", "alerts"] },
+      { id: "credits", label: "Credits & Usage", to: "/credits", icon: "billing", hint: "Credits left, usage per feature and buying a pack", match: (p) => p === "/credits", keywords: ["credits", "usage", "buy"] },
+      { id: "billing", label: "Billing", to: "/revenue?tab=claim", icon: "billing", hint: "Claim review and revenue leakage for the open patient", match: (p) => p === "/revenue", keywords: ["claim", "leakage", "bill"] },
+    ],
+  },
+];
+
+/** The Admin's sidebar: its own groups and names. The clinical groups are not shown; patients open from Patients. */
+export const ADMIN_NAV: { title: string; items: { id: string; label?: string }[] }[] = [
+  { title: "Overview", items: [{ id: "dashboard" }, { id: "activity" }] },
+  { title: "People", items: [{ id: "patients", label: "Patients" }, { id: "staff" }, { id: "new-patient", label: "New Patient" }] },
+  { title: "MediBytes", items: [{ id: "performance" }, { id: "credits" }] },
+  { title: "Operations", items: [{ id: "billing" }] },
+  { title: "Admin", items: [{ id: "audit", label: "Audit Logs" }] },
 ];
 
 export const ALL_ITEMS = NAV_GROUPS.flatMap((g) => g.items.map((item) => ({ ...item, group: g.title })));
