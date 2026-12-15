@@ -1,5 +1,5 @@
-"""New patient flow: the Admin registers (with old reports to pre-fill the form); a doctor then records
-the consultation, all on the patient's own timeline.
+"""New patient flow: the Admin registers, can record the consultation (with consent) and upload old reports
+to pre-fill the form; a senior doctor signs the OPD note. All on the patient's own timeline.
 
 The signed OPD note is stored as a document that the timeline can open and print.
 """
@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from .helpers import ADMIN, ASTHMA, JUNIOR, NURSE as NURSE_ID, SENIOR, acting_as, text_pdf, user
+from .helpers import ADMIN, ASTHMA, FakeMediBytesHTTP, JUNIOR, NURSE as NURSE_ID, SENIOR, acting_as, text_pdf, user
 
 NURSE = user(NURSE_ID)
 LAB = ["CITY LAB REPORT", "Collected: 03 Sep 2026 07:40", "Creatinine 1.0 mg/dL (0.7-1.3)", "Potassium 4.1 mmol/L (3.5-5.1)"]
@@ -245,6 +245,81 @@ def test_the_document_type_is_worked_out_when_not_given(client):
         assert dc["doc_type"] == "discharge_summary"
         assert dc["fields"]["name"]["value"] == "Ramesh Kumar" and dc["fields"]["problems"]["value"] == ["Pneumonia"]
         assert client.post("/api/patients", json={**NEW, "intake_ids": ["itk_000000000000"]}).status_code == 404
+
+
+def test_intake_recording_is_sorted_into_sections_and_becomes_an_opd_draft_after_registration(client, monkeypatch):
+    client.headers["X-User-Id"] = ADMIN  # recording at registration is Admin work
+    fake = FakeMediBytesHTTP().install(monkeypatch)
+    refused = client.post("/api/intake/audio", files={"file": ("visit.webm", b"abc", "audio/webm")})
+    assert refused.status_code == 403  # consent first
+    sent = client.post("/api/intake/audio", files={"file": ("visit.webm", b"abc", "audio/webm")}, data={"consent": "true"})
+    assert sent.status_code == 200, sent.text
+    intake_id = sent.json()["intake_id"]
+    # Registering before the recording is read is refused.
+    assert client.post("/api/patients", json={**NEW, "intake_ids": [intake_id]}).status_code == 409
+
+    fake.set_success(next(iter(fake.jobs)), "My name is Arjun Menon. I am 45 years old. Cough for two weeks. Denies fever. Chest clear. Review in four weeks.")
+    status = client.get(f"/api/intake/{intake_id}").json()
+    assert status["status"] == "ready"
+    # What the patient said about themselves pre-fills the form; the rest is sorted into the OPD sections.
+    assert status["fields"]["name"]["value"] == "Arjun Menon" and status["fields"]["age"]["value"] == 45
+    assert status["preview"]["format"] == "opd_v2"
+    assert any("Cough for two weeks." in item["text"] for item in status["preview"]["chief_complaints"])
+    assert status["needs_review"] == [{"section": "present_illness", "text": "Denies fever."}]
+
+    reg = client.post("/api/patients", json={
+        "name": "Arjun Menon", "age": 45, "sex": "Male", "allergies": ["penicillin"], "intake_ids": [intake_id],
+    })
+    assert reg.status_code == 200, reg.text
+    reg = reg.json()
+    pid = reg["patient"]["id"]
+    drafts = client.get("/api/drafts?feature=F1", headers=_as(pid)).json()["drafts"]
+    assert [d["id"] for d in drafts] == [reg["attached"][0]["draft_id"]]
+    assert drafts[0]["status"] == "draft_ready"  # still needs the doctor's review and signature
+    assert drafts[0]["content"]["needs_review"] == status["needs_review"]
+    types = {e["type"] for e in _timeline(client, pid)}
+    assert {"registration", "consent"} <= types and "consult_note" not in types
+    # Signing the OPD note stays with the senior doctor.
+    signed = client.post(f"/api/drafts/{drafts[0]['id']}/approve", json={}, headers={**_as(pid), **user(SENIOR)})
+    assert signed.status_code == 200, signed.text
+    assert signed.json()["event"]["document_id"]
+
+
+def test_an_intake_recording_keeps_patient_keys_real_in_the_clinical_schema(client, monkeypatch):
+    """Before registration the job has no patient: patient_id NULL and an intake_captures row, never a
+    placeholder id the patients foreign key would refuse. Removing the patient removes both."""
+    client.headers["X-User-Id"] = ADMIN  # recording at registration is Admin work
+    from sqlalchemy import text
+
+    from app.config import settings
+    from app.db import SessionLocal
+    from app.seed import purge_patients_except
+
+    if not settings.clinical_pg_schema:
+        pytest.skip("clinical PostgreSQL schema only")
+    fake = FakeMediBytesHTTP().install(monkeypatch)
+    sent = client.post("/api/intake/audio", files={"file": ("visit.webm", b"abc", "audio/webm")}, data={"consent": "true"})
+    assert sent.status_code == 200, sent.text
+    intake_id = sent.json()["intake_id"]
+    fake.set_success(next(iter(fake.jobs)), "My name is Arjun Menon. I am 45 years old. Cough for two weeks.")
+    assert client.get(f"/api/intake/{intake_id}").json()["status"] == "ready"
+    job_sql = text("SELECT patient_id, encounter_id FROM transcription_jobs WHERE intake_id = :id")
+    capture_sql = text("SELECT patient_id, status, path, consent_by FROM intake_captures WHERE id = :id")
+    with SessionLocal() as db:
+        assert tuple(db.execute(job_sql, {"id": intake_id}).one()) == (None, None)
+        patient_id, status, path, consent_by = db.execute(capture_sql, {"id": intake_id}).one()
+        assert (patient_id, status, consent_by) == (None, "pending", "Dr. Meera Shah")
+        assert path.startswith(f"intake/{intake_id}/")  # relative to UPLOADS_DIR
+
+    reg = client.post("/api/patients", json={"name": "Arjun Menon", "age": 45, "sex": "Male", "no_known_allergies": True,
+                                             "intake_ids": [intake_id]})
+    assert reg.status_code == 200, reg.text
+    pid = reg.json()["patient"]["id"]
+    with SessionLocal() as db:
+        assert tuple(db.execute(capture_sql, {"id": intake_id}).one())[:2] == (pid, "used")
+        assert purge_patients_except(db, {"pat_ravi"}) == [pid]
+        assert db.execute(capture_sql, {"id": intake_id}).first() is None
+        assert db.execute(job_sql, {"id": intake_id}).first() is None
 
 
 def test_a_signed_note_can_be_edited_and_resigned_which_updates_the_timeline(client):

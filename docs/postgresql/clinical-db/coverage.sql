@@ -80,10 +80,9 @@ SELECT pg_temp.expect('recording consent                          -> consent_fac
 SELECT pg_temp.expect('F8 radiology and outside discharge summaries -> notes with one claim per field read',
   NOT EXISTS (SELECT 1 FROM notes n WHERE n.note_type = 'document_review'
               AND NOT EXISTS (SELECT 1 FROM note_claims c WHERE (c.tenant_id, c.note_event_id) = (n.tenant_id, n.event_id))));
--- Recording before registration (POST /intake/audio) was removed with the role-permissions split, so
--- the tests no longer write an intake-owned job; schema.sql still allows one (patient or intake capture).
-SELECT pg_temp.expect('no transcription job is stored against a fake intake:<id> patient id',
-  NOT EXISTS (SELECT 1 FROM transcription_jobs WHERE patient_id LIKE 'intake:%'));
+SELECT pg_temp.expect('a recording made before registration is stored against its intake capture, not a fake patient id',
+  EXISTS (SELECT 1 FROM transcription_jobs WHERE patient_id IS NULL AND intake_id IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM transcription_jobs WHERE patient_id LIKE 'intake:%'));
 
 \echo '── every rule and discharge view runs over all tenants'
 SELECT (SELECT count(*) FROM rule_results) AS rule_rows, (SELECT count(*) FROM discharge_pending) AS pending,

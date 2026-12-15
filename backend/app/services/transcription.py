@@ -49,6 +49,13 @@ def get_job(db: Session, audio_id: str, patient: Patient, encounter: Encounter) 
     return job
 
 
+def get_intake_job(db: Session, intake_id: str) -> TranscriptionJob:
+    job = db.scalars(select(TranscriptionJob).where(TranscriptionJob.intake_id == intake_id)).first()
+    if not job:
+        raise HTTPException(404, "Intake transcription not found")
+    return job
+
+
 def list_jobs(db: Session, patient: Patient, encounter: Encounter) -> list[TranscriptionJob]:
     return list(
         db.scalars(

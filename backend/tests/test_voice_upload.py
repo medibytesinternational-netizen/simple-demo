@@ -442,9 +442,7 @@ def test_voice_screens_share_the_api_upload_path_and_keep_their_feature():
     assert 'feature="F3"' in notes and "feature={tab.feature}" in notes
     assert 'feature="F4"' in _source("features/f04/ProgressNotes.tsx")
     assert 'feature="F11"' in _source("features/f11/ReferralForm.tsx")
-    # Registration is Admin work: the New patient page no longer records the consultation.
-    assert "intakeAudio" not in _source("pages/NewPatient.tsx")
-    assert "<VoiceInput" not in _source("pages/NewPatient.tsx")
+    assert "intakeAudio(audio" in _source("pages/NewPatient.tsx")
     api_source = _source("api.ts")
     assert '`/notes/transcribe?encounter_id=' in api_source
     assert '`/notes/transcriptions/${encodeURIComponent(audioId)}?encounter_id=' in api_source

@@ -274,10 +274,11 @@ def test_admin_home_is_the_dashboard(client):
     assert me["home"] == "/dashboard"
 
 
-def test_registration_has_no_audio_intake(client):
-    """A doctor records the consultation, with consent, on the chart; registration takes documents only."""
+def test_registration_audio_intake_is_admin_only(client):
+    """Recording at registration needs register_patient (Admin); clinical roles record on the chart."""
     files = {"file": ("visit.webm", b"\x1aE\xdf\xa3audio", "audio/webm")}
-    assert client.post("/api/intake/audio", files=files, data={"consent": "true"}, headers=user(ADMIN)).status_code in (404, 405)
+    for staff in (SENIOR, JUNIOR, NURSE):
+        assert client.post("/api/intake/audio", files=files, data={"consent": "true"}, headers=user(staff)).status_code == 403
 
 
 # ------------------------------------------------------------------ discharge sign-off screen
