@@ -24,6 +24,7 @@ from ..models import (
     Alert,
     AuditEntry,
     BillLineItem,
+    ClaimReview,
     CreditEntry,
     Document,
     Draft,
@@ -950,6 +951,30 @@ def doctors(d: Data, w: Window, user_id: str | None) -> dict[str, Any]:
             "notes_signed": [d.record(i) for i in signed],
         }
     return out
+
+
+# ---------------------------------------------------------------------------- claims
+DEDUCTIONS_REASON = ("Not recorded: the app keeps no insurer settlement or deduction amounts, "
+                     "so revenue lost to claim deductions cannot be counted.")
+
+
+def claims(d: Data, w: Window) -> dict[str, Any]:
+    """Claim review packs prepared per day (claim_reviews). Deductions have no source data, so they stay None."""
+    times = [r.prepared_at or r.created_at for r in d.db.scalars(select(ClaimReview))]
+
+    def count(start: datetime, end: datetime) -> int:
+        return sum(1 for at in times if _within(at, start, end))
+
+    series = []
+    for day in w.days:
+        start, end = _day_bounds(day, w.end)
+        prev_day = day - w.shift
+        p_start, p_end = _day_bounds(prev_day, w.prev_end)
+        series.append({"day": day.isoformat(), "current": count(start, end), "previous_day": prev_day.isoformat(),
+                       "previous": count(p_start, p_end)})
+    current, previous = count(w.start, w.end), count(w.prev_start, w.prev_end)
+    return {"claims": current, "claims_previous": previous, **_change(current, previous), "series": series,
+            "deductions": None, "deductions_reason": DEDUCTIONS_REASON}
 
 
 # ---------------------------------------------------------------------------- credits

@@ -69,6 +69,8 @@ export const REVIEW_PAGE: Record<string, string> = {
 // Chart metrics whose day records come from another list.
 export const RECORDS_FOR: Record<string, string> = { on_time_rate: "tasks_completed", alert_resolution_hours: "alerts_resolved" };
 
+// Billing pages name their patient in the address (Admin Billing has no fallback patient).
+const withPatient = (path: string, id: string) => (path.startsWith("/revenue") ? `${path}&patient=${encodeURIComponent(id)}` : path);
 const dash = (value: ReactNode) => (value === null || value === undefined || value === "" ? <span className="muted">—</span> : value);
 const list = (items?: string[], tone = "") => (items?.length
   ? <ul className={`ins-cell-list ${tone}`}>{items.map((item) => <li key={item}>{item}</li>)}</ul>
@@ -117,7 +119,7 @@ function columnSet(info: KindInfo): Record<string, Column<InsightRecord>> {
 }
 
 /** The records behind a number: ward filter, Load more, and the way to each patient. */
-export function RecordDrawer({ kind, period, ward: pageWard, visit, day, days, rule, wards, onClose, onDay, onTrend, demoBill }: {
+export function RecordDrawer({ kind, period, ward: pageWard, visit, day, days, rule, wards, onClose, onDay, onTrend, demoBill, hideDetail }: {
   kind: string;
   period: Period;
   ward?: string;
@@ -131,6 +133,8 @@ export function RecordDrawer({ kind, period, ward: pageWard, visit, day, days, r
   onDay?: (day: string) => void;
   onTrend?: () => void;
   demoBill?: boolean;
+  /** Leave out the Detail column (MediBytes Performance Safety: no rule names). */
+  hideDetail?: boolean;
 }) {
   const info = KINDS[kind] || { title: kind, what: "Record", detail: "Detail", at: "When" };
   const [ward, setWard] = useState(pageWard || "");
@@ -155,14 +159,14 @@ export function RecordDrawer({ kind, period, ward: pageWard, visit, day, days, r
     return (
       <span className="button-row ins-row-actions">
         <button type="button" className="btn btn-sm" onClick={() => openChart(r.patient_id!)}>Open patient</button>
-        {info.to ? <button type="button" className="btn btn-sm" onClick={() => openChart(r.patient_id!, info.to!.path)}>{info.to.label}</button> : null}
+        {info.to ? <button type="button" className="btn btn-sm" onClick={() => openChart(r.patient_id!, withPatient(info.to!.path, r.patient_id!))}>{info.to.label}</button> : null}
         {r.feature && REVIEW_PAGE[r.feature] ? <button type="button" className="btn btn-sm" onClick={() => openChart(r.patient_id!, REVIEW_PAGE[r.feature!])}>Open to review</button> : null}
       </span>
     );
   };
 
   const set = columnSet(info);
-  const keys = info.cols || ["patient", "place", "title", "detail", "at", ...(info.by ? ["by"] : [])];
+  const keys = (info.cols || ["patient", "place", "title", "detail", "at", ...(info.by ? ["by"] : [])]).filter((key) => !hideDetail || key !== "detail");
   const columns: Column<InsightRecord>[] = [
     ...keys.map((key) => set[key]),
     { key: "open", header: "", align: "right" as const, className: "nowrap", cell: actions },

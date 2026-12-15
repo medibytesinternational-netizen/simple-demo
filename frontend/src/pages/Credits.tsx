@@ -90,32 +90,20 @@ export function CreditsPage() {
         </SectionState>
       </section>
 
-      <div className="his-dash-cols">
-        <section className="his-box ins-section">
-          <h2 className="his-box-title">Used per operation</h2>
-          <SectionState loading={usage.isLoading} error={usage.error} onRetry={() => void usage.refetch()}
-            empty={!data?.by_operation.length} emptyText="No credits used in this period.">
-            <table className="table">
-              <thead><tr><th>Operation</th><th>Feature</th><th className="right">Times</th><th className="right">Credits</th></tr></thead>
-              <tbody>
-                {data?.by_operation.map((row) => (
-                  <tr key={row.operation}><td>{row.label}</td><td>{row.feature_label || "—"}</td><td className="right">{row.count}</td><td className="right strong">{row.credits}</td></tr>
-                ))}
-              </tbody>
-            </table>
-          </SectionState>
-        </section>
-        <section className="his-box ins-section">
-          <h2 className="his-box-title">Credits per operation</h2>
-          <SectionState loading={usage.isLoading} error={usage.error} onRetry={() => void usage.refetch()}>
-            <table className="table">
-              <thead><tr><th>Operation</th><th className="right">Credits each</th></tr></thead>
-              <tbody>{data?.schedule.map((row) => <tr key={row.operation}><td>{row.label}</td><td className="right">{row.credits}</td></tr>)}</tbody>
-            </table>
-            <ul className="ins-notes">{data?.notes.map((note) => <li key={note}>{note}</li>)}</ul>
-          </SectionState>
-        </section>
-      </div>
+      <section className="his-box ins-section">
+        <h2 className="his-box-title">Used per operation</h2>
+        <SectionState loading={usage.isLoading} error={usage.error} onRetry={() => void usage.refetch()}
+          empty={!data?.by_operation.length} emptyText="No credits used in this period.">
+          <table className="table">
+            <thead><tr><th>Operation</th><th>Feature</th><th className="right">Times</th><th className="right">Credits</th></tr></thead>
+            <tbody>
+              {data?.by_operation.map((row) => (
+                <tr key={row.operation}><td>{row.label}</td><td>{row.feature_label || "—"}</td><td className="right">{row.count}</td><td className="right strong">{row.credits}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </SectionState>
+      </section>
 
       <section className="his-box ins-section">
         <h2 className="his-box-title">Daily usage</h2>

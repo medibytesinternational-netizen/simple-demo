@@ -13,13 +13,13 @@ from datetime import datetime, time, timedelta
 import pytest
 
 from app.db import SessionLocal, utcnow
-from app.models import Alert, AuditEntry, CreditEntry, Document, Draft, Encounter, Patient, Task, TimelineEvent
+from app.models import Alert, AuditEntry, ClaimReview, CreditEntry, Document, Draft, Encounter, Patient, Task, TimelineEvent
 from app.models_ext.s17_integration import IntegrationSync, OutboundMessage
 from app.services import insights
 
 from .helpers import ADMIN, JUNIOR, NURSE, SENIOR, user
 
-ENDPOINTS = ["overview", "comparison", "records?kind=admissions", "doctors", "performance", "credits", "health"]
+ENDPOINTS = ["overview", "comparison", "records?kind=admissions", "doctors", "performance", "credits", "health", "claims"]
 T, U = "Ward T", "Ward U"
 KIRAN, ARJUN = "Dr. Kiran Patel", "Dr. Arjun Rao"
 
@@ -471,3 +471,21 @@ def test_credit_usage_by_operation_day_and_history(world):
     assert {"crd_ins_1", "crd_ins_2"} <= {row["id"] for row in body["history"]}
     assert "crd_ins_3" not in {row["id"] for row in body["history"]}  # previous period
     assert body["packs"] == [5000, 15000, 50000] and body["notes"]
+
+
+# --------------------------------------------------------------------------- claims
+def test_claims_count_prepared_reviews_by_period_and_report_deductions_as_not_recorded(fresh):
+    now = utcnow()
+    with SessionLocal() as db:
+        db.add_all([
+            ClaimReview(id="clm_ins_1", patient_id="pat_ravi", status="ready", prepared_at=now - timedelta(hours=1), created_at=now - timedelta(hours=1)),
+            ClaimReview(id="clm_ins_2", patient_id="pat_ravi", status="ready", prepared_at=now - timedelta(days=3), created_at=now - timedelta(days=3)),
+            ClaimReview(id="clm_ins_3", patient_id="pat_ravi", status="ready", prepared_at=now - timedelta(days=10), created_at=now - timedelta(days=10)),
+        ])
+        db.commit()
+    week = _get(fresh, "claims", period="7d")
+    assert week["claims"] == 2 and week["claims_previous"] == 1
+    assert sum(point["current"] for point in week["series"]) == 2 and len(week["series"]) == 7
+    assert _get(fresh, "claims", period="30d")["claims"] == 3
+    # No insurer settlement data exists, so no deduction figure is made up.
+    assert week["deductions"] is None and "Not recorded" in week["deductions_reason"]

@@ -109,3 +109,10 @@ def credit_usage(period: Period = insights.DEFAULT_PERIOD, db: Session = Depends
     d = insights.Data(db)
     w = insights.period_window(d, period)
     return {"as_of": d.now.isoformat(), "window": w.as_dict(), **insights.credit_usage(d, w)}
+
+
+@router.get("/claims")
+def claim_counts(period: Period = insights.DEFAULT_PERIOD, db: Session = Depends(get_db)):
+    d = insights.Data(db)
+    w = insights.period_window(d, period)
+    return {"as_of": d.now.isoformat(), "window": w.as_dict(), **insights.claims(d, w)}

@@ -30,6 +30,8 @@ export function PatientsPage() {
   const [criticalOnly, setCriticalOnly] = useState(false);
   // Admin only: filter by the doctor or nurse working with the patient (open tasks and notes in the current stay).
   const byStaff = useCan("view_insights");
+  // Billing opens that row's patient on the Billing page, which names the patient.
+  const canBill = useCan("revenue_work");
   const staff = useQuery<Doctors>({ queryKey: ["insights-doctors", "7d"], queryFn: () => get("/insights/doctors"), enabled: byStaff });
   const [doctor, setDoctor] = useState("all");
   const doctorRow = staff.data?.staff.find((s) => s.id === doctor);
@@ -101,9 +103,14 @@ export function PatientsPage() {
   const statusPill = (r: DirectoryRow) => <Pill tone={r.status === "active" ? "success" : "neutral"}>{STATUS_LABEL[r.status] || r.status}</Pill>;
   const recordActions = (r: DirectoryRow) => (
     <>
-      <button type="button" className="dk-btn dk-btn-outline dk-btn-sm" onClick={(e) => { e.stopPropagation(); setSelectedId(r.id); }} aria-label={`View details for ${r.name}`}>Details</button>
+      <button type="button" className="dk-btn dk-btn-outline dk-btn-sm" onClick={(e) => { e.stopPropagation(); setSelectedId(r.id); }} aria-label={`View profile for ${r.name}`}>Profile</button>
       {r.chartAvailable ? (
         <button type="button" className="dk-btn dk-btn-primary dk-btn-sm" onClick={(e) => { e.stopPropagation(); openChart(r.id); }} aria-label={`Open patient dashboard for ${r.name}`}>Open patient</button>
+      ) : null}
+      {canBill ? (
+        <button type="button" className="dk-btn dk-btn-outline dk-btn-sm" disabled={!r.chartAvailable}
+          title={r.chartAvailable ? undefined : "No billing record is available for this patient"}
+          onClick={(e) => { e.stopPropagation(); openChart(r.id, `/revenue?tab=claim&patient=${encodeURIComponent(r.id)}`); }} aria-label={`Billing for ${r.name}`}>Billing</button>
       ) : null}
     </>
   );
@@ -117,7 +124,7 @@ export function PatientsPage() {
           <div className="pt-who">
             <span className={`dk-item-icon ${r.criticalAlerts ? "tone-critical" : r.status !== "active" ? "tone-muted" : ""}`} aria-hidden="true">{initials(r.name)}</span>
             <span>
-              <div className="cell-strong nowrap">{r.name} {r.source === "preview" ? <Pill tone="warning">preview</Pill> : null}</div>
+              <div className="cell-strong nowrap"><button type="button" className="ins-link" onClick={(e) => { e.stopPropagation(); setSelectedId(r.id); }} aria-label={`Open profile for ${r.name}`}>{r.name}</button> {r.source === "preview" ? <Pill tone="warning">preview</Pill> : null}</div>
               <div className="cell-sub">{r.mrn}</div>
             </span>
           </div>
@@ -293,7 +300,7 @@ export function PatientsPage() {
                 <div className="pt-card-head">
                   <span className={`dk-item-icon ${r.criticalAlerts ? "tone-critical" : r.status !== "active" ? "tone-muted" : ""}`} aria-hidden="true">{initials(r.name)}</span>
                   <div className="pt-card-id">
-                    <div className="cell-strong">{r.name} {r.source === "preview" ? <Pill tone="warning">preview</Pill> : null}</div>
+                    <div className="cell-strong"><button type="button" className="ins-link" onClick={() => setSelectedId(r.id)} aria-label={`Open profile for ${r.name}`}>{r.name}</button> {r.source === "preview" ? <Pill tone="warning">preview</Pill> : null}</div>
                     <div className="cell-sub">{r.mrn} · {r.age ?? "n/a"} {r.sex.slice(0, 1)}</div>
                   </div>
                 </div>

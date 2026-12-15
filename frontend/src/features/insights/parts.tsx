@@ -143,13 +143,15 @@ export function Basis({ basis }: { basis: "measured" | "derived" }) {
 }
 
 /** Period, ward and visit-type filters, Reset, the dates compared, Refresh and the "Data as of" time. */
-export function FilterBar({ wards, visits, asOfTime, onRefresh, refreshing, periodOnly, allTime, window: w }: {
+export function FilterBar({ wards, visits, asOfTime, onRefresh, refreshing, periodOnly, noPeriod, allTime, window: w }: {
   wards?: string[];
   visits?: string[];
   asOfTime?: string;
   onRefresh: () => void;
   refreshing?: boolean;
   periodOnly?: boolean;
+  /** No filters at all, only Refresh and the as-of time (Doctors & Staff). */
+  noPeriod?: boolean;
   /** Offer All time (Hospital Activity and MediBytes Performance). */
   allTime?: boolean;
   window?: InsightWindow;
@@ -159,6 +161,7 @@ export function FilterBar({ wards, visits, asOfTime, onRefresh, refreshing, peri
   return (
     <div className="ins-toolbar">
       <div className="ins-filters">
+        {noPeriod ? null : <>
         {/* Below 600 px the period buttons become this dropdown (styles/insights.css). */}
         <label className="ins-select ins-period-select">
           <span>Period</span>
@@ -196,6 +199,7 @@ export function FilterBar({ wards, visits, asOfTime, onRefresh, refreshing, peri
             Ward: {p.ward}<span className="chip-x" aria-hidden="true"><Icon name="close" size={12} /></span>
           </button>
         ) : null}
+        </>}
       </div>
       <div className="ins-toolbar-end">
         {w ? <span className="ins-range">{windowText(w)}</span> : null}

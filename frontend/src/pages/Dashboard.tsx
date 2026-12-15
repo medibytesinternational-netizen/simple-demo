@@ -182,6 +182,7 @@ function HospitalDashboard({ admin }: { admin: boolean }) {
           <Link className="btn" to="/patients">Patient list</Link>
           {admin ? (
             <>
+              <Link className="btn" to="/credits">Credits</Link>
               <button type="button" className="btn" onClick={() => void queryClient.invalidateQueries()} disabled={overview.isFetching}>
                 <Icon name="refresh" size={14} /> {overview.isFetching ? "Refreshing…" : "Refresh"}
               </button>
@@ -197,9 +198,11 @@ function HospitalDashboard({ admin }: { admin: boolean }) {
         </Banner>
       ) : null}
 
-      {admin ? <RightNow overview={overview} /> : null}
+      {/* Revenue at risk sits on Billing: with demo bill data it is one patient's bill, not a hospital figure. */}
+      {admin ? <RightNow overview={overview} hide={["revenue_at_risk"]} /> : null}
 
-      <section className="his-box">
+      {/* The Admin dashboard has no Needs attention list (team lead, 15 Dec); other roles keep it. */}
+      {admin ? null : <section className="his-box">
         <h2 className="his-box-title">Needs attention</h2>
         {dashboard.isLoading || (data && detailsLoading && !attention.length) ? <Skeleton variant="rows" count={3} /> : attention.length ? (
           <table className="table">
@@ -224,7 +227,7 @@ function HospitalDashboard({ admin }: { admin: boolean }) {
             </tbody>
           </table>
         ) : <p className="his-box-empty">Nothing needs attention right now.</p>}
-      </section>
+      </section>}
 
       <div className="his-dash-cols">
         <section className="his-box">

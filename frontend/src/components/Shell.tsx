@@ -93,7 +93,9 @@ export function Shell() {
   const documents = state.data?.documents.filter((d) => AWAITING_REVIEW.has(d.ocr_status)).length || 0;
   const labs = state.data?.unreviewed_labs.length || 0;
   const counts = { alerts: openAlerts, overdue, documents, labs };
-  const inPatient = isPatientRoute(location.pathname);
+  // Admin's Billing without a chosen patient is the hospital overview: no patient bar.
+  const billingOverview = role === "admin" && location.pathname === "/revenue" && !new URLSearchParams(location.search).get("patient");
+  const inPatient = isPatientRoute(location.pathname) && !billingOverview;
   const allowed = !active || canSee(role, active.id);
   const userId = session.user() || DEFAULT_STAFF_ID;
 

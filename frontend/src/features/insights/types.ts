@@ -228,3 +228,17 @@ export type CreditUsage = {
   history_since: string | null;
   notes: string[];
 };
+
+/** /insights/claims: claim review packs prepared per day. Deductions are not recorded, so always null with a reason. */
+export type ClaimCounts = {
+  as_of: string;
+  window: InsightWindow;
+  claims: number;
+  claims_previous: number;
+  change: number | null;
+  change_pct: number | null;
+  no_previous: boolean;
+  series: SeriesPoint[];
+  deductions: number | null;
+  deductions_reason: string;
+};

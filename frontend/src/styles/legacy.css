@@ -128,6 +128,9 @@ body { font-size: var(--fs-md); line-height: 1.4; }
 .modal, .drawer { border-radius: 0 !important; border: 1px solid var(--his-navy); }
 .modal-head, .drawer-head { background: var(--his-navy); color: #fff; padding: 6px 10px; }
 .modal-head *, .drawer-head * { color: #fff; }
+/* .content h2 (navy) would otherwise hide drawer titles on the navy header; the avatar keeps its own colours. */
+.content .drawer-head .drawer-title { color: #fff; }
+.drawer-head .avatar-soft { color: var(--his-navy); }
 
 /* Page-level styles hard-code soft radii and shadows; flatten them inside the work area.
    Round markers (dots, avatars, spinners, step numbers) keep their shape. */

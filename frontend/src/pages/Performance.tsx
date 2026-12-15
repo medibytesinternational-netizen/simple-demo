@@ -2,13 +2,17 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { get } from "../api";
 import { PageHeader } from "../components/PageHeader";
-import { Disclosure } from "../components/ui";
-import { AlertQualityTable } from "../features/f14/AlertQualityTable";
 import { KINDS, RecordDrawer } from "../features/insights/RecordDrawer";
 import { Basis, FilterBar, SectionState } from "../features/insights/parts";
 import { formatValue, query, useInsightParams } from "../features/insights/state";
 import { formatHospitalDate } from "../dates";
 import type { Performance } from "../features/insights/types";
+
+type SafetyRule = Performance["safety"]["rules"][number];
+const sum = (rows: SafetyRule[], key: "raised" | "dismissed" | "false_positive") => rows.reduce((total, row) => total + row[key], 0);
+
+// The Safety section shows no rule names, in its totals or in the alert lists behind them.
+const SAFETY_KINDS = ["contradictions", "alerts_raised", "alerts_dismissed", "alerts_false_positive"];
 
 /** MediBytes Performance: how often MediBytes output is approved, corrected or dismissed. Never called "accuracy". */
 export function PerformancePage() {
@@ -95,37 +99,21 @@ export function PerformancePage() {
         <SectionState loading={perf.isLoading} error={perf.error} onRetry={() => void perf.refetch()}>
           {data ? (
             <>
+              {/* Totals only: the rule-by-rule lists are not shown here (the rules and their checks are unchanged). */}
               <div className="ins-cards">
-                {stat("Allergy conflicts found", n(data.safety.contradictions, "contradictions", "Allergy conflicts"), "measured",
-                  data.safety.contradiction_rules.map((r) => `${r.rule_id}: ${r.label}`).join(" · "))}
+                {stat("Allergy conflicts found", n(data.safety.contradictions, "contradictions", "Allergy conflicts"), "measured")}
+                {stat("Alerts raised", n(sum(data.safety.rules, "raised"), "alerts_raised", "Alerts raised"), "measured")}
+                {stat("Alerts dismissed", n(sum(data.safety.rules, "dismissed"), "alerts_dismissed", "Alerts dismissed"), "measured")}
+                {stat("Dismissed as false positive", n(sum(data.safety.rules, "false_positive"), "alerts_false_positive", "Dismissed as false positive"), "measured")}
               </div>
-              <table className="table">
-                <caption className="sr-only">Alerts raised in this period, by rule</caption>
-                <thead><tr><th>Rule</th><th className="right">Raised</th><th className="right">Dismissed</th><th className="right">False positive</th><th className="right">False-positive rate <Basis basis="derived" /></th></tr></thead>
-                <tbody>
-                  {data.safety.rules.map((r) => (
-                    <tr key={r.rule_id}>
-                      <td><span className="mono">{r.rule_id}</span> {r.label}</td>
-                      <td className="right">{n(r.raised, "alerts_raised", `${r.rule_id} raised`, r.rule_id)}</td>
-                      <td className="right">{n(r.dismissed, "alerts_dismissed", `${r.rule_id} dismissed`, r.rule_id)}</td>
-                      <td className="right">{n(r.false_positive, "alerts_false_positive", `${r.rule_id} false positive`, r.rule_id)}</td>
-                      <td className="right">{formatValue(r.false_positive_rate, "%")}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <p className="ins-foot">False-positive rate: dismissals marked false positive ÷ dismissals given a reason category, for alerts raised in this period.</p>
             </>
           ) : null}
         </SectionState>
-        <Disclosure title="Alert quality, all time (every patient)">
-          <AlertQualityTable />
-        </Disclosure>
       </section>
 
       {p.panel && KINDS[p.panel] ? (
         <RecordDrawer kind={p.panel} period={p.period} ward={p.ward} visit={p.visit} rule={p.rule || undefined}
-          wards={data?.filters.wards} onClose={p.close} />
+          wards={data?.filters.wards} onClose={p.close} hideDetail={SAFETY_KINDS.includes(p.panel)} />
       ) : null}
     </div>
   );

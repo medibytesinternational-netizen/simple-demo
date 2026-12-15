@@ -21,7 +21,7 @@ const LIVE = { refetchInterval: 30_000, refetchOnWindowFocus: true } as const;
 const ATTENTION_LIMIT = 5;
 const MEDS_LIMIT = 6;
 
-const VITALS: { key: string; label: string; unit: string }[] = [
+export const VITALS: { key: string; label: string; unit: string }[] = [
   { key: "temperature_c", label: "Temp", unit: "°C" },
   { key: "heart_rate", label: "Pulse", unit: "/min" },
   { key: "bp", label: "BP", unit: "mmHg" },
@@ -36,7 +36,7 @@ function when(value?: string | null) {
   return formatHospitalDateTime(value, "en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }
 
-function vitalValue(payload: Record<string, unknown>, key: string) {
+export function vitalValue(payload: Record<string, unknown>, key: string) {
   if (key === "bp") return payload.systolic != null && payload.diastolic != null ? `${payload.systolic}/${payload.diastolic}` : null;
   return payload[key] != null ? String(payload[key]) : null;
 }
@@ -52,7 +52,7 @@ function gist(value: unknown): string {
   return "";
 }
 
-function firstGist(payload: Record<string, unknown> | undefined, keys: string[]) {
+export function firstGist(payload: Record<string, unknown> | undefined, keys: string[]) {
   for (const key of keys) {
     const text = gist(payload?.[key]);
     if (text && text.toLowerCase() !== "none") return text;
