@@ -63,6 +63,8 @@ export function firstGist(payload: Record<string, unknown> | undefined, keys: st
 const clip = (text: string, max = 110) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
 export function PatientOverviewPage() {
+  const role = currentRole();
+  const canSeeConsult = !!role && canSee(role, "consult");
   const patientId = usePatientId();
   const state = useQuery<AppState>({
     queryKey: ["state", patientId],
@@ -154,7 +156,7 @@ export function PatientOverviewPage() {
           <p className="page-desc">Everything about this patient at a glance. Updates as notes, results and orders are added.</p>
         </div>
         <div className="page-header-actions button-row">
-          {canSee(currentRole(), "consult") ? <Link className="btn btn-primary" to="/notes?tab=consult">Start consultation</Link> : null}
+          {canSeeConsult ? <Link className="btn btn-primary" to="/notes?tab=consult">Start consultation</Link> : null}
           <Link className="btn" to="/timeline">Open chart</Link>
         </div>
       </header>

@@ -11,10 +11,9 @@ import pytest
 from app.db import SessionLocal
 from app.models import Alert, AuditEntry, Patient
 
-from .helpers import generate_note, inject_event, inject_lab
+from .helpers import SYSTEM, generate_note, inject_event, inject_lab
 
 # Running the rules by hand is the hospital system link's job (run_rules); people get them automatically.
-SYSTEM = {"X-System-Id": "sys_hms"}
 DISMISS = {"category": "known_and_accepted", "reason": "Reviewed and accepted by the team"}
 
 

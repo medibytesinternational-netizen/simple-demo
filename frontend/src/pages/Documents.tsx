@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import { get, post } from "../api";
+import { apiObjectUrl, get, post } from "../api";
+import { DEMO_MODE } from "../demo/config";
 import { formatHospitalDate, formatHospitalDateTime } from "../dates";
 import type { DocumentRequest, DocumentSummary, Draft, InvestigationRequest } from "../types";
 import { DraftReview } from "../components/DraftReview";
@@ -44,6 +45,32 @@ const DOC_ICON: Record<string, string> = {
 };
 
 /** Same status colours as before: amber needs a person, green is saved, the rest neutral. */
+/** A stored file as a local URL: an <img> or <iframe> cannot send the session headers the server needs. */
+function useApiFileUrl(url: string | undefined): string | undefined {
+  const [local, setLocal] = useState<string>();
+  useEffect(() => {
+    if (!url || DEMO_MODE) {
+      setLocal(url);
+      return;
+    }
+    let cancelled = false;
+    let objectUrl: string | undefined;
+    setLocal(undefined);
+    apiObjectUrl(url).then(
+      (made) => {
+        if (cancelled) URL.revokeObjectURL(made);
+        else { objectUrl = made; setLocal(made); }
+      },
+      () => { if (!cancelled) setLocal(undefined); },
+    );
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [url]);
+  return local;
+}
+
 function statusTone(status: string): Tone {
   return status === "needs_confirmation" ? "warning" : status === "confirmed" ? "success" : "neutral";
 }
@@ -181,6 +208,7 @@ export function DocumentsPage() {
   const latestRequest = drafts.data?.drafts?.[0];
   const confirmedDocs = documents.data?.documents.filter((item) => ["confirmed", "reviewed"].includes(item.ocr_status)) || [];
   const loadedFields = document.data?.extracted?.fields || [];
+  const scanUrl = useApiFileUrl(document.data?.image_url);
   const confidentCount = loadedFields.filter((field) => field.confidence >= 0.8).length;
   const reqRows = investigations.data?.requests || [];
   const tabItems = [
@@ -226,7 +254,7 @@ export function DocumentsPage() {
                 Upload report
                 <input
                   type="file"
-                  accept="image/*,application/pdf"
+                  accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
                   className="sr-only"
                   disabled={!canUpload}
                   onChange={(event) => {
@@ -285,9 +313,9 @@ export function DocumentsPage() {
             >
               <div className="scan-frame">
                 {document.data.mime === "application/pdf" ? (
-                  <iframe src={document.data.image_url} title="Original PDF report" className="doc-pdf" />
+                  <iframe src={scanUrl} title="Original PDF report" className="doc-pdf" />
                 ) : (
-                  <img src={document.data.image_url} alt="Scanned source document" />
+                  scanUrl ? <img src={scanUrl} alt="Scanned source document" /> : null
                 )}
               </div>
             </Panel>

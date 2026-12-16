@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from .helpers import ADMIN, ASTHMA, FakeMediBytesHTTP, JUNIOR, NURSE as NURSE_ID, SENIOR, acting_as, text_pdf, user
+from .helpers import ADMIN, ASTHMA, FakeMediBytesHTTP, JUNIOR, NURSE as NURSE_ID, SENIOR, acting_as, text_pdf, user, WEBM_AUDIO
 
 NURSE = user(NURSE_ID)
 LAB = ["CITY LAB REPORT", "Collected: 03 Sep 2026 07:40", "Creatinine 1.0 mg/dL (0.7-1.3)", "Potassium 4.1 mmol/L (3.5-5.1)"]
@@ -250,9 +250,9 @@ def test_the_document_type_is_worked_out_when_not_given(client):
 def test_intake_recording_is_sorted_into_sections_and_becomes_an_opd_draft_after_registration(client, monkeypatch):
     client.headers["X-User-Id"] = ADMIN  # recording at registration is Admin work
     fake = FakeMediBytesHTTP().install(monkeypatch)
-    refused = client.post("/api/intake/audio", files={"file": ("visit.webm", b"abc", "audio/webm")})
+    refused = client.post("/api/intake/audio", files={"file": ("visit.webm", WEBM_AUDIO, "audio/webm")})
     assert refused.status_code == 403  # consent first
-    sent = client.post("/api/intake/audio", files={"file": ("visit.webm", b"abc", "audio/webm")}, data={"consent": "true"})
+    sent = client.post("/api/intake/audio", files={"file": ("visit.webm", WEBM_AUDIO, "audio/webm")}, data={"consent": "true"})
     assert sent.status_code == 200, sent.text
     intake_id = sent.json()["intake_id"]
     # Registering before the recording is read is refused.
@@ -298,7 +298,7 @@ def test_an_intake_recording_keeps_patient_keys_real_in_the_clinical_schema(clie
     if not settings.clinical_pg_schema:
         pytest.skip("clinical PostgreSQL schema only")
     fake = FakeMediBytesHTTP().install(monkeypatch)
-    sent = client.post("/api/intake/audio", files={"file": ("visit.webm", b"abc", "audio/webm")}, data={"consent": "true"})
+    sent = client.post("/api/intake/audio", files={"file": ("visit.webm", WEBM_AUDIO, "audio/webm")}, data={"consent": "true"})
     assert sent.status_code == 200, sent.text
     intake_id = sent.json()["intake_id"]
     fake.set_success(next(iter(fake.jobs)), "My name is Arjun Menon. I am 45 years old. Cough for two weeks.")

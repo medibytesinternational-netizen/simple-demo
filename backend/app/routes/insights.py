@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..services import insights
+from ..services.timeline import prefetched
 from ..services.identity import require
 
 router = APIRouter(prefix="/insights", dependencies=[Depends(require("view_insights"))])
@@ -29,13 +30,14 @@ def overview(period: AnyPeriod = insights.DEFAULT_PERIOD, ward: str | None = Non
     d = insights.Data(db)
     w = insights.period_window(d, period)
     ward, visit = _clean(ward), _clean(visit)
-    return {
-        "as_of": d.now.isoformat(),
-        "window": w.as_dict(),
-        "filters": insights.filter_options(d),
-        **insights.right_now(d),
-        "cards": [insights.metric_summary(d, insights.METRIC_BY_KEY[key], w, ward, visit) for key in insights.CARD_METRICS],
-    }
+    with prefetched(db):  # the per-patient billing-gap check reads each stay's events: load them once
+        return {
+            "as_of": d.now.isoformat(),
+            "window": w.as_dict(),
+            "filters": insights.filter_options(d),
+            **insights.right_now(d),
+            "cards": [insights.metric_summary(d, insights.METRIC_BY_KEY[key], w, ward, visit) for key in insights.CARD_METRICS],
+        }
 
 
 @router.get("/comparison")

@@ -3,9 +3,9 @@ from __future__ import annotations
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..repositories.work_items import TaskRepository
 from ..services.timeline import require_open_encounter
 from ..services.identity import require
 from ..services.identity import acting_name, can
@@ -23,8 +23,10 @@ from .common import (
     TaskAssignRequest,
     TaskCreateRequest,
     TaskUpdateRequest,
+    _patient_encounter,
     _state,
     _task_dict,
+    owned_record,
 )
 
 router = APIRouter()
@@ -42,17 +44,10 @@ def tasks_list(
     # Overdue work escalates on its own; reading the board is enough to bring it up to date.
     run_escalations(db)
     db.commit()
-    stmt = select(Task).order_by(Task.created_at.desc())
-    if encounter_id:
-        stmt = stmt.where(Task.encounter_id == encounter_id)
-    else:
-        # The single-patient demo board shows the current encounter only. The
-        # hospital aggregate reads all tasks directly for F14.
-        _, current, _ = _state(db)
-        stmt = stmt.where(Task.encounter_id == current.id)
-    if status:
-        stmt = stmt.where(Task.status == status)
-    rows = [task for task in db.scalars(stmt) if engine.visible_to_actor(task)]
+    # The board shows one consultation of the open patient: the one named (404 if it is not theirs) or the
+    # current one. The hospital aggregate reads all tasks directly for F14.
+    _, encounter = _patient_encounter(db, encounter_id)
+    rows = [task for task in TaskRepository(db).for_encounter(encounter.id, status=status) if engine.visible_to_actor(task)]
     rows.sort(key=engine.queue_key)
     return {"tasks": [_task_dict(task) for task in rows]}
 
@@ -103,9 +98,7 @@ def task_create(body: TaskCreateRequest, db: Session = Depends(get_db)):
 @router.post("/tasks/{task_id}/urgent", dependencies=[Depends(require("manage_task"))])
 def task_mark_urgent(task_id: str, db: Session = Depends(get_db)):
     """Urgent button: the task turns urgent and jumps to the head of the queue."""
-    task = db.get(Task, task_id)
-    if not task:
-        raise HTTPException(404, "Task not found")
+    task = owned_record(db, Task, task_id, "Task")
     engine.bump_urgent(db, task)
     db.commit()
     return _task_dict(task)
@@ -113,9 +106,7 @@ def task_mark_urgent(task_id: str, db: Session = Depends(get_db)):
 
 @router.post("/tasks/{task_id}/assign", dependencies=[Depends(require("manage_task"))])
 def task_assign(task_id: str, body: TaskAssignRequest, db: Session = Depends(get_db)):
-    task = db.get(Task, task_id)
-    if not task:
-        raise HTTPException(404, "Task not found")
+    task = owned_record(db, Task, task_id, "Task")
     previous = task.owner
     assigned = body.assigned_to.strip() or None
     task.assigned_to = assigned
@@ -139,9 +130,7 @@ def task_assign(task_id: str, body: TaskAssignRequest, db: Session = Depends(get
 
 @router.post("/tasks/{task_id}/acknowledge", dependencies=[Depends(require("work_task"))])
 def task_acknowledge(task_id: str, db: Session = Depends(get_db)):
-    task = db.get(Task, task_id)
-    if not task:
-        raise HTTPException(404, "Task not found")
+    task = owned_record(db, Task, task_id, "Task")
     engine.require_own_task(task)
     engine.acknowledge(db, task)
     db.commit()
@@ -150,9 +139,7 @@ def task_acknowledge(task_id: str, db: Session = Depends(get_db)):
 
 @router.post("/tasks/{task_id}/escalate", dependencies=[Depends(require("manage_task"))])
 def task_escalate(task_id: str, body: EscalateRequest, db: Session = Depends(get_db)):
-    task = db.get(Task, task_id)
-    if not task:
-        raise HTTPException(404, "Task not found")
+    task = owned_record(db, Task, task_id, "Task")
     engine.escalate(db, task, body.reason)
     db.commit()
     return _task_dict(task)
@@ -167,9 +154,7 @@ def run_task_escalations(db: Session = Depends(get_db)):
 
 @router.post("/tasks/{task_id}/reopen", dependencies=[Depends(require("work_task"))])
 def task_reopen(task_id: str, body: ReopenRequest, db: Session = Depends(get_db)):
-    task = db.get(Task, task_id)
-    if not task:
-        raise HTTPException(404, "Task not found")
+    task = owned_record(db, Task, task_id, "Task")
     engine.require_own_task(task)
     engine.reopen(db, task, body.reason)
     db.commit()
@@ -178,9 +163,7 @@ def task_reopen(task_id: str, body: ReopenRequest, db: Session = Depends(get_db)
 
 @router.patch("/tasks/{task_id}", dependencies=[Depends(require("work_task"))])
 def task_update(task_id: str, body: TaskUpdateRequest, db: Session = Depends(get_db)):
-    task = db.get(Task, task_id)
-    if not task:
-        raise HTTPException(404, "Task not found")
+    task = owned_record(db, Task, task_id, "Task")
     if task.status == "proposed" and body.status == "accepted":
         # Accepting proposed work is the task manager's decision, not the assignee's.
         if not (can("manage_task") or can("accept_tasks")):

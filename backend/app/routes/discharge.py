@@ -22,6 +22,7 @@ from ..services import credits
 from ..services.approval.f09_discharge import discharge_readiness
 from .common import (
     _state,
+    owned_record,
 )
 
 router = APIRouter()
@@ -44,12 +45,13 @@ def readiness(encounter_id: str | None = None, db: Session = Depends(get_db)):
 @router.post("/discharge/generate", dependencies=[Depends(require("discharge_draft"))])
 def generate_discharge(db: Session = Depends(get_db)):
     patient, encounter, state = _state(db)
-    # Charge first, in the same transaction: a failed or refused generation rolls the charge back.
-    entry = credits.charge(db, "discharge_summary", feature="F9")
+    # Refuse early if the pack cannot cover it, but charge only once the draft exists, in the same transaction:
+    # a failed generation is still never charged, and the balance row is locked for milliseconds, not for the
+    # whole model call (which also ran holding a database connection).
+    credits.ensure_enough(db, "discharge_summary")
     context = build_context(db, patient, encounter, state, "F9")
     content, llm_call = generate_draft(db, "F9", context)
-    entry.mode = llm_call.mode
-    entry.llm_call_id = llm_call.id
+    credits.charge(db, "discharge_summary", feature="F9", mode=llm_call.mode, llm_call_id=llm_call.id)
     draft = create_draft(db, feature="F9", patient=patient, encounter=encounter, content=content, llm_call=llm_call)
     db.commit()
     return {"draft": draft_to_dict(draft), "llm": {"mode": llm_call.mode, "latency_ms": llm_call.latency_ms}}
@@ -57,9 +59,12 @@ def generate_discharge(db: Session = Depends(get_db)):
 
 @router.get("/discharge/{draft_id}/print")
 def discharge_print(draft_id: str, db: Session = Depends(get_db)):
-    draft = db.get(Draft, draft_id)
-    if not draft:
+    draft = owned_record(db, Draft, draft_id, "Draft")
+    # Only a discharge summary prints as one (any other draft is not found here), and only once signed.
+    if draft.feature != "F9":
         raise HTTPException(404, "Draft not found")
+    if draft.status != "approved":
+        raise HTTPException(409, "Sign the discharge summary before printing it")
     patient = db.get(Patient, draft.patient_id)
     if not patient:
         raise HTTPException(404, "Patient not found")

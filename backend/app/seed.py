@@ -25,6 +25,7 @@ from .models import (
     TimelineEvent,
 )
 from .models_ext import RESETTABLE
+from .repositories.intake_captures import IntakeCaptureRepository
 from .seeds import run_hooks
 from .services.ocr import seed_extraction
 from .services.rules import evaluate_rules
@@ -54,8 +55,7 @@ def _clear(db: Session) -> None:
         db.execute(delete(model))
     for model in RESETTABLE:
         db.execute(delete(model))
-    if settings.clinical_pg_schema:  # no ORM model: intake rows exist only in the clinical schema
-        db.execute(text("DELETE FROM intake_captures"))
+    IntakeCaptureRepository(db).clear()  # no ORM model: intake rows exist only in the clinical schema
     db.commit()
 
 
@@ -774,31 +774,43 @@ def purge_patients_except(db: Session, keep: set[str]) -> list[str]:
     if not gone:
         return []
     file_store.delete(db, *(path for (path,) in db.query(Document.path).filter(Document.patient_id.in_(gone))))
-    for row in db.query(StoredFile).filter(StoredFile.key.like("intake/%/meta.json")).all():
+    for (meta_key,) in db.query(StoredFile.key).filter(StoredFile.key.like("intake/%/meta.json")).all():
         try:
-            attached = json.loads(bytes(row.content)).get("attached_to")
+            attached = json.loads(file_store.get(db, meta_key) or b"{}").get("attached_to")
         except ValueError:
             attached = None
         if attached is None or attached in gone:
-            file_store.delete_prefix(db, row.key.removesuffix("meta.json"))
+            file_store.delete_prefix(db, meta_key.removesuffix("meta.json"))
     for table in Base.metadata.sorted_tables:
         if "patient_id" in table.c:
             db.execute(delete(table).where(table.c.patient_id.in_(gone)))
-    if settings.clinical_pg_schema:
-        # The same rule as the intake files above: captures never attached, or attached to a removed
-        # patient, go with the transcription jobs that point at them (those jobs have no patient_id).
-        doomed = "SELECT id FROM intake_captures WHERE patient_id IS NULL OR patient_id = ANY(:gone)"
-        db.execute(text(f"DELETE FROM transcription_jobs WHERE intake_id IN ({doomed})"), {"gone": gone})
-        db.execute(text(f"DELETE FROM intake_captures WHERE id IN ({doomed})"), {"gone": gone})
+    # The same rule as the intake files above: captures never attached, or attached to a removed patient,
+    # go with the transcription jobs that point at them.
+    IntakeCaptureRepository(db).purge_for(gone)
     db.execute(delete(Patient).where(Patient.id.in_(gone)))
     db.commit()
     return gone
 
 
+# Startup seeding runs outside any request, so nobody is acting. The demo records name the Admin as
+# their author, as they always have; this is set explicitly here, never as a default for requests.
+SEED_AUTHOR_ID = "u_meera"
+
+
 def ensure_seed(db: Session) -> None:
-    patient = db.get(Patient, "pat_ravi")
-    if patient:
-        purge_legacy_cohort(db)
-        repair_event_order(db)
-        return
-    reset_demo(db, "rehearsal")
+    from .db_roles import login_can_delete
+    from .services import identity
+
+    if not login_can_delete(db):
+        return  # the production login has no DELETE: it never seeds the demo or purges patients
+
+    tokens = identity.set_context(SEED_AUTHOR_ID, None)
+    try:
+        patient = db.get(Patient, "pat_ravi")
+        if patient:
+            purge_legacy_cohort(db)
+            repair_event_order(db)
+            return
+        reset_demo(db, "rehearsal")
+    finally:
+        identity.reset_context(tokens)

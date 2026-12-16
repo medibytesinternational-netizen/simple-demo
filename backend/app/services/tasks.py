@@ -15,12 +15,12 @@ from __future__ import annotations
 
 from fastapi import HTTPException
 from pydantic import BaseModel, field_validator
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import background
 from ..db import utcnow
 from ..models import Task
+from ..repositories.work_items import TaskRepository
 from .identity import TASK_ROLES, USERS, acting_name, acting_user, can
 from .timeline import add_audit, add_event
 
@@ -134,7 +134,7 @@ def bump_urgent(db: Session, task: Task) -> Task:
     """Mark a task urgent and move it to the head of the queue."""
     if task.status in CLOSED:
         raise HTTPException(409, f"Task is {task.status}; reopen it before moving it up the queue")
-    top = max((t.queue_rank or 0) for t in db.scalars(select(Task).where(Task.encounter_id == task.encounter_id))) if task.encounter_id else 0
+    top = TaskRepository(db).highest_queue_rank(task.encounter_id) if task.encounter_id else 0
     before = {"priority": task.priority, "queue_rank": task.queue_rank or 0}
     task.priority = "urgent"
     task.queue_rank = top + 1
@@ -294,7 +294,7 @@ def reopen(db: Session, task: Task, reason: str) -> Task:
 def run_escalations(db: Session) -> list[Task]:
     """Raise the level of every open task that is overdue. Does not commit."""
     now = utcnow()
-    tasks = list(db.scalars(select(Task).where(Task.status.notin_(list(CLOSED)))))
+    tasks = TaskRepository(db).not_in_status(CLOSED)
     escalated: list[Task] = []
     for task in tasks:
         if not task.due_at:

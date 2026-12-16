@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from email import policy
 from email.parser import BytesParser
 
@@ -23,6 +24,8 @@ ASTHMA = (
 )
 
 SHORT_VISIT = "Doctor: progress review.\nPatient: feeling better today."
+# The hospital system link: its id and the test-only secret conftest sets (never a real one).
+SYSTEM = {"X-System-Id": "sys_hms", "X-System-Secret": os.environ["SYSTEM_LINK_SECRET"]}
 
 
 def texts(value: Any, out: list[str] | None = None) -> list[str]:
@@ -69,10 +72,33 @@ def text_pdf(lines: list[str]) -> bytes:
     return out
 
 
+# Stand-in recording for upload tests: the bytes start like a real webm file, because uploads are
+# checked by content as well as by name. The transcription service itself is faked.
+WEBM_AUDIO = b"\x1aE\xdf\xa3" + b"\x00" * 32
+
+
 def generate_note(client, feature: str, transcript: str) -> dict:
     response = client.post("/api/notes/generate", json={"feature": feature, "transcript": transcript})
     assert response.status_code == 200, response.text
     return response.json()["draft"]
+
+
+@contextmanager
+def owner_session():
+    """A session on the owner login (MIGRATION_DATABASE_URL, else the only login), for setting up or removing
+    another hospital's rows. The application login cannot do that: row-level security (app/db_roles.py)."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from sqlalchemy.pool import NullPool
+
+    from app.config import settings
+
+    engine = create_engine(settings.migration_database_url or settings.database_url, poolclass=NullPool)
+    try:
+        with Session(engine) as db:
+            yield db
+    finally:
+        engine.dispose()
 
 
 def inject_event(**kwargs) -> str:
@@ -80,6 +106,10 @@ def inject_event(**kwargs) -> str:
     from app.db import SessionLocal
     from app.services.timeline import add_event
 
+    from app.services import identity
+
+    # Outside a request nobody is acting; name the author the seed uses, as these events always had.
+    tokens = identity.set_context(ADMIN, None)
     db = SessionLocal()
     try:
         event = add_event(
@@ -92,6 +122,7 @@ def inject_event(**kwargs) -> str:
         return event.id
     finally:
         db.close()
+        identity.reset_context(tokens)
 
 
 def inject_lab(name: str, value: str, unit: str, ref: str, flag: str, at: datetime) -> str:
@@ -139,14 +170,15 @@ def acting_as(client, user_id: str):
 
 @contextmanager
 def as_patient(patient_id: str):
-    """Act on a patient through services, as the seed does.
+    """Act on a patient through services, as the seed does (authored by the Admin, named explicitly:
+    outside a request nobody acts by default).
 
     Clinical routes refuse non-browsable cohort patients, so tests that need a cohort record
     reach it here instead of through ``X-Patient-Id``.
     """
     from app.services import identity
 
-    tokens = identity.set_context(None, patient_id)
+    tokens = identity.set_context(ADMIN, patient_id)
     try:
         yield
     finally:

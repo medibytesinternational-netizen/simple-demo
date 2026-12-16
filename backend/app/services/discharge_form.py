@@ -22,6 +22,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..dates import parse_hospital_datetime
 from ..models import Encounter, InvestigationRequest, Patient, TimelineEvent
 from .identity import ROLE_LABELS, acting_user
 from .progress import PROGRESS_FORMAT, notes_text
@@ -218,9 +219,9 @@ def when(value: str | datetime | None) -> str:
     if not value:
         return ""
     if isinstance(value, str):
-        try:
-            value = datetime.fromisoformat(value.replace("Z", ""))
-        except ValueError:
+        # Hospital wall time; a value with Z or an offset is converted to it, never read as if it were local.
+        value = parse_hospital_datetime(value) or value
+        if isinstance(value, str):
             return value
     return value.strftime("%d %b %Y, %H:%M")
 

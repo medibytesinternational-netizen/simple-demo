@@ -42,6 +42,11 @@
   height: 30px; max-width: 260px; padding: 0 6px; font-size: 12.5px; font-weight: 600;
   background: var(--his-navy-deep); color: #fff; border: 1px solid #3a67b5; border-radius: 3px;
 }
+.hx-signout {
+  height: 30px; padding: 0 10px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  background: var(--his-navy-deep); color: #fff; border: 1px solid #3a67b5; border-radius: 3px;
+}
+.hx-signout:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 
 /* ---------- patient banner ---------- */
 .hx-patient {

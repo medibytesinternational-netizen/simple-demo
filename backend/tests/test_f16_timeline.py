@@ -174,8 +174,10 @@ def test_another_patients_events_never_appear(client):
     for header in ({}, {"X-Patient-Id": "pat_unregistered"}):
         assert client.get("/api/patients/pat_unregistered/timeline", headers=header).status_code == 403
     # The drawer follows the same rule: an event of another patient is not served.
+    # (Phase 3) another patient's event answers exactly like an id that does not exist: 404, so ids cannot be probed.
     response = client.get(f"/api/events/{theirs}", headers={"X-Patient-Id": "pat_ravi"})
-    assert response.status_code == 400 and "another patient" in response.json()["detail"]
+    unknown = client.get("/api/events/evt_no_such_event", headers={"X-Patient-Id": "pat_ravi"})
+    assert response.status_code == 404 and (response.status_code, response.json()) == (unknown.status_code, unknown.json())
     assert client.get(f"/api/events/{theirs}", headers={"X-Patient-Id": "pat_unregistered"}).status_code == 403
 
 
@@ -204,9 +206,9 @@ def test_a_model_event_with_no_approver_is_not_shown_as_approved(client):
     assert event["approved_by"] is None
 
 
-def test_unknown_event_id_is_a_clear_400(client):
+def test_unknown_event_id_is_a_clear_404(client):
     response = client.get("/api/events/evt_does_not_exist")
-    assert response.status_code == 400
+    assert response.status_code == 404
     assert response.json()["detail"] == "Event not found"
 
 

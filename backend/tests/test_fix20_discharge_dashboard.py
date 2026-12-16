@@ -6,6 +6,8 @@ PRD journey stage 4 "Medicines reconciled (F6)"; PRD F14 "discrepancies for mana
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from sqlalchemy import select
 
 from app.db import SessionLocal
@@ -149,6 +151,17 @@ def test_deciding_a_difference_lowers_the_dashboard_row_and_summary_by_one(clien
 
 # ---------- print page ----------
 
+def _sign(db, draft: Draft) -> None:
+    """(Phase 3) Only a signed discharge summary prints. Signed as the clinical schema holds it: approved by
+    someone, pointing at the event it committed to the patient's timeline."""
+    draft.status = "approved"
+    draft.approved_by = "Dr. Arjun Rao"
+    draft.committed_event_id = inject_event(
+        patient_id=draft.patient_id, encounter_id=draft.encounter_id, type="discharge_summary",
+        title="Signed discharge summary", occurred_at=datetime(2026, 10, 20, 9, 0), source="human",
+    )
+
+
 def _print(client, draft_id: str, **headers):
     return client.get(f"/api/discharge/{draft_id}/print", headers=headers)
 
@@ -158,6 +171,7 @@ def test_print_page_shows_the_real_patient_and_escapes_text(client):
     db = SessionLocal()
     try:
         row = db.get(Draft, draft["id"])
+        _sign(db, row)
         row.content = {
             "sections": [
                 {
@@ -206,10 +220,17 @@ def _discharge_draft_for(patient_id: str) -> str:
 def test_print_page_is_not_hard_coded_to_ravi(client):
     joseph = _register_other(client)
     draft_id = _discharge_draft_for(joseph["id"])
+    with SessionLocal() as db:
+        _sign(db, db.get(Draft, draft_id))
+        db.commit()
+    # The page is the draft's own patient's, whatever the demo patient is: it opens with that patient open...
+    page = _print(client, draft_id, **{"X-Patient-Id": joseph["id"]}).text
+    assert joseph["name"] in page and joseph["mrn"] in page
+    assert "Ravi Menon" not in page and "MB-1001" not in page
+    # ...and (Phase 3) not while another patient is open: that answers 404 like an unknown draft.
     for header in ({}, {"X-Patient-Id": "pat_ravi"}):
-        page = _print(client, draft_id, **header).text
-        assert joseph["name"] in page and joseph["mrn"] in page
-        assert "Ravi Menon" not in page and "MB-1001" not in page
+        refused = _print(client, draft_id, **header)
+        assert refused.status_code == 404 and joseph["name"] not in refused.text
 
 
 def test_print_of_an_unknown_draft_is_404(client):

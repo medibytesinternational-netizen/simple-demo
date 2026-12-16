@@ -17,7 +17,7 @@ from app.db import SessionLocal, utcnow
 from app.models import Task
 from app.services import identity
 
-from .helpers import ADMIN, NURSE, SENIOR, user
+from .helpers import ADMIN, NURSE, SENIOR, SYSTEM, user
 
 REMOVED = ["u_dev", "u_billing", "u_mgmt", "u_hms"]
 ROUTES = Path(identity.__file__).resolve().parents[1] / "routes"
@@ -26,7 +26,9 @@ NURSE_NAME = "Nurse Anita Rao"
 
 
 def test_users_are_the_admin_and_three_clinical_roles(client):
-    body = client.get("/api/users", headers={"X-User-Id": ""}).json()  # no user named: the default
+    # Naming no one is refused (fail closed); the list is read as the Admin.
+    assert client.get("/api/users", headers={"X-User-Id": ""}).status_code == 401
+    body = client.get("/api/users", headers={"X-User-Id": "u_meera"}).json()
     assert [u["id"] for u in body["users"]] == ["u_meera", "u_arjun", "u_kiran", "u_anita"]
     assert [u["role"] for u in body["users"]] == ["doctor", "senior_doctor", "junior_doctor", "nurse"]
     assert body["users"][0]["name"] == "Dr. Meera Shah"
@@ -87,9 +89,9 @@ def test_ingest_belongs_to_the_system_link_not_the_doctor(client):
     assert client.post("/api/ingest/fhir", json=body, headers={"X-User-Id": "u_meera"}).status_code == 403
     assert client.post("/api/ingest/fhir", json=body, headers={"X-System-Id": "sys_nobody"}).status_code == 403
     # With the system actor the request passes the permission check and is judged on its body.
-    assert client.post("/api/ingest/fhir", json=body, headers={"X-System-Id": "sys_hms"}).status_code == 400
+    assert client.post("/api/ingest/fhir", json=body, headers=SYSTEM).status_code == 400
     assert client.post("/api/integrations/outbox/retry").status_code == 403
-    assert client.post("/api/integrations/outbox/retry", headers={"X-System-Id": "sys_hms"}).status_code == 200
+    assert client.post("/api/integrations/outbox/retry", headers=SYSTEM).status_code == 200
 
 
 def test_the_system_actor_is_not_a_selectable_user():

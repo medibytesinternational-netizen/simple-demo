@@ -171,7 +171,7 @@ def test_migration_tool_refuses_a_database_that_already_holds_a_tenant(client):
     """Counting rows does not work under FORCE ROW LEVEL SECURITY (other tenants read as 0 rows)."""
     tool = _migrate_tool()
     with pytest.raises(RuntimeError, match="already holds tenant"):
-        tool._require_empty_target(settings.database_url)
+        tool._require_empty_target(settings.migration_database_url or settings.database_url)  # an owner-level check
 
 
 @clinical
@@ -179,20 +179,21 @@ def test_workers_starting_together_on_an_empty_database_all_start(tmp_path):
     """init_db migrates and seeds in every worker; the advisory lock makes them take turns."""
     import psycopg
 
-    admin = settings.database_url.replace("postgresql+psycopg://", "postgresql://", 1)
+    owner_url = settings.migration_database_url or settings.database_url  # creating a database is an owner task
+    admin = owner_url.replace("postgresql+psycopg://", "postgresql://", 1)
     name = f"mb_init_{uuid.uuid4().hex[:10]}"
     with psycopg.connect(admin, autocommit=True) as connection:
         connection.execute(f'CREATE DATABASE "{name}"')
     try:
-        url = settings.database_url.rsplit("/", 1)[0] + "/" + name
-        env = {**os.environ, "DATABASE_URL": url, "CLINICAL_PG_SCHEMA": "1", "UPLOADS_DIR": str(tmp_path)}
+        url = owner_url.rsplit("/", 1)[0] + "/" + name
+        env = {**os.environ, "DATABASE_URL": url, "MIGRATION_DATABASE_URL": "", "CLINICAL_PG_SCHEMA": "1", "UPLOADS_DIR": str(tmp_path)}
         code = "from app.db import init_db; init_db()"
         workers = [subprocess.Popen([sys.executable, "-c", code], cwd=BACKEND_DIR, env=env,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for _ in range(4)]
         results = [(w.wait(timeout=180), w.stdout.read()) for w in workers]
         assert all(rc == 0 for rc, _ in results), [out[-2000:] for rc, out in results if rc]
         with psycopg.connect(url.replace("postgresql+psycopg://", "postgresql://", 1)) as connection:
-            assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0008_stored_files"
+            assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0012_stored_files_objects"
             assert connection.execute("SELECT count(*) FROM tenants").fetchone()[0] == 1
     finally:
         with psycopg.connect(admin, autocommit=True) as connection:

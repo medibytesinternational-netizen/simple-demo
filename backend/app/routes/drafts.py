@@ -33,6 +33,7 @@ from .common import (
     VerifyAllergyRequest,
     _state,
     _task_dict,
+    owned_record,
 )
 
 router = APIRouter()
@@ -65,17 +66,13 @@ def drafts(
 
 @router.get("/drafts/{draft_id}")
 def draft_detail(draft_id: str, db: Session = Depends(get_db)):
-    draft = db.get(Draft, draft_id)
-    if not draft:
-        raise HTTPException(404, "Draft not found")
+    draft = owned_record(db, Draft, draft_id, "Draft")
     return draft_to_dict(draft)
 
 
 @router.patch("/drafts/{draft_id}")
 def draft_patch(draft_id: str, body: DraftPatchRequest, db: Session = Depends(get_db)):
-    draft = db.get(Draft, draft_id)
-    if not draft:
-        raise HTTPException(404, "Draft not found")
+    draft = owned_record(db, Draft, draft_id, "Draft")
     _require_step(draft, "edit")
     update_draft(db, draft, body.content, body.editor)
     db.commit()
@@ -84,9 +81,7 @@ def draft_patch(draft_id: str, body: DraftPatchRequest, db: Session = Depends(ge
 
 @router.post("/drafts/{draft_id}/verify-allergy", dependencies=[Depends(require("verify_allergy"))])
 def draft_verify_allergy(draft_id: str, body: VerifyAllergyRequest, db: Session = Depends(get_db)):
-    draft = db.get(Draft, draft_id)
-    if not draft:
-        raise HTTPException(404, "Draft not found")
+    draft = owned_record(db, Draft, draft_id, "Draft")
     if draft.feature not in {"F2", "F10"}:
         raise HTTPException(400, "Allergy verification applies to the F2 admission assessment and F10 requests")
     if draft.status in {"approved", "rejected"}:
@@ -129,11 +124,10 @@ def draft_verify_allergy(draft_id: str, body: VerifyAllergyRequest, db: Session 
 
 @router.post("/drafts/{draft_id}/approve")
 def draft_approve(draft_id: str, body: ApproveRequest, db: Session = Depends(get_db)):
-    draft = db.get(Draft, draft_id)
-    if not draft:
-        raise HTTPException(404, "Draft not found")
+    draft = owned_record(db, Draft, draft_id, "Draft")
     _require_step(draft, "approve")
-    event = approve_draft(db, draft, body.content, body.approved_by, override=body.override)
+    # The signer is the acting user and the time is the server's; body.approved_by is never used.
+    event = approve_draft(db, draft, body.content, override=body.override)
     patient, encounter, state = _state(db, draft.encounter_id)
     created_alerts = evaluate_rules(db, patient, encounter, state)
     db.commit()
@@ -147,9 +141,7 @@ def draft_approve(draft_id: str, body: ApproveRequest, db: Session = Depends(get
 @router.post("/drafts/{draft_id}/revise")
 def draft_revise(draft_id: str, db: Session = Depends(get_db)):
     """Edit a signed note: returns a new draft with its content. Signing that draft updates the timeline."""
-    draft = db.get(Draft, draft_id)
-    if not draft or draft.patient_id != current_patient_id():
-        raise HTTPException(404, "Draft not found")
+    draft = owned_record(db, Draft, draft_id, "Draft")
     _require_step(draft, "edit")
     revision = revise_draft(db, draft)
     db.commit()
@@ -158,9 +150,7 @@ def draft_revise(draft_id: str, db: Session = Depends(get_db)):
 
 @router.post("/drafts/{draft_id}/reject")
 def draft_reject(draft_id: str, body: RejectRequest, db: Session = Depends(get_db)):
-    draft = db.get(Draft, draft_id)
-    if not draft:
-        raise HTTPException(404, "Draft not found")
+    draft = owned_record(db, Draft, draft_id, "Draft")
     _require_step(draft, "reject")
     reject_draft(db, draft, body.reason, body.actor)
     db.commit()
@@ -169,9 +159,7 @@ def draft_reject(draft_id: str, body: RejectRequest, db: Session = Depends(get_d
 
 @router.post("/drafts/{draft_id}/accept-tasks", dependencies=[Depends(require("accept_tasks"))])
 def draft_accept_tasks(draft_id: str, body: AcceptTasksRequest, db: Session = Depends(get_db)):
-    draft = db.get(Draft, draft_id)
-    if not draft:
-        raise HTTPException(404, "Draft not found")
+    draft = owned_record(db, Draft, draft_id, "Draft")
     tasks = accept_tasks(db, draft, body.indices, body.actor)
     db.commit()
     return {"tasks": [_task_dict(task) for task in tasks]}

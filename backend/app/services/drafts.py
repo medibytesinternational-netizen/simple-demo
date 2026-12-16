@@ -410,7 +410,6 @@ def approve_draft(
     db: Session,
     draft: Draft,
     content: dict[str, Any] | None,
-    approver: str | None = None,
     override: dict[str, Any] | None = None,
 ) -> TimelineEvent | None:
     if draft.status == "approved" and draft.committed_event_id:
@@ -419,6 +418,7 @@ def approve_draft(
     if draft.status == "rejected":
         raise ValueError("Rejected drafts cannot be approved")
 
+    # Who signs is the acting user, never a name sent by the client; the sign time is the server clock.
     approver = acting_name()
     if draft.feature in LOCKED_FEATURES and draft.encounter_id:
         locked_encounter = db.get(Encounter, draft.encounter_id)

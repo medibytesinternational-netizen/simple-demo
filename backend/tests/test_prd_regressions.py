@@ -9,10 +9,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from .helpers import (
-    ADMIN, ASTHMA, NURSE, SHORT_VISIT, discharge, generate_note, inject_event, inject_lab, joined, text_pdf, user,
+    ADMIN, ASTHMA, NURSE, SHORT_VISIT, SYSTEM, discharge, generate_note, inject_event, inject_lab, joined, text_pdf, user,
 )
-
-SYSTEM = {"X-System-Id": "sys_hms"}  # the rules are run by hand only by the hospital system link
 
 
 # ---------- Rule: never invent (F1, F2, F4, F9, F11) ----------

@@ -245,7 +245,7 @@ export function NewPatientPage() {
               <div className="npf-capture-title">Previous documents</div>
               <label className={`btn btn-sm${busy || !canRegister || saving ? " is-disabled" : ""}`}>
                 Upload documents
-                <input type="file" multiple accept="image/*,application/pdf" style={{ display: "none" }} disabled={!!busy || !canRegister || saving}
+                <input type="file" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp" style={{ display: "none" }} disabled={!!busy || !canRegister || saving}
                   onChange={(e) => { void readDocuments(e.target.files); e.target.value = ""; }} />
               </label>
               <div className="small muted mt-1">Old prescriptions, discharge summaries or reports. PDF or photo; choose several at once.</div>

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .helpers import FakeMediBytesHTTP
+from .helpers import FakeMediBytesHTTP, WEBM_AUDIO
 
 SENIOR = {"X-User-Id": "u_arjun"}
 
@@ -19,7 +19,7 @@ def _dictate(client, monkeypatch, headers=SENIOR, speech=None):
     speech = speech or "New atrial fibrillation. Urgent referral to Cardiology; please advise on rate control."
     sent = client.post(
         f"/api/notes/transcribe?encounter_id={meta['encounter']['id']}",
-        files={"file": ("r.webm", b"abc", "audio/webm")},
+        files={"file": ("r.webm", WEBM_AUDIO, "audio/webm")},
         data={"feature": "F11"},
         headers=headers,
     )
@@ -81,7 +81,7 @@ def test_only_the_senior_doctor_refers(client, monkeypatch):
     for user in ("u_kiran", "u_anita", "u_meera"):  # junior doctor, nurse, Admin
         response = client.post(
             "/api/notes/transcribe",
-            files={"file": ("r.webm", b"abc", "audio/webm")},
+            files={"file": ("r.webm", WEBM_AUDIO, "audio/webm")},
             data={"feature": "F11"},
             headers={"X-User-Id": user},
         )

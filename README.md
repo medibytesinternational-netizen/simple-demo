@@ -25,6 +25,12 @@ Copy-Item .env.example .env    # add OPENAI_API_KEY and MediBytes server-side cr
 .\.venv\Scripts\python -m uvicorn app.main:app --reload --port 8000
 ```
 
+Then give each person who will sign in a password (once; see [Sign-in and security settings](#sign-in-and-security-settings)):
+
+```powershell
+.\.venv\Scripts\python -m app.set_password u_meera    # asks for the password twice; repeat for u_arjun, u_kiran, u_anita
+```
+
 ### 2. Frontend
 
 In a second terminal:
@@ -53,6 +59,9 @@ Open **http://127.0.0.1:8000**. FastAPI serves the built React app.
 The root `Dockerfile` builds the React app and serves it from FastAPI as one service; `railway.json` sets the health check (`/api/health`). Create a Railway service from this repo, mount a volume at `/data`, and set:
 
 ```env
+MEDIBYTES_ENV=production
+SESSION_SECRET=<at least 32 random characters>
+SYSTEM_LINK_SECRET=<a different value, at least 32 random characters>
 DATABASE_URL=sqlite:////data/medibytes.db
 UPLOADS_DIR=/data/uploads
 OPENAI_API_KEY=sk-...
@@ -63,9 +72,49 @@ MEDIBYTES_API_KEY=your-authorized-key
 MEDIBYTES_TIMEOUT_SECONDS=120
 ```
 
-Keep it at one replica (SQLite). Leave `VITE_DEMO_MODE` unset; it is only for the Netlify preview.
+Keep it at one replica and one uvicorn worker, as the Dockerfile runs it (SQLite, and the in-memory sign-in throttle). Leave `VITE_DEMO_MODE` unset; it is only for the Netlify preview. Before staff can sign in, set their passwords from the service's shell (next section).
 
 Uploaded documents, signed notes and intake recordings are stored in the database (table `stored_files`), not on disk. `UPLOADS_DIR` is only read at start-up: any file still in that folder from before this change is copied into the database once (it is safe to restart; nothing is overwritten). After a deploy has started once, check the documents open, then the folder can be deleted and `UPLOADS_DIR` removed.
+
+## Sign-in and security settings
+
+Staff sign in with a user name (their staff id, such as `u_arjun`, or their email if one is recorded) and a password. The server checks the password (Argon2id) and records the sign-in as a row in `user_sessions`; the signed cookie carries only a random session id, and every request is checked against that row and acts as that person, and the server enforces each role's permissions. Nothing is trusted from a header the browser can set.
+
+**Settings**
+
+| Setting | Development (your computer) | Production |
+| --- | --- | --- |
+| `MEDIBYTES_ENV` | empty or `development` | `production` (case and spaces are ignored) |
+| `SESSION_SECRET` | optional: without it a random one is made at each start, so every restart (and `--reload`) signs everyone out | **required**, at least 32 characters |
+| `SYSTEM_LINK_SECRET` | optional: without it the hospital system link's routes are refused | **required**, at least 32 characters, different from `SESSION_SECRET` |
+| `SESSION_MAX_AGE_SECONDS` | default 28800 (8 hours) | the same unless the hospital decides otherwise |
+
+Make each secret with `python -c "import secrets; print(secrets.token_urlsafe(48))"` and keep it only in `backend/.env` or the deployment's secret settings, never in source control. The server refuses to start with an unknown `MEDIBYTES_ENV` value, with `MEDIBYTES_ENV=test` (see below), or in production without both secrets; the error names the missing setting, never a value. `MEDIBYTES_ENV=production` also marks the cookie `Secure` (so the site must be served over HTTPS) and blocks the demo workspace reset.
+
+**First-run password setup.** The app creates no accounts and no passwords; until a person has one, they cannot sign in. Run this once per person, from `backend/`, against the same database the server uses:
+
+```powershell
+python -m app.set_password u_meera     # Admin
+python -m app.set_password u_arjun     # Senior doctor
+python -m app.set_password u_kiran     # Junior doctor
+python -m app.set_password u_anita     # Nurse
+```
+
+It asks for the new password twice without showing it (at least 12, at most 1024 characters) and stores only its Argon2id hash; running it again replaces the password. Never pass a password on the command line or put one in a file. On Railway, run it in the service's shell (the container, where `DATABASE_URL` points at `/data/medibytes.db`), not on your own computer.
+
+**Sessions.** A session lasts 8 hours from sign-in (provisional; `SESSION_MAX_AGE_SECONDS`), not extended by activity, then the next request shows the sign-in page again. Each session is a row in `user_sessions`, which stores only a SHA-256 hash of the session id, never the id itself, and no IP address or browser details. The session ends on the server, so any copy of the cookie stops working too, when the person **signs out**, when their password is changed (`python -m app.set_password` ends all of that person's sessions), or as soon as their account is deactivated (`users.is_active = false`). Sessions survive a server restart (with the same `SESSION_SECRET`) and the demo workspace reset. Ended sessions are deleted a week after they end, at start-up and at most once a day. The cookie is `HttpOnly` and `SameSite=Strict` (and `Secure` in production), and every change made with it must also carry the `X-Requested-With: MediBytes` header, which the app's own pages always send. Changing `SESSION_SECRET` ends every session at once.
+
+**Sign-in throttling.** Sign-in follows OWASP's device-cookie protocol, so someone guessing a staff member's password cannot lock that person out of their own browser. After a successful sign-in the browser gets an `mb_device` cookie: signed with `SESSION_SECRET`, holding a random value per account signed in there (up to 10 accounts on a shared computer), `HttpOnly`, `SameSite=Strict`, `Secure` in production, sent only to the sign-in route, and valid for 30 days after the last sign-in there (provisional). It never replaces the password. After 5 failed sign-ins for one user name from browsers without that cookie, within 15 minutes, sign-in for that name from such browsers pauses for 60 seconds, doubling with each further failure up to 15 minutes; the answer is the same whether or not the account exists. A browser with a valid cookie for that account is not affected by that pause and has its own count of 5. A successful sign-in clears only the count it used, so the real user signing in does not lift an attacker's pause. There is no per-address limit: behind Railway's proxy every request comes from the same address, and a hospital's staff share one public address anyway, so no `FORWARDED_ALLOW_IPS` setting is needed or used. At most 4 password checks run at once for browsers without a cookie, with 2 more kept for browsers that have one. The limits (provisional) can be changed with `LOGIN_MAX_FAILURES_PER_ACCOUNT`, `LOGIN_MAX_FAILURES_PER_DEVICE`, `LOGIN_COOLDOWN_SECONDS` and `LOGIN_MAX_CONCURRENT_HASHES`. Counts are kept in the server's memory, so they reset on restart and need a single replica running a single worker.
+
+**Test mode.** The automated tests set `MEDIBYTES_ENV=test`, which lets a request name its acting user with an `X-User-Id` header instead of signing in. The server refuses to start in test mode unless it is running under pytest, so it cannot be switched on for a real deployment.
+
+**Hospital system link.** The system-only routes (`/api/ingest/fhir`, `/api/integrations/outbox/retry`, `/api/alerts/evaluate`) need `X-System-Id: sys_hms` and `X-System-Secret` matching `SYSTEM_LINK_SECRET`; a signed-in person cannot use them without the secret.
+
+**Patient-level checks.** Every record opened, changed or printed by its id (drafts, alerts, referrals, tasks, discharge print, document and investigation requests, lab review, timeline events) must belong to the patient who is open, otherwise the answer is `404 <Record> not found`, word for word the answer for an id that does not exist, so ids cannot be probed; a consultation named with `encounter_id` must be that patient's too. Role permissions are unchanged and checked first (a role without the permission still gets 403). The discharge print route serves only a signed F9 discharge summary. On PostgreSQL the lookup is also keyed on the hospital, so another hospital's record is never found. **Limitation:** the open patient is named by the `X-Patient-Id` header, which the browser controls, and any signed-in user may open any registered patient. These checks stop an action landing on the wrong patient and stop id probing; they do **not** make a patient's record confidential to a care team, which would need a separate rule (such as an assignment table) and a product decision. They do not by themselves isolate hospitals in list queries: that is the database's row-level security, below.
+
+**Database logins and row-level security (PostgreSQL).** Every tenant table, and `tenants` itself, has row-level security enabled and forced: a login sees and writes only the rows of the hospital the transaction names (`app.tenant_id`, set at the start of every transaction); a missing or unknown hospital sees and writes nothing. This only holds if the login the app uses cannot bypass it, so the app must **not** run as a superuser, as a `BYPASSRLS` login, or as the owner of the tables. Use two logins, named `medibytes_migrator` (the owner: migrations and the tenant row; `MIGRATION_DATABASE_URL`) and `medibytes_app` (the runtime login; `DATABASE_URL`). **The deployment administrator generates and manages their passwords; they are never committed, put in a file in the repository, or logged.** Create the runtime login with `python -m app.provision_db_role medibytes_app` (run it with `MIGRATION_DATABASE_URL` set to a login that can create roles; it asks for the password twice and never prints it) and run it again after a migration adds a table. **The production login has no DELETE or TRUNCATE.** The demo reset, the demo seed, the legacy purge and the other delete paths need a separate demo login (`python -m app.provision_db_role medibytes_app_demo --allow-delete`, for a demo database only); on a production login the reset button answers 403, a first start does not seed the demo, and ended sign-in sessions (already invalid) are removed with `python -m app.purge_ended_sessions` as the owner. With `MEDIBYTES_ENV=production` on PostgreSQL the app refuses to start without `MIGRATION_DATABASE_URL` (a different login), and refuses to start if its login is a superuser, can bypass row-level security, owns tables, can DELETE or TRUNCATE, or if any tenant table or `tenants` is not secured; elsewhere it logs a warning. Four reference tables have no hospital column and are readable by every hospital's login, because they hold only shared vocabulary and rules (concepts, concept aliases, concept relations such as drug classes and interactions, contradiction rules), never a patient, user, visit or hospital value; the logins cannot write them, and a test fails if a patient-specific column is added to them. SQLite (development, and the current Railway deployment) has no row-level security: there each hospital is its own database file. `backend/tests/test_phase4_rls.py` proves all of this with real restricted logins; run it with `TEST_CLINICAL_SCHEMA=1` against PostgreSQL. The database cannot tell which patient a signed-in user may open.
+
+**Audit integrity.** The audit trail is append-only and tamper-evident. (1) *The database refuses changes:* a trigger refuses `UPDATE` and `TRUNCATE` always, and `DELETE` unless the hospital is explicitly a demo (`tenants.environment = 'demo'` on PostgreSQL; a one-way marker table on SQLite, which has triggers but no `TRUNCATE`); a missing or unreadable hospital refuses the delete. The app login holds only `SELECT` and `INSERT` on `audit_entries` (the demo login also `DELETE`, never `UPDATE`). A new hospital's environment is set from `MEDIBYTES_ENV` (`production`, else `demo`) and an existing one is never flipped: if `MEDIBYTES_ENV` and the database disagree, the app refuses to start. To promote a demo database to production on purpose, run as the owner `UPDATE tenants SET environment = 'production' WHERE id = '<hospital>'` (PostgreSQL, with `app.tenant_id` set), or `UPDATE audit_guard SET environment = 'production'` (SQLite). (2) *A per-hospital SHA-256 hash chain* (`seq`, `prev_hash`, `row_hash`) links every entry written from now on, assigned under a lock so concurrent writers each get one place. Entries written before the chain are **legacy, unchained history**: they are not rewritten or backfilled; the first chained entry carries a digest of them, so changing them later is detected too, but they are not protected entry by entry. (3) *Checking:* Admin-only `GET /api/audit/verify`, or `python -m app.audit_verify`, re-checks the whole chain and reports edits, deletions, reordering and gaps with the first broken entry. (4) *Checkpoints:* `python -m app.audit_verify --export FILE` (or Admin-only `GET /api/audit/checkpoint`) writes a head signed with `AUDIT_CHECKPOINT_KEY`; `--checkpoint FILE` later proves the chain still contains it, which catches a deleted tail or a rewritten history that the chain alone cannot. **Keep the key and the checkpoint files off this server and out of the repository** (the key is never stored in the database). New entries also record the signed-in user's id and the request's method, path and a random request id, never an IP address, user agent, password or cookie. Successful sign-in, sign-out and password changes are audited; failed sign-in attempts are not. Entries are kept indefinitely: there is no retention or deletion policy until one is approved. Limits: a database owner or superuser can rewrite the chain and every hash, so only a checkpoint kept elsewhere detects that; a SQLite file can be replaced wholesale. `backend/tests/test_phase5_audit.py` covers this on SQLite and PostgreSQL.
 
 ## Live GPT-4o and MediBytes transcription
 
@@ -94,7 +143,7 @@ The raw transcript, the sorted note and `needs_review` are stored with the job a
 
 The MediBytes API requires a bearer key, which this backend sends only from the server. Use a key issued for this service and configure it through secret settings; the key itself is never returned to the browser or included in logs.
 
-Clinical timestamps use the hospital timezone (`Asia/Kolkata`). API timestamps without an offset are treated as hospital wall-clock times; timestamps with an offset are normalized to that timezone before storage and display. Date-only values stay dates and are not shifted through UTC.
+Clinical timestamps use the hospital timezone (`Asia/Kolkata`). API timestamps without an offset are treated as hospital wall-clock times; timestamps with an offset are normalized to that timezone before storage and display. Date-only values stay dates and are not shifted through UTC. The server stamps new records in hospital time whatever its own timezone (a Railway container runs on UTC; no `TZ` setting is needed), and messages to the hospital system carry the `+05:30` offset. Records already stored are not changed.
 
 F6 medication explanations are deterministic and are built from the recorded reconciliation discrepancies. The generated explanation does not call the language model or add medication details.
 
@@ -240,7 +289,7 @@ frontend/
 - `GET /api/revenue/claim-prep`, `POST .../prepare`, `POST .../explain`, `GET .../pack.html` — F12
 - `GET /api/revenue/leakage`, `POST .../explain` — F13
 - `GET /api/hospital/dashboard` — F14
-- `GET /api/audit` — audit trail
+- `GET /api/audit` — audit trail; `GET /api/audit/verify` and `GET /api/audit/checkpoint` — Admin-only integrity check and signed checkpoint
 - `POST /api/demo/reset?mode=start|rehearsal` — demo control
 
 ## Contract check

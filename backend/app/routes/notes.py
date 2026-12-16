@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..models import Draft, TimelineEvent
 from ..integrations import medibytes_transcription
+from ..services import uploads
 from ..services.identity import acting_name, acting_user, can, require
 from ..services.context import build_context, create_transcript_event
 from ..services.drafts import (
@@ -107,6 +108,7 @@ async def transcribe_consultation(
         raise HTTPException(413, "Audio too large (max 25 MB)")
     if not contents:
         raise HTTPException(400, "The audio file is empty")
+    uploads.require_audio_content(contents)
 
     return await submit_transcription(
         db,

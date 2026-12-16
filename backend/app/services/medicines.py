@@ -34,7 +34,8 @@ ORDER_FIELDS = ("dose", "route", "frequency", "indication")
 # --------------------------------------------------------------------------
 def load_decisions(db: Session, patient: Patient, encounter: Encounter) -> list[dict[str, Any]]:
     """Decisions for this encounter, oldest first (the newest one wins when merged)."""
-    rows = db.scalars(
+    cache = db.info.get("prefetch")  # set by timeline.prefetched while a hospital-wide view runs
+    rows = cache["decisions"].get((patient.id, encounter.id), []) if cache is not None and "decisions" in cache else db.scalars(
         select(ReconciliationDecision)
         .where(
             ReconciliationDecision.patient_id == patient.id,

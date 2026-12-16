@@ -15,6 +15,7 @@ from app.models import Draft, Task
 from app.services import identity
 
 from .helpers import ADMIN, JUNIOR, NURSE, SENIOR, generate_note, user
+from .helpers import SYSTEM as SYSTEM_LINK
 
 A, S, J, N = "doctor", "senior_doctor", "junior_doctor", "nurse"
 SYSTEM = identity.SYSTEM_ROLE
@@ -118,7 +119,7 @@ def test_each_role_is_refused_exactly_the_actions_it_does_not_hold(client, actio
 def test_safety_rules_run_only_for_the_system_link(client):
     for staff in STAFF.values():
         assert client.post("/api/alerts/evaluate", headers=user(staff)).status_code == 403
-    assert client.post("/api/alerts/evaluate", headers={"X-System-Id": "sys_hms"}).status_code == 200
+    assert client.post("/api/alerts/evaluate", headers=SYSTEM_LINK).status_code == 200
 
 
 def test_meta_lists_each_roles_actions(client):

@@ -9,11 +9,11 @@ Decisions the PRD leaves open, made here so they can be changed in one place:
 
 from __future__ import annotations
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..db import utcnow
 from ..models import CreditAccount, CreditEntry
+from ..repositories.credits import ACCOUNT_ID, CreditRepository
 from .identity import acting_name, current_patient_id
 from .timeline import new_id
 
@@ -26,7 +26,6 @@ SCHEDULE = {
 }
 PACKS = [5000, 15000, 50000]
 DEFAULT_PACK = PACKS[0]
-ACCOUNT_ID = "default"
 
 
 class CreditsExhausted(ValueError):
@@ -34,12 +33,17 @@ class CreditsExhausted(ValueError):
 
 
 def _account(db: Session) -> CreditAccount:
-    account = db.get(CreditAccount, ACCOUNT_ID)
-    if not account:
-        account = CreditAccount(id=ACCOUNT_ID, pack_size=DEFAULT_PACK, balance=DEFAULT_PACK, updated_at=utcnow())
-        db.add(account)
-        db.flush()
-    return account
+    return CreditRepository(db).account(DEFAULT_PACK)
+
+
+def ensure_enough(db: Session, operation: str) -> None:
+    """Refuse an operation the pack cannot cover, before it starts, without locking the balance.
+    charge() still decides at the end; this keeps a model call from being made for nothing."""
+    units, account = SCHEDULE[operation], _account(db)
+    if account.balance < units:
+        raise CreditsExhausted(
+            f"{operation.replace('_', ' ').capitalize()} needs {units} credits; {account.balance} left. Add a pack to continue."
+        )
 
 
 def charge(
@@ -52,20 +56,19 @@ def charge(
     patient_id: str | None = None,
     actor: str | None = None,
 ) -> CreditEntry:
-    """Spend the credits for one operation. Call it before the operation does its work."""
+    """Spend the credits for one operation, in the caller's transaction (so a failure that rolls back also refunds)."""
     units = SCHEDULE[operation]
-    account = _account(db)
-    if account.balance < units:
+    _account(db)  # makes sure the account exists before the atomic update
+    balance = CreditRepository(db).spend(units)  # one atomic statement: concurrent charges cannot lose one
+    if balance is None:
         raise CreditsExhausted(
-            f"{operation.replace('_', ' ').capitalize()} needs {units} credits; {account.balance} left. Add a pack to continue."
+            f"{operation.replace('_', ' ').capitalize()} needs {units} credits; {db.get(CreditAccount, ACCOUNT_ID).balance} left. Add a pack to continue."
         )
-    account.balance -= units
-    account.updated_at = utcnow()
     entry = CreditEntry(
         id=new_id("crd"),
         operation=operation,
         units=units,
-        balance_after=account.balance,
+        balance_after=balance,
         feature=feature,
         mode=mode,
         llm_call_id=llm_call_id,
@@ -73,14 +76,12 @@ def charge(
         actor=actor or acting_name(),
         created_at=utcnow(),
     )
-    db.add(entry)
-    db.flush()
-    return entry
+    return CreditRepository(db).record(entry)
 
 
 def status(db: Session, recent: int = 20) -> dict:
     account = _account(db)
-    rows = db.scalars(select(CreditEntry).order_by(CreditEntry.created_at.desc()).limit(recent)).all()
+    rows = CreditRepository(db).recent(recent)
     return {
         "pack_size": account.pack_size,
         "balance": account.balance,
@@ -116,7 +117,7 @@ def add_pack(db: Session, size: int) -> dict:
 
 
 def reset(db: Session) -> None:
-    db.query(CreditEntry).delete()
+    CreditRepository(db).clear_ledger()
     account = _account(db)
     account.pack_size = DEFAULT_PACK
     account.balance = DEFAULT_PACK

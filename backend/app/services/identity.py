@@ -1,17 +1,22 @@
 """Who is acting, which patient they are open on, and what that actor may do.
 
-The demo has no passwords. The browser sends ``X-User-Id`` and ``X-Patient-Id``; a middleware
-stores them in a per-request context so routes and services can read them without a request
-object. Staff roles are Admin (Dr. Meera Shah, role id ``doctor``: registration, billing, audit and
+Staff sign in with a password (``services/auth.py``); the acting user comes from the signed
+session cookie, never from a header the browser can set. Only the test harness
+(``MEDIBYTES_ENV=test``) may name the actor with ``X-User-Id``. The open patient comes from
+``X-Patient-Id``. A middleware stores both in a per-request context so routes and services can read
+them without a request object. There is no default actor: an API request with no signed-in user is
+refused (401), and code that runs outside a request must set its actor explicitly. Staff roles are Admin (Dr. Meera Shah, role id ``doctor``: registration, billing, audit and
 the dashboard, with read-only patient pages), Senior doctor, Junior doctor and Nurse, who do the
 clinical work (see ``PERMISSIONS``). The patient is Ravi.
 
 ``ingest`` belongs to a system actor (the hospital system link). It is not selectable and is
-not a person: it is chosen by the ``X-System-Id`` header on the ingest routes only.
+not a person: it is chosen by ``X-System-Id`` on the system-only routes, with ``X-System-Secret``.
 """
 
 from __future__ import annotations
 
+import hmac
+import secrets
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 
@@ -41,7 +46,8 @@ TASK_ROLES = ("senior_doctor", "junior_doctor", "nurse")
 STARTER_USERS = tuple(USERS)  # the seed list; USERS itself is replaced from the users table in clinical mode
 DIRECTORY = {user.id: user for user in USERS}
 TASK_ASSIGNEES = {user.role: user for user in USERS if user.role in TASK_ROLES}
-DEFAULT_USER_ID = "u_meera"
+# The open patient when none is named: the demo patient, kept for demo use (lead decision, Phase 1).
+# It is not an identity; who is acting always has to be named.
 DEFAULT_PATIENT_ID = "pat_ravi"
 
 
@@ -152,20 +158,30 @@ PERMISSIONS: dict[str, set[str]] = {
     "ingest": {SYSTEM_ROLE},
 }
 
-_user_id: ContextVar[str] = ContextVar("acting_user_id", default=DEFAULT_USER_ID)
+# No default actor: unset means nobody is acting, and acting_user() refuses (fail closed).
+_user_id: ContextVar[str | None] = ContextVar("acting_user_id", default=None)
 _patient_id: ContextVar[str] = ContextVar("acting_patient_id", default=DEFAULT_PATIENT_ID)
+
+NO_ACTOR = "No one is signed in. Sign in and try again."
 
 
 def set_context(user_id: str | None, patient_id: str | None) -> tuple[Token, Token]:
-    """Set the per-request actor and patient.
+    """Set the per-request actor and patient. ``user_id=None`` leaves nobody acting.
 
     Permissive about the patient on purpose: the cohort seed and the hospital dashboard pin
     cohort ids through here. Clinical routes refuse non-browsable patients through
     ``require_browsable_patient``.
     """
-    if user_id and user_id not in DIRECTORY:
+    if user_id is not None and user_id not in DIRECTORY:
         raise ValueError(f"Unknown user {user_id}")
-    return _user_id.set(user_id or DEFAULT_USER_ID), _patient_id.set(patient_id or DEFAULT_PATIENT_ID)
+    return _user_id.set(user_id), _patient_id.set(patient_id or DEFAULT_PATIENT_ID)
+
+
+def set_system_context(system_id: str, patient_id: str | None) -> tuple[Token, Token]:
+    """Act as a system actor (the hospital system link), never as a person."""
+    if system_id not in SYSTEM_ACTORS:
+        raise ValueError(f"Unknown system {system_id}")
+    return _user_id.set(system_id), _patient_id.set(patient_id or DEFAULT_PATIENT_ID)
 
 
 def reset_context(tokens: tuple[Token, Token]) -> None:
@@ -174,7 +190,36 @@ def reset_context(tokens: tuple[Token, Token]) -> None:
 
 
 def acting_user() -> User:
-    return DIRECTORY[_user_id.get()]
+    user_id = _user_id.get()
+    actor = DIRECTORY.get(user_id) or SYSTEM_ACTORS.get(user_id) if user_id else None
+    if actor is None:
+        raise HTTPException(401, NO_ACTOR)
+    return actor
+
+
+# The request being served: method, path and a random id, for the audit trail (never a query string,
+# address, user agent or cookie). Set by main.request_context_middleware.
+_request: ContextVar[dict | None] = ContextVar("audit_request", default=None)
+
+
+def set_request_context(method: str, path: str) -> Token:
+    return _request.set({"method": method, "path": path, "request_id": secrets.token_hex(8)})
+
+
+def reset_request_context(token: Token) -> None:
+    _request.reset(token)
+
+
+def audit_context(actor_id: str | None = None) -> dict:
+    """Who and which request, as recorded on a new audit entry. Empty when there is neither."""
+    context = {}
+    user_id = actor_id or _user_id.get()
+    if user_id:
+        context["user_id"] = user_id
+    request = _request.get()
+    if request:
+        context.update(request_method=request["method"], request_path=request["path"], request_id=request["request_id"])
+    return context
 
 
 def acting_name() -> str:
@@ -207,6 +252,14 @@ def require_browsable_patient(request: Request) -> None:
             raise HTTPException(403, f"Patient {patient_id} is not available in this view")
 
 
+def system_secret_ok(request: Request) -> bool:
+    """X-System-Secret matches SYSTEM_LINK_SECRET. Unset secret: no system access (fail closed)."""
+    secret = settings.system_link_secret
+    # Bytes, not str: compare_digest raises on a non-ASCII str, and a header can carry any byte.
+    sent = request.headers.get("x-system-secret", "").encode("utf-8", "surrogateescape")
+    return bool(secret) and hmac.compare_digest(sent, secret.encode())
+
+
 def can(action: str, user: User | None = None) -> bool:
     return (user or acting_user()).role in PERMISSIONS[action]
 
@@ -223,8 +276,9 @@ def require(action: str):
 
     def check(request: Request) -> User:
         if system_only:
+            # The secret is checked here too, so a signed-in user sending X-System-Id cannot borrow the link.
             actor = SYSTEM_ACTORS.get(request.headers.get(SYSTEM_ACTOR_HEADER) or "")
-            if not actor:
+            if not actor or not system_secret_ok(request):
                 raise HTTPException(403, f"Only the hospital system link may {action.replace('_', ' ')}")
             return actor
         user = acting_user()
@@ -232,4 +286,5 @@ def require(action: str):
             raise HTTPException(403, f"{user.name} ({user.role}) may not {action.replace('_', ' ')}")
         return user
 
+    check.system_only = system_only  # the middleware lets X-System-Id act only on these routes
     return check

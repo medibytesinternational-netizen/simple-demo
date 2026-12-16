@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from ..config import settings
-from ..db import utcnow
+from ..db import release_if_read_only, utcnow
 from ..models import LLMCall
 from ..prompts import VERSIONS, load_prompt
 from ..schemas import FEATURE_MODELS
@@ -292,6 +292,7 @@ def generate_draft(
     reason: str | None = None
 
     if mode == "live":
+        release_if_read_only(db)  # the model call (up to ~45 s, twice with a repair) needs no connection
         try:
             raw, usage = _live_call(feature, prompt, context, model_cls)
             parsed = model_cls.model_validate(raw)

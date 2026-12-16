@@ -478,7 +478,7 @@ export function NotesPage() {
                     Upload lab report
                     <input
                       type="file"
-                      accept="image/*,application/pdf"
+                      accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
                       style={{ display: "none" }}
                       disabled={!canUpload || uploadLab.isPending}
                       onChange={(event) => {

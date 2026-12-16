@@ -2,21 +2,24 @@ import { Link, Navigate, useLocation } from "react-router-dom";
 import { ADMIN_NAV, ALL_ITEMS, COUNT_TONE, NAV_GROUPS, type CountKey, type NavGroup } from "./modules";
 import { ROLES, STAFF, canSee, currentRole, type AppRole } from "./roles";
 import { Icon } from "./icons";
+import { DEMO_MODE } from "../demo/config";
 
 // ASCII-only file (see Shell.tsx).
 const SEP = String.fromCharCode(183);
 
 /* ---------------------------------------------------------------- top bar */
 
-export function TopBar({ role, userId, counts, preview, onMenu, onSearch, onControls, onSwitchUser }: {
+export function TopBar({ role, userId, userName, counts, preview, onMenu, onSearch, onControls, onSwitchUser, onSignOut }: {
   role: AppRole;
   userId: string;
+  userName: string;
   counts: Record<CountKey, number>;
   preview?: string;
   onMenu: () => void;
   onSearch: () => void;
   onControls: () => void;
   onSwitchUser: (id: string) => void;
+  onSignOut: () => void;
 }) {
   const showAlerts = canSee(role, "alerts");
   return (
@@ -41,12 +44,19 @@ export function TopBar({ role, userId, counts, preview, onMenu, onSearch, onCont
             {counts.alerts ? <b>{counts.alerts}</b> : null}
           </Link>
         ) : null}
-        <label className="hx-role">
-          <span className="hx-hide-sm">Role</span>
-          <select value={userId} onChange={(e) => onSwitchUser(e.target.value)} aria-label="Sign in as">
-            {STAFF.map((s) => <option key={s.id} value={s.id}>{s.label} {SEP} {s.name}</option>)}
-          </select>
-        </label>
+        {DEMO_MODE ? (
+          <label className="hx-role">
+            <span className="hx-hide-sm">Role</span>
+            <select value={userId} onChange={(e) => onSwitchUser(e.target.value)} aria-label="Preview as">
+              {STAFF.map((s) => <option key={s.id} value={s.id}>{s.label} {SEP} {s.name}</option>)}
+            </select>
+          </label>
+        ) : (
+          <span className="hx-role">
+            <span className="hx-hide-sm">{ROLES[role].label} {SEP} {userName}</span>
+            <button type="button" className="hx-signout" onClick={onSignOut}>Sign out</button>
+          </span>
+        )}
         <button type="button" className="hx-icon-btn" onClick={onControls} aria-label="Workspace settings" title="Workspace settings">
           <Icon name="more" size={18} />
         </button>
@@ -177,7 +187,8 @@ export function Sidebar({ role, counts, patientName, inPatient, open, collapsed,
 
 /** "/" and unknown paths: send each role to its own start page. */
 export function RoleHome() {
-  return <Navigate to={ROLES[currentRole()].home} replace />;
+  const role = currentRole();
+  return role ? <Navigate to={ROLES[role].home} replace /> : null;
 }
 
 export function NotForRole({ role, page }: { role: AppRole; page: string }) {

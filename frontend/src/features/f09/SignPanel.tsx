@@ -22,8 +22,8 @@ export function SignPanel({ draft, readiness }: { draft: Draft; readiness: Readi
 
   const approve = useMutation({
     mutationFn: () =>
+      // The server records the signer as the acting user and the time from its own clock.
       post<any>(`/drafts/${draft.id}/approve`, {
-        approved_by: meta.data?.user.name || "Dr. Meera Shah",
         ...(needsReason ? { override: { reason: reason.trim() } } : {}),
       }),
     onSuccess: () => {

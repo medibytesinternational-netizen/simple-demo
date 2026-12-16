@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .helpers import ADMIN, JUNIOR, NURSE, SENIOR, FakeMediBytesHTTP, user
+from .helpers import ADMIN, JUNIOR, NURSE, SENIOR, FakeMediBytesHTTP, user, WEBM_AUDIO
 
 
 def _consent(client, headers):
@@ -25,7 +25,7 @@ def _draft(client, fake, role="", headers=None, texts=("Afebrile since morning",
         form["role"] = role
     sent = client.post(
         f"/api/notes/transcribe?encounter_id={meta['encounter']['id']}",
-        files={"file": ("p.webm", b"abc", "audio/webm")},
+        files={"file": ("p.webm", WEBM_AUDIO, "audio/webm")},
         data=form,
         headers=headers,
     )
@@ -93,7 +93,7 @@ def test_a_junior_doctors_row_needs_the_senior_doctors_approval(client, monkeypa
 
 def test_each_role_writes_only_its_own_table(client, monkeypatch):
     FakeMediBytesHTTP().install(monkeypatch)
-    upload = {"file": ("p.webm", b"abc", "audio/webm")}
+    upload = {"file": ("p.webm", WEBM_AUDIO, "audio/webm")}
     junior = user(JUNIOR)
     nurse = user(NURSE)
     _consent(client, junior)

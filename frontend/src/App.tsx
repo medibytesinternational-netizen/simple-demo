@@ -1,4 +1,10 @@
+import { useEffect, useState } from "react";
 import { Route, Routes } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
+import { SIGNED_OUT_EVENT, signedInUser } from "./api";
+import { DEMO_MODE } from "./demo/config";
+import { SignIn, UnknownRole } from "./components/SignIn";
+import { currentRole } from "./components/roles";
 import { Shell } from "./components/Shell";
 import { RoleHome } from "./components/Chrome";
 import { TimelinePage } from "./pages/Timeline";
@@ -20,9 +26,26 @@ import { PerformancePage } from "./pages/Performance";
 import { CreditsPage } from "./pages/Credits";
 
 export default function App() {
+  // The server answers only a signed-in user: ask its session who that is before anything loads.
+  // The offline preview build answers from fixtures and has no sign-in.
+  const queryClient = useQueryClient();
+  const [auth, setAuth] = useState<"checking" | "signed-in" | "signed-out">(DEMO_MODE ? "signed-in" : "checking");
+  useEffect(() => {
+    if (DEMO_MODE) return;
+    signedInUser().then(() => setAuth("signed-in"), () => setAuth("signed-out"));
+    // Drop everything read as the last user, so the next one never sees it.
+    const onSignedOut = () => { queryClient.clear(); setAuth("signed-out"); };
+    window.addEventListener(SIGNED_OUT_EVENT, onSignedOut);
+    return () => window.removeEventListener(SIGNED_OUT_EVENT, onSignedOut);
+  }, [queryClient]);
+  if (auth === "checking") return null;
+  if (auth === "signed-out") return <SignIn onSignedIn={() => setAuth("signed-in")} />;
+  // A role the app has no screens for gets no pages at all, never a default role's.
+  const role = currentRole();
+  if (!role) return <UnknownRole />;
   return (
     <Routes>
-      <Route element={<Shell />}>
+      <Route element={<Shell initialRole={role} />}>
         <Route index element={<RoleHome />} />
         <Route path="/patient" element={<PatientOverviewPage />} />
         <Route path="/timeline" element={<TimelinePage />} />

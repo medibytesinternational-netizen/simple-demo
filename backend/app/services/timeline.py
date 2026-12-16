@@ -1,23 +1,24 @@
 from __future__ import annotations
 
 import uuid
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from . import identity
 from .identity import acting_name, current_patient_id
 from .. import clock
 from ..db import utcnow
 from ..dates import parse_hospital_datetime
+from ..repositories.work_items import AlertRepository, TaskRepository
 from ..models import (
-    Alert,
     AuditEntry,
     Document,
     Encounter,
     Patient,
-    Task,
     TimelineEvent,
 )
 
@@ -86,7 +87,11 @@ def add_audit(
     before: dict | None = None,
     after: dict | None = None,
     meta: dict | None = None,
+    actor_id: str | None = None,
 ) -> AuditEntry:
+    """Record who did what. The signed-in user's id and the request (method, path, random id) go into
+    meta["context"]; `actor_id` names the user when nobody is acting yet (sign-in)."""
+    context = identity.audit_context(actor_id)
     entry = AuditEntry(
         id=new_id("aud"),
         actor_type=actor_type,
@@ -97,7 +102,7 @@ def add_audit(
         patient_id=patient_id,
         before=before or {},
         after=after or {},
-        meta=meta or {},
+        meta={**(meta or {}), "context": context} if context else meta or {},
         created_at=utcnow(),
     )
     db.add(entry)
@@ -150,6 +155,42 @@ def add_event(
     return event
 
 
+@contextmanager
+def prefetched(db: Session):
+    """For a read-only view that opens EVERY patient (the hospital dashboard and patient list): load what
+    get_state reads per patient (approved events, tasks, alerts, documents, medicine decisions) once for the
+    hospital, so those lookups come from memory instead of ~7 queries per patient. Same filters and order as
+    the per-patient queries; list_events and get_state use it while it is open."""
+    from ..models_ext.f06_decisions import ReconciliationDecision
+
+    def group(rows, key):
+        out: dict = {}
+        for row in rows:
+            out.setdefault(key(row), []).append(row)
+        return out
+
+    def newest_first(rows, attr):  # NULLs first, as PostgreSQL's DESC puts them
+        return sorted(rows, key=lambda row: (getattr(row, attr) is None, getattr(row, attr) or datetime.min), reverse=True)
+
+    events = db.scalars(
+        select(TimelineEvent).where(TimelineEvent.status.in_(["approved", "superseded"])).order_by(TimelineEvent.occurred_at.desc())
+    )
+    by_encounter = lambda row: (row.patient_id, row.encounter_id)  # noqa: E731
+    tasks, alerts, documents = TaskRepository(db).all(), AlertRepository(db).all(), list(db.scalars(select(Document)))
+    db.info["prefetch"] = {
+        "all": {"tasks": tasks, "alerts": alerts, "documents": documents},  # for the caller's own counts: no second load
+        "events": group(events, by_encounter),
+        "tasks": group(newest_first(tasks, "created_at"), by_encounter),
+        "alerts": group(newest_first(alerts, "created_at"), by_encounter),
+        "documents": group(newest_first(documents, "uploaded_at"), lambda row: row.patient_id),
+        "decisions": group(db.scalars(select(ReconciliationDecision).order_by(ReconciliationDecision.decided_at, ReconciliationDecision.id)), by_encounter),
+    }
+    try:
+        yield
+    finally:
+        db.info.pop("prefetch", None)
+
+
 def list_events(
     db: Session,
     patient_id: str | None = None,
@@ -158,6 +199,9 @@ def list_events(
     approved_only: bool = True,
     limit: int = 300,
 ) -> list[TimelineEvent]:
+    cache = db.info.get("prefetch")
+    if cache is not None and "events" in cache and patient_id and encounter_id and approved_only:
+        return cache["events"].get((patient_id, encounter_id), [])[:limit]
     stmt = select(TimelineEvent).where(TimelineEvent.patient_id == (patient_id or current_patient_id()))
     if encounter_id:
         stmt = stmt.where(TimelineEvent.encounter_id == encounter_id)
@@ -266,27 +310,21 @@ def get_state(
         if event.type == "device_reading"
     ]
     icu_entries.sort(key=lambda item: item.get("recorded_at", ""))
-    tasks = list(
-        db.scalars(
-            select(Task)
-            .where(Task.patient_id == patient.id, Task.encounter_id == encounter.id)
-            .order_by(Task.created_at.desc())
+    cache = db.info.get("prefetch")
+    if cache is not None and "tasks" in cache:
+        tasks = list(cache["tasks"].get((patient.id, encounter.id), []))
+        alerts = list(cache["alerts"].get((patient.id, encounter.id), []))
+        documents = list(cache["documents"].get(patient.id, []))
+    else:
+        tasks = TaskRepository(db).for_encounter(encounter.id, patient_id=patient.id)
+        alerts = AlertRepository(db).for_encounter(encounter.id, patient_id=patient.id)
+        documents = list(
+            db.scalars(
+                select(Document)
+                .where(Document.patient_id == patient.id)
+                .order_by(Document.uploaded_at.desc())
+            )
         )
-    )
-    alerts = list(
-        db.scalars(
-            select(Alert)
-            .where(Alert.patient_id == patient.id, Alert.encounter_id == encounter.id)
-            .order_by(Alert.created_at.desc())
-        )
-    )
-    documents = list(
-        db.scalars(
-            select(Document)
-            .where(Document.patient_id == patient.id)
-            .order_by(Document.uploaded_at.desc())
-        )
-    )
     notes = {
         key: next((e for e in events if e.type == key), None)
         for key in (

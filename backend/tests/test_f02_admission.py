@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from app.services.cached.f02_admission import f2_admission_note
 
-from .helpers import ASTHMA, SHORT_VISIT, generate_note
+from .helpers import ASTHMA, SHORT_VISIT, generate_note, WEBM_AUDIO
 
 ADMIT = (
     "Doctor: We are admitting her as an emergency.\n"
@@ -152,7 +152,7 @@ def test_admission_voice_is_sorted_into_the_six_sections_and_nothing_else_is_fil
     assert consent.status_code == 200, consent.text
     meta = client.get("/api/meta", headers=h).json()
     speech = "Get a chest x-ray."
-    sent = client.post(f"/api/notes/transcribe?encounter_id={meta['encounter']['id']}", files={"file": ("admit.webm", b"abc", "audio/webm")}, data={"feature": "F2"}, headers=h)
+    sent = client.post(f"/api/notes/transcribe?encounter_id={meta['encounter']['id']}", files={"file": ("admit.webm", WEBM_AUDIO, "audio/webm")}, data={"feature": "F2"}, headers=h)
     assert sent.status_code == 200, sent.text
     fake.set_success(sent.json()["job_id"], speech)
     done = client.get(f"/api/notes/transcriptions/{sent.json()['audio_id']}?encounter_id={meta['encounter']['id']}", headers=h).json()

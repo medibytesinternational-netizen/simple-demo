@@ -14,6 +14,9 @@ if _test_database_url:
     if not _test_database_url.startswith(("sqlite://", "postgresql://", "postgresql+psycopg://")):
         raise RuntimeError("TEST_DATABASE_URL must point to SQLite or PostgreSQL")
     os.environ["DATABASE_URL"] = _test_database_url
+    # Optional: run the app as a non-owner login (see app/db_roles.py) and migrate as the owner.
+    if os.environ.get("TEST_MIGRATION_DATABASE_URL"):
+        os.environ["MIGRATION_DATABASE_URL"] = os.environ["TEST_MIGRATION_DATABASE_URL"]
 else:
     os.environ["DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
 # Uploads, signed notes and intake files go to the temporary folder too, never the real uploads/.
@@ -24,6 +27,11 @@ os.environ["MEDIBYTES_BACKGROUND"] = "0"
 # Scenario clock: tests are written against the fixed demo time.
 os.environ["MEDIBYTES_CLOCK"] = "demo"
 os.environ["CLINICAL_PG_SCHEMA"] = os.environ.get("TEST_CLINICAL_SCHEMA", "0")
+# A test-only system-link secret. Never use a real secret value here.
+os.environ["SYSTEM_LINK_SECRET"] = "test-system-secret-ci"
+# Test mode: tests name the acting user with X-User-Id (helpers.user / acting_as) instead of signing in.
+os.environ["MEDIBYTES_ENV"] = "test"
+os.environ["SESSION_SECRET"] = "test-session-secret-ci"
 os.environ.pop("OPENAI_BASE_URL", None)
 
 import pytest  # noqa: E402

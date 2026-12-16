@@ -29,7 +29,18 @@ function store(key: string, value: string | null) {
   }
 }
 
+export type SignedInUser = { id: string; name: string; role: string; home: string };
+
+// Who the server's session says is signed in (from /auth/login or /auth/me). Kept in memory only, never
+// stored or sent: the server takes the acting user from its own signed cookie.
+let signedIn: SignedInUser | null = null;
+
+/**
+ * Browser-side memory: who signed in, which patient is open, and, in the offline preview only (no
+ * server, no sign-in), which staff member the preview's role menu shows.
+ */
 export const session = {
+  signedIn: () => signedIn,
   user: () => stored(USER_KEY),
   patient: () => stored(PATIENT_KEY),
   setUser: (id: string | null) => store(USER_KEY, id),
@@ -49,12 +60,17 @@ async function previewRequest<T>(path: string, options: RequestInit): Promise<T>
   }
 }
 
-/** A request to the API with the session headers; a failed response throws an ApiError with the server's reason. */
+/** Sent with every request: a cookie goes along on its own, this header does not, so writes need it (CSRF). */
+const CSRF_HEADER = "X-Requested-With";
+const CSRF_VALUE = "MediBytes";
+/** Fired when the server says no one is signed in (session expired or ended): the app shows sign-in. */
+export const SIGNED_OUT_EVENT = "mb:signed-out";
+
+/** A request to the API with the session cookie; a failed response throws an ApiError with the server's reason. */
 export async function apiFetch(path: string, options: RequestInit = {}): Promise<Response> {
   const headers = new Headers(options.headers || {});
-  const user = session.user();
   const patient = session.patient();
-  if (user) headers.set("X-User-Id", user);
+  headers.set(CSRF_HEADER, CSRF_VALUE);
   // A caller may name the patient (a profile opened from a list); otherwise the open patient.
   if (patient && !headers.has("X-Patient-Id")) headers.set("X-Patient-Id", patient);
   if (options.body && !(options.body instanceof FormData)) {
@@ -62,7 +78,7 @@ export async function apiFetch(path: string, options: RequestInit = {}): Promise
   }
   let response: Response;
   try {
-    response = await fetch(`/api${path}`, { ...options, headers });
+    response = await fetch(`/api${path}`, { ...options, headers, credentials: "same-origin" });
   } catch {
     throw new ApiError(BACKEND_UNREACHABLE, 0);
   }
@@ -81,6 +97,10 @@ export async function apiFetch(path: string, options: RequestInit = {}): Promise
     }
     // A non-JSON 5xx comes from the dev proxy when the FastAPI server is not running.
     if (!fromBackend && response.status >= 500) detail = BACKEND_UNREACHABLE;
+    if (response.status === 401 && !path.startsWith("/auth/")) {
+      signedIn = null;
+      window.dispatchEvent(new Event(SIGNED_OUT_EVENT));
+    }
     throw new ApiError(String(detail), response.status);
   }
   return response;
@@ -99,10 +119,36 @@ export const post = <T,>(path: string, body?: any) =>
 export const patch = <T,>(path: string, body: any) =>
   api<T>(path, { method: "PATCH", body: JSON.stringify(body) });
 
+/** Signs in with a user name (staff id or email) and password; the server sets the session cookie. */
+export async function signIn(username: string, password: string): Promise<SignedInUser> {
+  const response = await apiFetch("/auth/login", { method: "POST", body: JSON.stringify({ username, password }) });
+  const { user } = (await response.json()) as { user: SignedInUser };
+  signedIn = user;
+  return user;
+}
+
+/** Who the server's session says is signed in; throws ApiError 401 when no one is. */
+export async function signedInUser(): Promise<SignedInUser> {
+  const response = await apiFetch("/auth/me");
+  const { user } = (await response.json()) as { user: SignedInUser };
+  signedIn = user;
+  return user;
+}
+
+export async function signOut() {
+  try {
+    await apiFetch("/auth/logout", { method: "POST" });
+  } finally {
+    signedIn = null;
+    window.dispatchEvent(new Event(SIGNED_OUT_EVENT));
+  }
+}
+
 /** Opens a server-rendered page (print view, review pack). The preview serves static copies only. */
 export function openApiWindow(path: string) {
   if (!DEMO_MODE) {
-    window.open(`/api${path}`, "_blank");
+    // Fetched, not linked, so the open patient (X-Patient-Id) goes along with the request.
+    void openInNewTab(() => apiObjectUrl(path)).catch((error) => window.alert(error?.message || "Could not open the page."));
     return;
   }
   if (path === "/revenue/claim-prep/pack.html") {
@@ -119,6 +165,15 @@ export function openApiWindow(path: string) {
 export async function storedFileUrl(documentId: string): Promise<string> {
   if (DEMO_MODE) throw new ApiError(PREVIEW_WRITE_MESSAGE, 403);
   const response = await apiFetch(`/documents/${encodeURIComponent(documentId)}/file`);
+  return URL.createObjectURL(await response.blob());
+}
+
+/**
+ * Any API response (a stored file, a print page) as a local object URL, fetched with the session
+ * headers. Accepts a path with or without the "/api" prefix (the server's image_url has it).
+ */
+export async function apiObjectUrl(path: string): Promise<string> {
+  const response = await apiFetch(path.startsWith("/api/") ? path.slice(4) : path);
   return URL.createObjectURL(await response.blob());
 }
 

@@ -84,10 +84,8 @@ export function DraftReview({ draft }: { draft: Draft }) {
         await patch(`/drafts/${draft.id}`, { content, editor: meta.data?.user.name });
         content = undefined;
       }
-      return post<any>(`/drafts/${draft.id}/approve`, {
-        content,
-        approved_by: meta.data?.user.name || "Dr. Meera Shah",
-      });
+      // The server records the signer as the acting user and the time from its own clock.
+      return post<any>(`/drafts/${draft.id}/approve`, { content });
     },
     onSuccess: () => {
       setError("");

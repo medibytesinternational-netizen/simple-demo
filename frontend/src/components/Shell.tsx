@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiError, get, post, session } from "../api";
+import { ApiError, get, post, session, signOut } from "../api";
 import { useCan } from "../session";
 import type { AppState, Credits, Meta } from "../types";
 import { EvidenceDrawer } from "./Evidence";
@@ -9,7 +9,7 @@ import { Modal } from "./Modal";
 import { Launchpad } from "./Launchpad";
 import { NotForRole, PatientBar, Sidebar, TopBar } from "./Chrome";
 import { findActive, isPatientRoute } from "./modules";
-import { DEFAULT_STAFF_ID, ROLES, STAFF, canSee, currentRole, staffById } from "./roles";
+import { ROLES, STAFF, canSee, previewStaff, type AppRole } from "./roles";
 import { DEMO_MODE, PREVIEW_LABEL } from "../demo/config";
 
 // This file stays ASCII-only: a backend test reads it with the platform default encoding.
@@ -19,16 +19,19 @@ const COLLAPSE_KEY = "mb.nav.collapsed";
 // Documents still waiting for a person to confirm what OCR read.
 const AWAITING_REVIEW = new Set(["needs_confirmation", "pending", "needs_manual_entry"]);
 
-// A browser that last ran with an older staff list may hold a user id that no longer exists; drop it
-// once at load. A stale patient id is handled below: the server refuses it and the shell falls back.
-if (!STAFF.some((s) => s.id === (session.user() || DEFAULT_STAFF_ID))) session.setUser(null);
+// Offline preview: a browser that last ran with an older staff list may hold a preview id that no longer
+// exists; drop it once at load. A stale patient id is handled below: the server refuses it and the shell
+// falls back. Outside the preview the signed-in user comes from the server's session (App.tsx).
+const storedUser = session.user();
+if (DEMO_MODE && storedUser && !STAFF.some((s) => s.id === storedUser)) session.setUser(null);
 
 function readCollapsed() {
   try { return window.localStorage.getItem(COLLAPSE_KEY) === "1"; } catch { return false; }
 }
 const isNarrow = () => window.matchMedia("(max-width: 900px)").matches;
 
-export function Shell() {
+/** The app frame. App renders it only for a signed-in user whose role it knows (`initialRole`). */
+export function Shell({ initialRole }: { initialRole: AppRole }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
@@ -37,7 +40,7 @@ export function Shell() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(readCollapsed);
-  const [role, setRole] = useState(currentRole);
+  const [role, setRole] = useState<AppRole>(initialRole);
   const canReset = useCan("reset_workspace");
 
   const meta = useQuery<Meta>({ queryKey: ["meta"], queryFn: () => get<Meta>("/meta"), refetchInterval: 30000 });
@@ -97,7 +100,9 @@ export function Shell() {
   const billingOverview = role === "admin" && location.pathname === "/revenue" && !new URLSearchParams(location.search).get("patient");
   const inPatient = isPatientRoute(location.pathname) && !billingOverview;
   const allowed = !active || canSee(role, active.id);
-  const userId = session.user() || DEFAULT_STAFF_ID;
+  const me = DEMO_MODE ? previewStaff(session.user()) : session.signedIn();
+  const userId = me?.id ?? "";
+  const userName = me?.name ?? "";
 
   const toggleNav = () => {
     if (isNarrow()) { setNavOpen((v) => !v); return; }
@@ -114,18 +119,20 @@ export function Shell() {
       <TopBar
         role={role}
         userId={userId}
+        userName={userName}
         counts={counts}
         preview={DEMO_MODE ? PREVIEW_LABEL : undefined}
         onMenu={toggleNav}
         onSearch={() => setSearchOpen(true)}
         onControls={() => setResetOpen(true)}
         onSwitchUser={(id) => {
-          const next = staffById(id);
-          session.setUser(next.id === DEFAULT_STAFF_ID ? null : next.id);
+          const next = previewStaff(id);
+          session.setUser(next.id);  // offline preview only: there is no server session to change
           setRole(next.app);
           queryClient.clear();
           navigate(ROLES[next.app].home);
         }}
+        onSignOut={() => { void signOut().then(() => navigate("/")); }}
       />
 
       <div className={`hx-body${collapsed ? " nav-collapsed" : ""}`}>

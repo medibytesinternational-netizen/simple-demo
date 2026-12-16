@@ -896,13 +896,23 @@ CREATE TABLE stored_files (
   tenant_id   varchar(32) NOT NULL REFERENCES tenants (id),
   key         text        NOT NULL CHECK (key ~ '^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_.-]+)*$' AND key !~ '(^|/)\.+(/|$)'),
   mime        text,
-  content     bytea       NOT NULL,
+  content     bytea,                 -- empty only for an object row (storage = 'object'), see alembic 0012
   size_bytes  bigint      NOT NULL CHECK (size_bytes >= 0),
   sha256      char(64)    NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
   created_at  timestamptz NOT NULL DEFAULT now(),
+  storage     text        NOT NULL DEFAULT 'db' CHECK (storage IN ('db', 'object')),
+  object_key  text,                  -- <tenant id>/<random>, made by the server
+  enc_key_id  text,
+  verified_at timestamptz,
   PRIMARY KEY (tenant_id, key),
-  CHECK (size_bytes = octet_length(content))
+  CONSTRAINT stored_files_location CHECK (
+    (storage = 'db' AND content IS NOT NULL AND size_bytes = octet_length(content))
+    OR (storage = 'object' AND object_key IS NOT NULL AND enc_key_id IS NOT NULL)),
+  CONSTRAINT stored_files_object_key_shape CHECK (
+    object_key IS NULL
+    OR (object_key ~ '^[A-Za-z0-9_-]{1,32}/[0-9a-f]{32}$' AND split_part(object_key, '/', 1) = tenant_id))
 );
+CREATE UNIQUE INDEX ux_stored_files_object_key ON stored_files (object_key) WHERE object_key IS NOT NULL;
 
 -- Intake captures: the recording or document taken at the front desk, before the patient is
 -- registered. The metadata is a row; the file itself is a stored_files row under the relative path.
@@ -998,8 +1008,9 @@ CREATE TABLE llm_calls (
 );
 CREATE INDEX ix_llm_calls_feature ON llm_calls (tenant_id, feature, created_at DESC);
 
--- Who did what. Append-only in production: the trigger refuses updates and deletes when the
--- tenant is a production tenant (the demo reset still clears a demo tenant).
+-- Who did what. Append-only: the trigger refuses UPDATE and TRUNCATE always, and DELETE unless the
+-- tenant is explicitly a demo tenant (the demo reset still clears a demo tenant). seq, prev_hash and
+-- row_hash form a per-hospital SHA-256 chain (app/audit_chain.py); they are NULL on legacy entries.
 CREATE TABLE audit_entries (
   tenant_id   varchar(32) NOT NULL REFERENCES tenants (id),
   id          varchar(64) NOT NULL,
@@ -1013,19 +1024,32 @@ CREATE TABLE audit_entries (
   after       jsonb       NOT NULL DEFAULT '{}',
   meta        jsonb       NOT NULL DEFAULT '{}',
   created_at  timestamptz NOT NULL DEFAULT now(),
+  seq         bigint,
+  prev_hash   bytea,
+  row_hash    bytea,
   PRIMARY KEY (tenant_id, id)
 );
 CREATE INDEX ix_audit_patient ON audit_entries (tenant_id, patient_id, created_at DESC);
+CREATE UNIQUE INDEX ux_audit_seq ON audit_entries (tenant_id, seq) WHERE seq IS NOT NULL;
 
+-- Same as alembic/sql/0011_audit_integrity.sql: a missing or unreadable tenants row refuses the DELETE.
 CREATE FUNCTION audit_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  env text;
 BEGIN
-  IF (SELECT environment FROM tenants WHERE id = OLD.tenant_id) = 'production' THEN
-    RAISE EXCEPTION 'audit entries are append-only in production' USING ERRCODE = 'integrity_constraint_violation';
+  IF TG_OP IN ('UPDATE', 'TRUNCATE') THEN
+    RAISE EXCEPTION 'audit entries cannot be changed or truncated' USING ERRCODE = 'integrity_constraint_violation';
   END IF;
-  RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+  SELECT environment INTO env FROM tenants WHERE id = OLD.tenant_id;
+  IF env IS DISTINCT FROM 'demo' THEN
+    RAISE EXCEPTION 'audit entries can be deleted only in a demo hospital' USING ERRCODE = 'integrity_constraint_violation';
+  END IF;
+  RETURN OLD;
 END $$;
 CREATE TRIGGER trg_audit_append_only BEFORE UPDATE OR DELETE ON audit_entries
   FOR EACH ROW EXECUTE FUNCTION audit_append_only();
+CREATE TRIGGER trg_audit_no_truncate BEFORE TRUNCATE ON audit_entries
+  FOR EACH STATEMENT EXECUTE FUNCTION audit_append_only();
 
 -- S17 hospital-system link: what came in, and FHIR resources waiting to go out.
 CREATE TABLE integration_syncs (
@@ -1062,6 +1086,27 @@ CREATE TABLE outbound_messages (
 );
 CREATE INDEX ix_outbound_due ON outbound_messages (tenant_id, status, next_attempt_at) WHERE status IN ('queued', 'failed');
 
+-- ─────────────────────────────────────────────────────────────── signed-in sessions
+-- One row per signed-in browser. The cookie carries a random 256-bit id; only its SHA-256 is stored.
+-- Logout, a password change or deactivating the user revokes the row, so a copied cookie stops working.
+-- No IP address or user agent is kept. Runtime only: never seeded. Same table as
+-- alembic/sql/0009_user_sessions.sql.
+CREATE TABLE user_sessions (
+  tenant_id      varchar(32) NOT NULL REFERENCES tenants (id),
+  id_hash        bytea       NOT NULL CHECK (octet_length(id_hash) = 32),
+  user_id        varchar(64) NOT NULL,
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  last_seen_at   timestamptz NOT NULL DEFAULT now(),
+  expires_at     timestamptz NOT NULL,
+  revoked_at     timestamptz,
+  revoked_reason text        CHECK (revoked_reason IN ('logout', 'password_change', 'deactivated')),
+  PRIMARY KEY (tenant_id, id_hash),
+  FOREIGN KEY (tenant_id, user_id) REFERENCES users (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
+  CHECK (expires_at > created_at),
+  CHECK ((revoked_at IS NULL) = (revoked_reason IS NULL))
+);
+CREATE INDEX ix_user_sessions_user ON user_sessions (tenant_id, user_id) WHERE revoked_at IS NULL;
+
 -- ─────────────────────────────────────────────────────────────── row-level security
 -- Every table with tenant_id is visible only to the tenant named in the session setting
 -- app.tenant_id (SET LOCAL app.tenant_id = '...' at the start of each request transaction).
@@ -1079,5 +1124,13 @@ BEGIN
                      WITH CHECK (tenant_id = current_setting('app.tenant_id', true))$p$, t);
   END LOOP;
 END $$;
+
+-- tenants is keyed by id, not tenant_id, so the loop above skips it: a hospital sees only its own row.
+-- Same as alembic/sql/0010_tenants_rls.sql. Foreign keys to tenants(id) bypass row-level security.
+ALTER TABLE tenants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tenants FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_isolation ON tenants
+  USING (id = current_setting('app.tenant_id', true))
+  WITH CHECK (id = current_setting('app.tenant_id', true));
 
 COMMIT;

@@ -8,7 +8,7 @@ from app import background
 from app.db import SessionLocal
 from app.services import credits
 
-from .helpers import SHORT_VISIT, discharge, generate_note
+from .helpers import SHORT_VISIT, as_patient, discharge, generate_note
 
 DOCTOR = "u_meera"  # the Admin (role id "doctor")
 SENIOR = "u_arjun"
@@ -21,10 +21,10 @@ def as_user(user_id: str) -> dict:
 
 # ---------- roles ----------
 
-def test_default_user_is_the_admin_who_lands_on_the_dashboard(client):
+def test_the_admin_lands_on_the_dashboard_and_there_is_no_default_user(client):
     from app.services import identity
 
-    assert identity.DEFAULT_USER_ID == DOCTOR  # a request with no X-User-Id acts as the Admin
+    assert not hasattr(identity, "DEFAULT_USER_ID")  # fail closed: nobody acts unless named
     me = client.get("/api/meta", headers=as_user(DOCTOR)).json()
     assert me["user"]["role"] == "doctor" and me["user"]["home"] == "/dashboard"
     assert me["demo_user"] == "Dr. Meera Shah"
@@ -81,7 +81,8 @@ def test_credit_pack_starts_full_and_resets(client):
     }
     db = SessionLocal()
     try:
-        credits.charge(db, "discharge_summary", feature="F9")
+        with as_patient("pat_ravi"):  # a service call outside a request names its actor
+            credits.charge(db, "discharge_summary", feature="F9")
         db.commit()
     finally:
         db.close()

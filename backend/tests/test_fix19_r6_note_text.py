@@ -10,7 +10,7 @@ import pytest
 from app.db import SessionLocal
 from app.models import Alert, AuditEntry, TimelineEvent
 
-from .helpers import generate_note, inject_event
+from .helpers import SYSTEM, generate_note, inject_event
 
 METFORMIN_ORDER = "evt_seed_med_metformin"
 STOP = "Doctor: Stop metformin until renal function improves."
@@ -118,7 +118,7 @@ def test_evaluating_twice_leaves_exactly_one_open_alert(client):
     (first,) = _open_r6()
     created, updated = _audits("alert_created"), _audits("alert_updated")
     for _ in range(2):
-        assert client.post("/api/alerts/evaluate", headers={"X-System-Id": "sys_hms"}).json()["created"] == []
+        assert client.post("/api/alerts/evaluate", headers=SYSTEM).json()["created"] == []
     rows = _r6()
     assert len(rows) == 1 and rows[0] == first
     assert _audits("alert_created") == created
@@ -136,7 +136,7 @@ def test_a_plan_action_on_the_same_note_decides_over_the_note_text(client):
                  "plan_actions": [{"action": "hold", "drug": "Metformin", "status": "resolved"}]},
         source="test_feed", author_type="system", author_name="Test feed", status="approved",
     )
-    client.post("/api/alerts/evaluate", headers={"X-System-Id": "sys_hms"})
+    client.post("/api/alerts/evaluate", headers=SYSTEM)
     assert _open_r6() == []
 
 
@@ -148,6 +148,6 @@ def test_discontinue_in_an_approved_round_note_raises_the_alert(client):
         payload={"note_claims": [{"text": "Discontinue metformin now."}]},
         source="test_feed", author_type="system", author_name="Test feed", status="approved",
     )
-    client.post("/api/alerts/evaluate", headers={"X-System-Id": "sys_hms"})
+    client.post("/api/alerts/evaluate", headers=SYSTEM)
     (row,) = _open_r6()
     assert set(row["evidence"]) == {note_id, METFORMIN_ORDER}

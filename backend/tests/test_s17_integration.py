@@ -24,7 +24,7 @@ from app.models import Encounter, Patient, TimelineEvent
 from app.models_ext.s17_integration import IntegrationSync, OutboundMessage
 from app.services.timeline import get_state
 
-HMS = {"X-System-Id": "sys_hms"}  # the system actor: not a user, not selectable
+from .helpers import SYSTEM as HMS  # the system actor: not a user, not selectable
 SYSTEM = "demo-hms"
 MR = {"coding": [{"system": "http://terminology.hl7.org/CodeSystem/v2-0203", "code": "MR"}]}
 

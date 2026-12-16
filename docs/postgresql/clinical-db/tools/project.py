@@ -67,6 +67,7 @@ ENCOUNTER_KIND = {"inpatient": "IPD", "daycare": "DAYCARE"}
 VITAL_KEYS = {"temperature_c": ("Temperature", "°C"), "heart_rate": ("Heart rate", "bpm"), "systolic": ("Systolic BP", "mmHg"),
               "diastolic": ("Diastolic BP", "mmHg"), "respiratory_rate": ("Respiratory rate", "/min"), "spo2": ("SpO2", "%")}
 ARRAY_COLS = {"evidence_event_ids", "documentation_event_ids", "source_event_ids", "source_segment_ids", "created_from_event_ids"}
+BYTEA_COLS = {"prev_hash", "row_hash"}                       # the audit hash chain
 JSON_COLS = {("outbound_messages", "payload")}           # json, not jsonb: exact bytes
 OPERATIONAL = ["tasks", "alerts", "investigation_requests", "referrals", "document_requests", "f06_reconciliation_decisions",
                "tariff_items", "bill_line_items", "claim_reviews", "credit_account", "credit_ledger", "llm_calls",
@@ -110,6 +111,8 @@ def q(value, col=None, table=None):
         return repr(value)
     if isinstance(value, (bytes, bytearray, memoryview)):
         return "'\\x" + bytes(value).hex() + "'::bytea"
+    if col in BYTEA_COLS and isinstance(value, str) and value.startswith("\\x"):  # hex written by oracle.py / capture_plugin.py
+        return "'" + value + "'::bytea"
     if col in ARRAY_COLS:
         return "ARRAY[" + ",".join(q(v) for v in value) + "]::text[]" if value else "'{}'"
     if isinstance(value, (list, dict)):
@@ -239,6 +242,8 @@ def project_world(world, tenant, stats):
         out.append(insert("intake_captures", row))
     intake_ids = {c.get("id") for c in world.get("intake_captures", []) if c}
     for stored in world.get("stored_files", []):
+        if stored.get("storage") == "object":
+            continue  # an encrypted object is bound to its own hospital and holds no bytes here: a projection carries database files only
         row = copy_row("stored_files", stored, tenant)
         if not row.get("created_at"):
             row.pop("created_at", None)  # a file read from disk has no date; the column default applies

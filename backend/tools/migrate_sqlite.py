@@ -219,6 +219,8 @@ def _normalize_paths(world: dict[str, list[dict]], uploads_dir: Path) -> list[di
     """Relative keys for every stored path, with a digest per file. File contents come from the source's
     stored_files table; a file still found only on disk is added to it, so the target holds every file."""
     file_report = []
+    if any(row.get("storage") == "object" for row in world.get("stored_files", [])):
+        raise ValueError("Files kept in encrypted object storage cannot be moved by this tool: it copies database-stored files only")
     stored = {row["key"]: row for row in world.setdefault("stored_files", [])}
 
     def file_info(relative: str | None) -> dict:
@@ -263,10 +265,14 @@ def _require_empty_target(database_url: str) -> None:
         with connection.cursor() as cursor:
             cursor.execute("SELECT version_num FROM alembic_version")
             version = cursor.fetchone()
-            if not version or version[0] != "0008_stored_files":
-                raise RuntimeError("target must be at Alembic revision 0008_stored_files before importing")
-            # Row-level security (FORCE, so the table owner too) hides every other tenant's rows from the
-            # counts below, which then all read 0. tenants has no RLS and every tenant row references it.
+            if not version or version[0] != "0012_stored_files_objects":
+                raise RuntimeError("target must be at Alembic revision 0012_stored_files_objects before importing")
+            # Row-level security (FORCE, so the table owner too) hides every other hospital's rows, tenants
+            # included, from the counts below, which would then all read 0. Only a login that bypasses it can check.
+            cursor.execute("SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user")
+            if not cursor.fetchone()[0]:
+                raise RuntimeError("the import must run as a superuser or BYPASSRLS login: row-level security would hide "
+                                   "other hospitals' rows from the check that the target is empty")
             cursor.execute("SELECT id FROM tenants ORDER BY id LIMIT 5")
             existing = [row[0] for row in cursor.fetchall()]
             if existing:

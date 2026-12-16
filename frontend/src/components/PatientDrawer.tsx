@@ -1,7 +1,7 @@
 import { Fragment, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { get } from "../api";
+import { apiObjectUrl, get, openInNewTab } from "../api";
 import { formatHospitalDateTime } from "../dates";
 import type { AppState, DocumentSummary } from "../types";
 import { VITALS, firstGist, vitalValue } from "../pages/PatientOverview";
@@ -28,6 +28,23 @@ function fmtSize(bytes: number) {
 
 function fmtDate(value?: string | null) {
   return value ? formatHospitalDateTime(value, "en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "Not recorded";
+}
+
+function viewStored(url: string) {
+  openInNewTab(() => apiObjectUrl(url)).catch((error) => window.alert(error?.message || "Could not open the file."));
+}
+
+async function downloadStored(url: string, filename: string) {
+  try {
+    const local = await apiObjectUrl(url);
+    const link = document.createElement("a");
+    link.href = local;
+    link.download = filename;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(local), 1000);
+  } catch (error: any) {
+    window.alert(error?.message || "Could not download the file.");
+  }
 }
 
 export function PatientDrawer({ row, onClose, onEdit }: { row: DirectoryRow; onClose: () => void; onEdit?: () => void }) {
@@ -164,8 +181,11 @@ function Documents({ row }: { row: DirectoryRow }) {
                 <td className="nowrap">{fmtDate(d.when)}</td>
                 <td><span className={`badge ${d.preview ? "badge-warning" : "badge-neutral"}`}>{d.status}</span></td>
                 <td className="right nowrap">
-                  {d.url ? <a className="btn btn-sm" href={d.url} target="_blank" rel="noreferrer">View</a> : null}
-                  {d.url ? <a className="btn btn-sm" href={d.url} download={d.filename}>Download</a> : null}
+                  {d.url && d.preview ? <a className="btn btn-sm" href={d.url} target="_blank" rel="noreferrer">View</a> : null}
+                  {d.url && d.preview ? <a className="btn btn-sm" href={d.url} download={d.filename}>Download</a> : null}
+                  {/* Stored files are fetched with the session headers: a plain link names no user and is refused. */}
+                  {d.url && !d.preview ? <button type="button" className="btn btn-sm" onClick={() => viewStored(d.url!)}>View</button> : null}
+                  {d.url && !d.preview ? <button type="button" className="btn btn-sm" onClick={() => downloadStored(d.url!, d.filename)}>Download</button> : null}
                   {d.preview && !d.archived ? <button className="btn btn-sm btn-danger" onClick={() => { setArchiving(d); setReason(""); }}>Archive…</button> : null}
                 </td>
               </tr>

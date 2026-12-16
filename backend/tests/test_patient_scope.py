@@ -96,7 +96,8 @@ def test_hospital_level_routes_work_whichever_patient_is_open(client):
 
 
 def test_exempt_modules_are_exactly_the_hospital_level_ones():
-    assert HOSPITAL_LEVEL_MODULES == {"hospital", "platform", "integration", "insights"}
+    # auth: sign-in, sign-out and who is signed in need no open patient.
+    assert HOSPITAL_LEVEL_MODULES == {"hospital", "platform", "integration", "insights", "auth"}
 
 
 
