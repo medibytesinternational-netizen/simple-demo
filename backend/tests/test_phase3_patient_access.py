@@ -190,12 +190,13 @@ LISTS = ["/api/alerts", "/api/tasks", "/api/referrals", "/api/investigation-requ
 
 @pytest.mark.parametrize("path", LISTS)
 def test_naming_another_patients_consultation_is_404_like_an_unknown_one(client, world, path):
-    foreign = client.get(f"{path}?encounter_id={world.encounter}")
-    unknown = client.get(f"{path}?encounter_id=enc_no_such")
+    who = user(ADMIN) if path == "/api/revenue/claim-prep" else {}  # billing is the Admin's (revenue_work)
+    foreign = client.get(f"{path}?encounter_id={world.encounter}", headers=who)
+    unknown = client.get(f"{path}?encounter_id=enc_no_such", headers=who)
     assert foreign.status_code == 404
     assert (foreign.status_code, foreign.json()) == (unknown.status_code, unknown.json())
-    assert client.get(f"{path}?encounter_id={A_ENCOUNTER}").status_code == 200  # the open patient's own is fine
-    assert client.get(f"{path}?encounter_id={world.encounter}", headers=world.as_b).status_code == 200
+    assert client.get(f"{path}?encounter_id={A_ENCOUNTER}", headers=who).status_code == 200  # the open patient's own is fine
+    assert client.get(f"{path}?encounter_id={world.encounter}", headers={**who, **world.as_b}).status_code == 200
 
 
 def test_lists_show_only_the_open_patients_records(client, world):

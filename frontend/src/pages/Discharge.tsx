@@ -1,10 +1,13 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+import { Abbr, Frequency } from "../components/Abbr";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { get, openApiWindow, post } from "../api";
 import { formatHospitalDate } from "../dates";
 import type { Draft, Meta } from "../types";
 import { DraftReview } from "../components/DraftReview";
 import { ReadinessPanel } from "../features/f09/ReadinessPanel";
+import { RefreshBar } from "../components/RefreshBar";
+import { sentenceCase } from "../components/sentenceCase";
 import { SignPanel } from "../features/f09/SignPanel";
 import type { Readiness } from "../features/f09/types";
 import { Banner, Skeleton } from "../components/ui";
@@ -107,9 +110,15 @@ export function DischargeDraftPage() {
           <div className="dc-radios" role="radiogroup" aria-label="Mode">
             <label><input type="radio" name="dc-mode" checked={mode === "print"} onChange={onPrint} /> Print</label>
             <label><input type="radio" name="dc-mode" checked={mode === "view"} onChange={() => setMode("view")} /> View</label>
-            <label><input type="radio" name="dc-mode" checked={mode === "clear"} onChange={() => setMode("clear")} /> Clear</label>
+            {/* UX-27: Clear only blanks this screen (the saved summary is untouched), so it sits apart from Print / View. */}
+            <span className="dc-clear">
+              <button type="button" className="btn btn-sm btn-ghost" aria-pressed={cleared} onClick={() => setMode(cleared ? "view" : "clear")}
+                title="Clears what is shown on this screen only. The saved discharge summary is not changed. Choose View to show it again.">
+                {cleared ? "Show again" : "Clear screen"}
+              </button>
+            </span>
           </div>
-          <h1 className="dc-form-title">Discharge Summary</h1>
+          <h1 className="dc-form-title">{sentenceCase("Discharge Summary")}</h1>
           <div className="dc-form-tools">
             {canDraft ? (
               <button
@@ -126,15 +135,15 @@ export function DischargeDraftPage() {
         </div>
 
         <div className="field-grid-3">
-          <Field label="PatientID" value={val(patient?.mrn)} />
-          <Field label="IPNO" value={val(enc?.id?.toUpperCase())} />
+          <Field label={<Abbr code="PATIENTID">PatientID</Abbr>} value={val(patient?.mrn)} />
+          <Field label={<Abbr>IPNO</Abbr>} value={val(enc?.id?.toUpperCase())} />
           <Field label="Gender" value={val(patient?.sex?.[0]?.toUpperCase())} />
           <Field label="Name" value={val(patient?.name?.toUpperCase())} />
           <Field label="Admit DT" value={val(fmtDate(enc?.admitted_at))} />
           <Field label="Ward/Bed" value={val(enc ? `${enc.ward} / ${enc.bed}` : "")} />
-          <Field label="DrName" value={val(enc?.attending?.toUpperCase())} />
-          <Field label="Disc.DT" value={val(fmtDate(enc?.discharged_at))} />
-          <Field label="RegNo" value={val(patient?.mrn)} />
+          <Field label={<Abbr code="DRNAME">DrName</Abbr>} value={val(enc?.attending?.toUpperCase())} />
+          <Field label={<Abbr code="DISC.DT">Disc.DT</Abbr>} value={val(fmtDate(enc?.discharged_at))} />
+          <Field label={<Abbr code="REGNO">RegNo</Abbr>} value={val(patient?.mrn)} />
           <Field label="Discharge Status" value={val(status)} tone={signed ? "ok" : undefined} />
           <div className="gf gf-wide">
             <span className="gf-label">Claim Status</span>
@@ -149,6 +158,7 @@ export function DischargeDraftPage() {
         </div>
       </section>
 
+      <p className="page-desc mb-2">The discharge summary, what must be done before it, and sign-off by the senior doctor.</p>
       {generate.isError ? <Banner tone="danger" role="alert">The discharge summary was not generated: {(generate.error as Error).message}</Banner> : null}
 
       <div className="tabs" role="tablist" aria-label="Discharge sections">
@@ -167,7 +177,7 @@ export function DischargeDraftPage() {
                   <tr key={r.cat}>
                     <td>{r.cat}</td>
                     <td className="muted">{cleared ? "" : r.item}</td>
-                    <td>{cleared || !r.text ? <span className="muted">-</span> : r.text}</td>
+                    <td>{cleared || !r.text ? <span className="muted">-</span> : r.cat === "DISCHARGEMEDICATION" ? <Frequency text={r.text} /> : r.text}</td>
                   </tr>
                 ))}
               </tbody>
@@ -177,6 +187,7 @@ export function DischargeDraftPage() {
 
         {tab === "doctor" ? (
           <div className="dc-pad">
+            <RefreshBar updatedAt={readiness.dataUpdatedAt} fetching={readiness.isFetching} onRefresh={() => void readiness.refetch()} />
             {readiness.isLoading ? <Skeleton count={5} /> : <ReadinessPanel readiness={readiness.data} />}
             {draft ? <div className="mt-3"><SignPanel draft={draft} readiness={readiness.data} /></div> : null}
             {signed ? <NextStepCta id="discharge" /> : null}
@@ -187,7 +198,7 @@ export function DischargeDraftPage() {
           <div className="dc-pad">
             {draft
               ? <div className="f09-review"><DraftReview draft={draft} /></div>
-              : <p className="muted m-0">No discharge summary yet. Use Generate once the record is complete.</p>}
+              : <p className="muted m-0">No discharge summary yet. Use Generate once the record is complete. The Dr Details tab lists what is still missing, with a link to each page that resolves it.</p>}
           </div>
         ) : null}
 
@@ -207,7 +218,7 @@ export function DischargeDraftPage() {
   );
 }
 
-function Field({ label, value, tone }: { label: string; value: string; tone?: "ok" }) {
+function Field({ label, value, tone }: { label: ReactNode; value: string; tone?: "ok" }) {
   return (
     <label className="gf">
       <span className="gf-label">{label}</span>

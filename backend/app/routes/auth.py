@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..db import get_db
+from .. import local_demo
 from ..services import auth, identity, login_limits
 from .platform import allowed_actions, user_dict
 
@@ -57,6 +60,35 @@ def login(body: SignIn, request: Request, response: Response, db: Session = Depe
 def logout(request: Request, db: Session = Depends(get_db)):
     auth.end_session(db, request.session)
     return {"ok": True}
+
+
+class DemoSignIn(BaseModel):
+    role: Literal["admin", "senior", "junior", "nurse"]  # anything else is refused before the handler runs
+
+
+@router.get("/auth/demo")
+def demo_roles(request: Request):
+    """Whether the sign-in page may offer one-click roles. The answer comes from the server's own configuration and
+    this request, never from the browser, and says nothing more than yes or no when it is off."""
+    if local_demo.unavailable(settings, request):
+        return {"enabled": False}
+    return {"enabled": True, "roles": [{"key": key, "label": label, "user_id": user_id} for key, (user_id, label, _) in local_demo.ROLES.items()]}
+
+
+@router.post("/auth/demo")
+def demo_sign_in(body: DemoSignIn, request: Request, db: Session = Depends(get_db)):
+    """Start the ordinary signed session for one of the four fixed demo accounts (local development only). Choosing
+    another role ends the current session first, so it is audited as a sign-out and a new sign-in."""
+    if local_demo.unavailable(settings, request):
+        raise HTTPException(403, "Local demo sign-in is not available")
+    user_id, _label, backend_role = local_demo.ROLES[body.role]
+    user = identity.DIRECTORY.get(user_id)
+    if user is None or user.role != backend_role:
+        raise HTTPException(403, "Local demo sign-in is not available")  # the account is missing or its role changed
+    auth.ensure_staff_row(db, user)  # no password is set: password sign-in still refuses this account
+    auth.end_session(db, request.session)
+    auth.start_session(db, request.session, user)
+    return {"user": user_dict(user), "allowed_actions": allowed_actions(user)}
 
 
 @router.get("/auth/me")

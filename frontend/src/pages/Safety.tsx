@@ -17,7 +17,8 @@ import type { Medication } from "../types";
 import { Icon } from "../components/icons";
 import { Banner, DataTable, EmptyState, MetaChip, Panel, Pill, Skeleton, SummaryPanel, Tabs, Toolbar } from "../components/ui";
 import type { Column } from "../components/ui";
-import { useCan, usePatientId } from "../session";
+import { onlyHolderCan, useCan, usePatientId } from "../session";
+import { CopyId, FilterChip, WhoNote } from "../components/ux";
 
 /** The demo rule file shown in the rail. Detection lives in the backend rule engine. */
 const RULES: { id: string; check: string; severity: "critical" | "warning" }[] = [
@@ -48,6 +49,9 @@ export function SafetyPage() {
   const [reason, setReason] = useState("");
   const [category, setCategory] = useState<DismissCategory | "">("");
   const [error, setError] = useState("");
+  const [compact, setCompact] = useState(true);
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [sev, setSev] = useState<"all" | "critical" | "warning">("all"); // UX-12: the counters filter the alerts already loaded
   const canAcknowledge = useCan("acknowledge_alert");
   const canAcknowledgeCritical = useCan("acknowledge_critical_alert");
   const canDismiss = useCan("dismiss_alert");
@@ -96,7 +100,73 @@ export function SafetyPage() {
   const latestRecon = reconDrafts.data?.drafts?.[0];
 
   const criticalOpen = open.filter((alert) => alert.severity === "critical").length;
+  const shown = open.filter((alert) => sev === "all" || alert.severity === sev);
   const discrepancyCount = reconciliation.data?.discrepancies.length ?? 0;
+
+  // UX-37: who can act on an alert (the same rules as the buttons), and a one-line view that expands on click.
+  const canAct = (alert: AlertRow) => (canAcknowledge && (alert.severity !== "critical" || canAcknowledgeCritical)) || canDismiss;
+  const toggleOpen = (id: string) => setExpanded((cur) => { const next = new Set(cur); if (next.has(id)) next.delete(id); else next.add(id); return next; });
+
+  const renderAlert = (alert: AlertRow) => {
+    const tone = alert.severity === "critical" ? "critical" : "warning";
+    const acking = acknowledge.isPending && acknowledge.variables === alert.id;
+    const isOpen = !compact || expanded.has(alert.id);
+    return (
+      <article className={`alert-card ${tone}${compact && !isOpen ? " is-compact" : ""}`} key={alert.id} aria-labelledby={`alert-${alert.id}`}>
+        <span className="alert-icon" aria-hidden="true"><Icon name="alert" size={20} /></span>
+        {compact ? (
+          <button type="button" className="alert-line" aria-expanded={isOpen} aria-controls={`alert-body-${alert.id}`} onClick={() => toggleOpen(alert.id)}>
+            <Pill tone={tone} dot>{alert.severity}</Pill>
+            <span className="alert-line-title" id={`alert-${alert.id}`}>{alert.title}</span>
+            <MetaChip icon="safety" title="Safety rule">Rule {alert.rule_id}</MetaChip>
+            <span className="alert-caret" aria-hidden="true">{isOpen ? "\u25B2" : "\u25BC"}</span>
+          </button>
+        ) : (
+          <div className="alert-head">
+            <Pill tone={tone} dot>{alert.severity}</Pill>
+            <MetaChip icon="safety" title="Safety rule">Rule {alert.rule_id}</MetaChip>
+          </div>
+        )}
+        {isOpen ? (
+          <div id={`alert-body-${alert.id}`} className="alert-body">
+            {compact ? null : <h3 className="alert-title" id={`alert-${alert.id}`}>{alert.title}</h3>}
+            <p className="alert-explanation">{alert.explanation}</p>
+            {alert.evidence_event_ids.length ? (
+              <div className="pill-row">
+                {alert.evidence_event_ids.map((id) => <EvidenceChip key={id} eventIds={[id]} label="evidence" />)}
+              </div>
+            ) : null}
+            <div className="alert-action">
+              <span className="alert-action-label">Recommended action</span>
+              {alert.recommended_action}
+            </div>
+            <div className="button-row alert-buttons">
+              {canAcknowledge && (alert.severity !== "critical" || canAcknowledgeCritical) ? (
+                <button className="btn btn-sm btn-primary" onClick={() => acknowledge.mutate(alert.id)} disabled={acknowledge.isPending} aria-busy={acking || undefined}>
+                  {acking ? <span className="spinner" /> : <Icon name="check" size={14} />}
+                  Acknowledge
+                </button>
+              ) : null}
+              {canDismiss ? (
+                <button className="btn btn-danger btn-sm" onClick={() => { setDismissing(alert); setReason(""); setCategory(""); }}>
+                  Dismiss with reason
+                </button>
+              ) : null}
+              {ALERT_TARGET[alert.rule_id] ? (
+                <Link className="btn btn-ghost btn-sm" to={ALERT_TARGET[alert.rule_id].to}>
+                  {ALERT_TARGET[alert.rule_id].label} {"\u2192"}
+                </Link>
+              ) : null}
+              <CopyId value={alert.id} />
+            </div>
+            {/* UX-29: a role that may acknowledge alerts, but not critical ones, is told who does (from the permission table). */}
+            {meta.data && canAcknowledge && alert.severity === "critical" && !canAcknowledgeCritical
+              ? <WhoNote>{onlyHolderCan("acknowledge_critical_alert", "acknowledge a critical alert")}</WhoNote> : null}
+          </div>
+        ) : null}
+      </article>
+    );
+  };
 
   return (
     <div className="page pg-safety">
@@ -123,9 +193,17 @@ export function SafetyPage() {
         <div className="with-rail">
           <div className="section">
             <Toolbar bare label="Alert actions">
-              <Pill tone={open.length ? "critical" : "success"} dot>{open.length} open</Pill>
-              {criticalOpen ? <MetaChip icon="alert" tone="critical">{criticalOpen} critical</MetaChip> : null}
+              <div className="chip-row" role="group" aria-label="Filter the open alerts">
+                <FilterChip label="Open" count={open.length} active={sev === "all"} onClick={() => setSev("all")} />
+                <FilterChip label="Critical" tone="critical" count={criticalOpen} active={sev === "critical"} onClick={() => setSev(sev === "critical" ? "all" : "critical")} />
+                <FilterChip label="Warning" tone="warning" count={open.length - criticalOpen} active={sev === "warning"} onClick={() => setSev(sev === "warning" ? "all" : "warning")} />
+              </div>
+              <button type="button" className="btn btn-sm btn-ghost alert-view-toggle" aria-pressed={compact} onClick={() => setCompact((v) => !v)}>
+                {compact ? "Show full cards" : "Compact view"}
+              </button>
             </Toolbar>
+            {meta.data && !canAcknowledge && open.length ? <WhoNote>{onlyHolderCan("acknowledge_alert", "acknowledge an alert")}</WhoNote> : null}
+            {open.length && !shown.length ? <p className="his-box-empty">No {sev} alerts. Click the chip again to see every open alert.</p> : null}
 
             {alerts.isLoading ? <Skeleton variant="rows" count={3} /> : null}
             {!open.length && !alerts.isLoading ? (
@@ -138,49 +216,16 @@ export function SafetyPage() {
 
             {open.length ? (
               <div className="alert-list">
-                {open.map((alert) => {
-                  const tone = alert.severity === "critical" ? "critical" : "warning";
-                  const acking = acknowledge.isPending && acknowledge.variables === alert.id;
-                  return (
-                    <article className={`alert-card ${tone}`} key={alert.id} aria-labelledby={`alert-${alert.id}`}>
-                      <span className="alert-icon" aria-hidden="true"><Icon name="alert" size={20} /></span>
-                      <div className="alert-head">
-                        <Pill tone={tone} dot>{alert.severity}</Pill>
-                        <MetaChip icon="safety" title="Safety rule">Rule {alert.rule_id}</MetaChip>
-                        <span className="alert-id mono">{alert.id}</span>
-                      </div>
-                      <h3 className="alert-title" id={`alert-${alert.id}`}>{alert.title}</h3>
-                      <p className="alert-explanation">{alert.explanation}</p>
-                      {alert.evidence_event_ids.length ? (
-                        <div className="pill-row">
-                          {alert.evidence_event_ids.map((id) => <EvidenceChip key={id} eventIds={[id]} label="evidence" />)}
-                        </div>
-                      ) : null}
-                      <div className="alert-action">
-                        <span className="alert-action-label">Recommended action</span>
-                        {alert.recommended_action}
-                      </div>
-                      <div className="button-row alert-buttons">
-                        {canAcknowledge && (alert.severity !== "critical" || canAcknowledgeCritical) ? (
-                          <button className="btn btn-sm" onClick={() => acknowledge.mutate(alert.id)} disabled={acknowledge.isPending} aria-busy={acking || undefined}>
-                            {acking ? <span className="spinner" /> : <Icon name="check" size={14} />}
-                            Acknowledge
-                          </button>
-                        ) : null}
-                        {canDismiss ? (
-                          <button className="btn btn-danger btn-sm" onClick={() => { setDismissing(alert); setReason(""); setCategory(""); }}>
-                            Dismiss with reason
-                          </button>
-                        ) : null}
-                        {ALERT_TARGET[alert.rule_id] ? (
-                          <Link className="btn btn-ghost btn-sm" to={ALERT_TARGET[alert.rule_id].to}>
-                            {ALERT_TARGET[alert.rule_id].label} →
-                          </Link>
-                        ) : null}
-                      </div>
-                    </article>
-                  );
-                })}
+                {([
+                  { key: "act", title: "You can act on these", sub: "Acknowledge, or dismiss with a reason, where your role allows.", list: shown.filter(canAct) },
+                  { key: "aware", title: "For awareness", sub: `Your role cannot act on these. ${onlyHolderCan("acknowledge_critical_alert", "acknowledge a critical alert")}`, list: shown.filter((a) => !canAct(a)) },
+                ]).filter((g) => g.list.length).map((g) => (
+                  <section key={g.key} aria-labelledby={`alert-group-${g.key}`}>
+                    <h3 className="alert-group-title" id={`alert-group-${g.key}`}>{g.title} <span className="muted">({g.list.length})</span></h3>
+                    <p className="alert-group-sub">{g.sub}</p>
+                    {g.list.map(renderAlert)}
+                  </section>
+                ))}
               </div>
             ) : null}
 

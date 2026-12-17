@@ -126,6 +126,9 @@ def test_assignee_names_stay_as_task_data_and_completed_by_follows_the_assignee(
 
 def test_overdue_escalation_still_works_with_one_role(client):
     task = client.post("/api/tasks", json={"title": "Late", "owner": NURSE_NAME, "due_in_hours": -6}).json()
+    from app import background
+
+    background.run_job("task-escalation")  # the job escalates; reading the board does not (AUD-22)
     listed = {t["id"]: t for t in client.get("/api/tasks").json()["tasks"]}
     assert listed[task["id"]]["escalation_level"] == 1
     assert client.post("/api/tasks/escalations/run").status_code == 200

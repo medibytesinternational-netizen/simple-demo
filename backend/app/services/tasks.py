@@ -17,10 +17,12 @@ from fastapi import HTTPException
 from pydantic import BaseModel, field_validator
 from sqlalchemy.orm import Session
 
+from ..errors import UserFacingError
 from .. import background
 from ..db import utcnow
 from ..models import Task
 from ..repositories.work_items import TaskRepository
+from .row_lock import lock_row
 from .identity import TASK_ROLES, USERS, acting_name, acting_user, can
 from .timeline import add_audit, add_event
 
@@ -53,7 +55,7 @@ LEVEL_TWO_HOURS = 8
 def _clean_reason(value: str) -> str:
     reason = (value or "").strip()
     if len(reason) < MIN_REASON:
-        raise ValueError(f"Give a reason of at least {MIN_REASON} characters")
+        raise UserFacingError(f"Give a reason of at least {MIN_REASON} characters")
     return reason
 
 
@@ -188,6 +190,7 @@ def acknowledge(db: Session, task: Task) -> Task:
     The task must be assigned (400) and accepted (409). ``acknowledged_by`` keeps the assignee's
     name; the audit actor is the doctor and ``on_behalf_of`` is the assignee.
     """
+    lock_row(db, task)
     if not task.assigned_to:
         raise HTTPException(400, "Assign the task before it can be acknowledged")
     check_transition(task, "acknowledged")
@@ -214,6 +217,7 @@ def change_status(db: Session, task: Task, new_status: str) -> Task:
     """Move a task along the path; the doctor acts on behalf of the assignee."""
     if new_status == "acknowledged":
         return acknowledge(db, task)
+    lock_row(db, task)  # two simultaneous completions: the second sees "completed" and is refused
     check_transition(task, new_status)
     before = {"status": task.status}
     task.status = new_status

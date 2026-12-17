@@ -79,7 +79,7 @@ def _tariff(db: Session) -> dict[str, TariffItem]:
     rows = list(db.scalars(select(TariffItem)))
     if not rows:  # a database that never ran the seed hook
         upsert_tariff(db)
-        db.commit()
+        db.flush()  # not commit: this is a read, and the caller's pending work is not ours to save (AUD-23)
         rows = list(db.scalars(select(TariffItem)))
     return {_code(row.code): row for row in rows}
 
@@ -156,7 +156,7 @@ def _documented_services(
 
 
 def leakage(db: Session, patient: Patient, encounter: Encounter, state: dict[str, Any]) -> dict[str, Any]:
-    all_events = list_events(db, patient.id, encounter.id, approved_only=True, limit=1000)
+    all_events = list_events(db, patient.id, encounter.id, approved_only=True, device_limit=1000)
     replaced = {e.supersedes_event_id for e in all_events if e.supersedes_event_id}
     events = [e for e in all_events if e.status == "approved" and e.id not in replaced]
     bill_event = next((e for e in events if e.type == "billing"), None)

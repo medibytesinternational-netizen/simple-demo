@@ -1,5 +1,7 @@
 import type { Draft } from "./types";
 import { DEMO_MODE, PREVIEW_WRITE_MESSAGE } from "./demo/config";
+import { announceApi } from "./components/feedback";
+import { clearRecents, rememberPatient } from "./components/recents";
 
 export class ApiError extends Error {
   status: number;
@@ -44,10 +46,13 @@ export const session = {
   user: () => stored(USER_KEY),
   patient: () => stored(PATIENT_KEY),
   setUser: (id: string | null) => store(USER_KEY, id),
-  setPatient: (id: string | null) => store(PATIENT_KEY, id),
+  setPatient: (id: string | null) => {
+    store(PATIENT_KEY, id);
+    if (id) rememberPatient(id); else clearRecents(); // UX-01: recents are IDs only and go with the open patient
+  },
 };
 
-const BACKEND_UNREACHABLE =
+export const BACKEND_UNREACHABLE =
   "Cannot reach the backend API. Start the FastAPI server (uvicorn app.main:app --port 8000) and refresh.";
 
 // UI-preview builds answer from bundled synthetic fixtures and never reach the network.
@@ -99,6 +104,7 @@ export async function apiFetch(path: string, options: RequestInit = {}): Promise
     if (!fromBackend && response.status >= 500) detail = BACKEND_UNREACHABLE;
     if (response.status === 401 && !path.startsWith("/auth/")) {
       signedIn = null;
+      session.setPatient(null); // the next person to sign in on this browser must not inherit the open patient
       window.dispatchEvent(new Event(SIGNED_OUT_EVENT));
     }
     throw new ApiError(String(detail), response.status);
@@ -108,9 +114,17 @@ export async function apiFetch(path: string, options: RequestInit = {}): Promise
 
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
   if (DEMO_MODE) return previewRequest<T>(path, options);
-  const response = await apiFetch(path, options);
-  if (response.status === 204) return undefined as T;
-  return response.json() as Promise<T>;
+  const method = (options.method || "GET").toUpperCase();
+  try {
+    const response = await apiFetch(path, options);
+    const data = response.status === 204 ? undefined : await response.json();
+    // Feedback only: tells the Toaster a write went through. Reads are never announced.
+    if (method !== "GET") announceApi({ kind: "write", method, path, body: options.body, data });
+    return data as T;
+  } catch (error) {
+    if (method !== "GET" && error instanceof ApiError) announceApi({ kind: "fail", method, path, status: error.status, message: error.message });
+    throw error;
+  }
 }
 
 export const get = <T,>(path: string, options?: RequestInit) => api<T>(path, options);
@@ -127,6 +141,31 @@ export async function signIn(username: string, password: string): Promise<Signed
   return user;
 }
 
+export type DemoRole = { key: string; label: string; user_id: string };
+
+/**
+ * The one-click demo roles, only when the SERVER says local demo sign-in is on (development on this computer, see
+ * backend/app/local_demo.py). Otherwise null, and a failed or odd answer is null too: the normal sign-in shows.
+ */
+export async function localDemoRoles(): Promise<DemoRole[] | null> {
+  if (DEMO_MODE) return null;
+  try {
+    const data = (await (await apiFetch("/auth/demo")).json()) as { enabled?: boolean; roles?: DemoRole[] };
+    return data.enabled === true && Array.isArray(data.roles) ? data.roles : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Starts (or switches) the server session for one of the four demo roles. The server refuses it anywhere but local development. */
+export async function demoSignIn(role: string): Promise<SignedInUser> {
+  const response = await apiFetch("/auth/demo", { method: "POST", body: JSON.stringify({ role }) });
+  const { user } = (await response.json()) as { user: SignedInUser };
+  signedIn = user;
+  session.setPatient(null); // a different role must not inherit the patient the last one had open
+  return user;
+}
+
 /** Who the server's session says is signed in; throws ApiError 401 when no one is. */
 export async function signedInUser(): Promise<SignedInUser> {
   const response = await apiFetch("/auth/me");
@@ -140,6 +179,7 @@ export async function signOut() {
     await apiFetch("/auth/logout", { method: "POST" });
   } finally {
     signedIn = null;
+    session.setPatient(null); // the open patient belongs to the person who signed out
     window.dispatchEvent(new Event(SIGNED_OUT_EVENT));
   }
 }
@@ -152,7 +192,7 @@ export function openApiWindow(path: string) {
     return;
   }
   if (path === "/revenue/claim-prep/pack.html") {
-    window.open("/demo/claim-pack.html", "_blank");
+    window.open("/demo/claim-pack.html", "_blank", "noopener");
     return;
   }
   window.alert(PREVIEW_WRITE_MESSAGE);
@@ -182,6 +222,7 @@ export async function openInNewTab(loadUrl: () => Promise<string>) {
   const tab = window.open("", "_blank");
   // A later window.open, after the await, is no longer inside the click and would be blocked too.
   if (!tab) throw new ApiError("Your browser blocked the new tab. Allow pop-ups for this site and try again.", 0);
+  tab.opener = null; // the new page must not be able to reach back to this one (noopener would also drop our own handle)
   try {
     tab.location.href = await loadUrl();
   } catch (error) {

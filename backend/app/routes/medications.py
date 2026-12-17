@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, field_validator
 from sqlalchemy.orm import Session
 
+from ..errors import UserFacingError
 from ..db import get_db
 from ..services import credits, medicines
 from ..services.context import build_context
@@ -30,7 +31,7 @@ MIN_TEXT = 10
 def _long_enough(value: str, label: str) -> str:
     value = (value or "").strip()
     if len(value) < MIN_TEXT:
-        raise ValueError(f"{label} needs at least {MIN_TEXT} characters")
+        raise UserFacingError(f"{label} needs at least {MIN_TEXT} characters")
     return value
 
 

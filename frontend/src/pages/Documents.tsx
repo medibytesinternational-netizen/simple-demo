@@ -20,6 +20,7 @@ import {
   type UploadResult,
 } from "../features/f08/types";
 import { PageHeader } from "../components/PageHeader";
+import { RefreshBar } from "../components/RefreshBar";
 import { Icon } from "../components/icons";
 import {
   Banner,
@@ -245,7 +246,7 @@ export function DocumentsPage() {
               <DocTypeSelect value={docType} onChange={setDocType} />
               <span className="toolbar-spacer" />
               <label
-                className="btn btn-primary btn-sm doc-upload"
+                className="btn btn-primary btn-sm doc-upload" data-quick="upload"
                 style={canUpload ? undefined : { opacity: 0.5, pointerEvents: "none" }}
                 title={canUpload ? undefined : "Your role cannot upload documents."}
                 aria-busy={upload.isPending || undefined}
@@ -272,6 +273,7 @@ export function DocumentsPage() {
                   <Skeleton variant="rows" count={1} />
                 </>
               ) : null}
+              <RefreshBar updatedAt={documents.dataUpdatedAt} fetching={documents.isFetching} onRefresh={() => void documents.refetch()} />
               {documents.isLoading ? (
                 <Skeleton variant="rows" count={4} />
               ) : documents.data?.documents.length ? (
@@ -348,6 +350,9 @@ export function DocumentsPage() {
                       tone={confidentCount === loadedFields.length ? "success" : "warning"}
                     />
                   ) : null}
+                  {document.data.extracted?.warnings?.map((warning) => (
+                    <Banner tone="warning" key={warning}>{warning}</Banner>
+                  ))}
                   {document.data.ocr_status === "needs_manual_entry" ? (
                     <Banner tone="warning">
                       No text could be read from this file. Nothing was filled in. Read the original beside this panel and type the values below.

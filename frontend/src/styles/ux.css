@@ -1,0 +1,172 @@
+/* =====================================================================
+   UX Phase 1 (MediBytes UX Improvement Proposal, 15 Dec 2026): filter chips, status labels,
+   who-can-act notes, character counters, feedback toasts, sidebar key.
+   Spacing scale 4 / 8 / 12 / 16 px. Text is never below 12px; body text 13px or more.
+   ===================================================================== */
+
+/* ---------- UX-12: counters that filter the rows already loaded ---------- */
+.chip-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.chip-filter {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 28px; padding: 4px 12px; font-size: 13px; font-weight: 600;
+  color: var(--text); background: #fff; border: 1px solid var(--his-line); border-radius: 14px; cursor: pointer;
+}
+.chip-filter b { font-size: 13px; }
+.chip-filter:hover { border-color: var(--his-navy); color: var(--his-navy); }
+.chip-filter[aria-pressed="true"] { background: var(--his-navy); border-color: var(--his-navy); color: #fff; }
+.chip-filter:focus-visible { outline: 2px solid var(--his-navy); outline-offset: 2px; }
+.chip-filter.tone-critical b { color: var(--critical); }
+.chip-filter.tone-warning b { color: var(--warning); }
+.chip-filter[aria-pressed="true"] b { color: #fff; }
+.chip-hint { font-size: 12px; color: var(--muted); }
+
+/* ---------- UX-19: status = icon + word + colour ---------- */
+.status-label { display: inline-flex; align-items: center; gap: 4px; font-weight: 700; white-space: nowrap; }
+.status-label .status-glyph { font-size: 12px; line-height: 1; }
+.status-label.tone-critical { color: var(--critical); }
+.status-label.tone-warning { color: var(--warning); }
+.status-label.tone-info { color: var(--accent-strong); }
+.status-label.tone-success { color: var(--success); }
+.status-label.tone-neutral { color: var(--muted); }
+.status-key { margin: 8px 0 0; font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.status-key span { display: inline-flex; gap: 4px; align-items: center; }
+
+/* ---------- UX-29: who can act ---------- */
+.who-note {
+  display: flex; align-items: flex-start; gap: 8px; margin: 8px 0 0; padding: 8px 12px; font-size: 13px; color: var(--text-2);
+  background: var(--surface-2); border: 1px solid var(--his-line); border-left: 3px solid var(--his-blue); border-radius: 3px;
+}
+.who-note svg { flex: none; margin-top: 2px; color: var(--his-blue); }
+
+/* ---------- UX-25: character counter ---------- */
+.char-count { margin-top: 4px; font-size: 12px; color: var(--muted); }
+.char-count.is-short { color: var(--warning); font-weight: 600; }
+.char-count.is-ok { color: var(--success); font-weight: 600; }
+.why-disabled { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+
+/* ---------- UX-05 / UX-06: patient status chip, sidebar key ---------- */
+.hx-patient .hx-pt-status { display: inline-flex; align-items: center; gap: 4px; font-weight: 700; padding: 2px 8px; border: 1px solid var(--hx-teal-line); background: #fff; }
+.hx-patient .hx-pt-status.tone-critical { color: var(--critical); border-color: var(--critical-line); background: var(--critical-soft); }
+.hx-patient .hx-pt-status.tone-warning { color: var(--warning); border-color: var(--warning-line); background: var(--warning-soft); }
+.hx-patient .hx-pt-status.tone-neutral { color: var(--muted); }
+.hx-side-patient-place { display: block; font-size: 12px; font-weight: 600; color: var(--hx-teal-ink); }
+.hx-key { margin: 8px 8px 0; padding: 8px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--his-line); display: grid; gap: 4px; }
+.hx-key-title { font-weight: 700; text-transform: uppercase; letter-spacing: .4px; }
+.hx-key span { display: flex; align-items: center; gap: 8px; }
+.hx-key i { flex: none; width: 12px; height: 12px; border-radius: 2px; background: var(--his-blue); }
+.hx-key i.critical { background: var(--critical); }
+.hx-key i.warning { background: var(--warning); }
+.hx-side.collapsed .hx-key { display: none; }
+
+/* ---------- UX-28 / UX-30: feedback toasts ---------- */
+.toaster { position: fixed; right: 16px; bottom: 16px; z-index: 60; display: grid; gap: 8px; width: min(380px, calc(100vw - 32px)); }
+.toast {
+  display: grid; gap: 4px; padding: 12px; font-size: 13px; color: var(--text); background: #fff; border: 1px solid var(--his-line);
+  border-left: 4px solid var(--success); border-radius: 4px; box-shadow: 0 6px 20px rgb(11 61 145 / .18);
+}
+.toast.refused { border-left-color: var(--critical); }
+.toast.network { border-left-color: var(--warning); }
+.toast-head { display: flex; align-items: flex-start; gap: 8px; }
+.toast-title { flex: 1; font-weight: 700; }
+.toast.success .toast-title { color: var(--success); }
+.toast.refused .toast-title { color: var(--critical); }
+.toast.network .toast-title { color: var(--warning); }
+.toast-close { flex: none; width: 24px; height: 24px; display: grid; place-items: center; border: 0; background: transparent; color: var(--muted); border-radius: 3px; cursor: pointer; }
+.toast-close:hover { background: var(--surface-3); color: var(--text); }
+.toast-line { font-size: 13px; color: var(--text-2); }
+.toast-detail { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.toast-actions { display: flex; gap: 8px; align-items: center; margin-top: 4px; }
+
+/* ---------- UX-23: example under the field, field left visually empty ---------- */
+.field-example { margin-top: 4px; font-size: 12px; color: var(--muted); }
+.field-grid-3 .gf > .field-example { grid-column: 2; margin-top: -4px; } /* sits under the input, not in the label column */
+.form-field .field-example { margin-bottom: 8px; }
+
+/* ---------- UX-13/14/15/16: one table standard ---------- */
+.tbl-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.tbl-filter { width: 220px; max-width: 100%; }
+.tbl-select { width: auto; max-width: 200px; }
+.tbl-meta { margin-left: auto; font-size: 12px; color: var(--muted); }
+.sort-btn { all: unset; cursor: pointer; font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; display: inline-flex; gap: 2px; align-items: center; }
+.sort-btn:hover { text-decoration: underline; }
+.table th.num, .table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.table tbody tr:hover, .table tbody tr:focus-within, .table tbody tr.row-active { background: var(--accent-soft, #e8f0fc); }
+.table tbody tr.row-active { box-shadow: inset 3px 0 0 var(--accent, #0b3a8c); }
+.table tbody tr:focus { outline: none; }
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible { outline: 2px solid #0b3a8c; outline-offset: 2px; }
+.table.sticky-head thead th { position: sticky; top: 0; z-index: 2; background: var(--surface-2, #eef3fb); }
+
+/* ---------- UX-10: shortcut overlay ---------- */
+.sc-backdrop { position: fixed; inset: 0; background: rgba(10, 25, 50, .45); z-index: 90; display: grid; place-items: center; padding: 16px; }
+.sc-panel { background: var(--surface, #fff); border: 1px solid var(--border-strong); border-radius: 8px; padding: 16px; width: min(560px, 100%); max-height: 86vh; overflow: auto; box-shadow: var(--shadow-lg, 0 12px 40px rgba(0,0,0,.3)); }
+.sc-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.sc-head h2 { margin: 0; font-size: 16px; }
+.sc-table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 13px; }
+.sc-table td { padding: 4px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.sc-keys { white-space: nowrap; width: 1%; }
+kbd { font: 600 12px var(--font-mono, monospace); border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; background: var(--surface-2, #f3f6fb); }
+
+/* ---------- UX-01: recent patients in the sidebar ---------- */
+.hx-recents { padding: 8px 12px; border-top: 1px solid var(--border); }
+.hx-recents ul { list-style: none; margin: 4px 0 0; padding: 0; }
+.hx-recent { all: unset; box-sizing: border-box; display: block; width: 100%; cursor: pointer; padding: 4px 6px; border-radius: 6px; }
+.hx-recent:hover, .hx-recent:focus-visible { background: var(--accent-soft, #e8f0fc); }
+.hx-recent-name { display: block; font-size: 13px; font-weight: 650; color: var(--text); }
+.hx-recent-sub { display: block; font-size: 12px; color: var(--muted); }
+.hx-side.collapsed .hx-recents { display: none; }
+
+/* ---------- UX-22: escalation as a chip, the full sentence on hover and focus ---------- */
+.esc-chip { display: inline-block; margin-top: 2px; font-size: 12px; font-weight: 650; color: var(--danger, #b3261e); border: 1px solid currentColor; border-radius: 999px; padding: 0 8px; cursor: help; }
+
+/* ---------- UX-21: technical IDs are secondary ---------- */
+.copy-id { all: unset; cursor: pointer; font-size: 12px; color: var(--muted); }
+.copy-id:hover { text-decoration: underline; color: var(--text); }
+.copy-id:focus-visible { outline: 2px solid #0b3a8c; outline-offset: 2px; }
+
+/* ---------- UX-37: alert groups and the compact line ---------- */
+.alert-group-title { margin: 12px 0 4px; font-size: 14px; font-weight: 700; color: var(--text); }
+.alert-group-sub { margin: 0 0 8px; font-size: 12px; color: var(--muted); }
+.alert-line { all: unset; box-sizing: border-box; display: flex; gap: 8px; align-items: center; width: 100%; cursor: pointer; padding: 6px 4px; }
+.alert-line:focus-visible { outline: 2px solid #0b3a8c; outline-offset: 2px; }
+.alert-line .alert-line-title { font-weight: 650; flex: 1; min-width: 0; }
+.alert-line .alert-caret { color: var(--muted); font-size: 12px; }
+.alert-card.is-compact { padding-top: 6px; padding-bottom: 6px; }
+.alert-view-toggle { margin-left: auto; }
+
+/* ---------- UX-36: H / L next to a value, only where the server stored a high or low flag ---------- */
+.lab-flag { margin-left: 6px; font: 700 12px var(--font-sans, inherit); border-radius: 4px; padding: 0 5px; }
+.lab-flag.high { color: #fff; background: #b3261e; }
+.lab-flag.low { color: #fff; background: #0b3a8c; }
+
+/* ---------- UX-04: breadcrumb in the patient strip ---------- */
+.hx-crumb { flex-basis: 100%; font-size: 12px; color: var(--muted); margin-bottom: 2px; }
+.hx-crumb a { color: var(--accent, #0b3a8c); text-decoration: none; }
+.hx-crumb a:hover, .hx-crumb a:focus-visible { text-decoration: underline; }
+.hx-crumb [aria-current="page"] { color: var(--text); font-weight: 650; }
+
+/* ---------- UX-17: three heading levels. Page title 18px sentence case; panel title 14px caps; column header 12px ---------- */
+.page-h1, .dc-form-title, .dk-title { text-transform: none !important; font-size: 18px !important; letter-spacing: 0 !important; font-weight: 700; }
+.his-box-title { font-size: 14px; }
+.table th { font-size: 12px; }
+
+/* ---------- UX-26: abbreviation help ---------- */
+.abbr { text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
+/* ---------- UX-24: value and unit as one group, the last-entry chip ---------- */
+.icu-form .value-unit { display: flex; gap: 8px; align-items: flex-start; }
+.icu-form .value-unit .form-field { flex: 1; min-width: 0; }
+.icu-form .inline-action { margin-top: 4px; }
+/* ---------- UX-27: Clear is its own group, apart from Print / View ---------- */
+.dc-clear { margin-left: 12px; padding-left: 12px; border-left: 1px solid var(--border); display: inline-flex; align-items: center; }
+
+/* ---------- UX-35: demo-only controls are labelled ---------- */
+.demo-only { display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; color: #7a4b00; background: #fff3d6; border: 1px dashed #b87300; border-radius: 4px; padding: 0 6px; margin-right: 6px; }
+
+/* ---------- UX-33: first-use tour ---------- */
+.tour-panel { width: min(460px, 100%); }
+.tour-title { margin: 0 0 8px; font-size: 16px; }
+
+.refresh-bar { display: flex; gap: 8px; align-items: center; justify-content: flex-end; margin: 4px 0; }
+
+/* ---------- UX-34 / UX-31 on the dashboards ---------- */
+.his-box-purpose { margin: 0 0 6px; padding: 0 12px; font-size: 12px; color: var(--muted); }
+.dash-updated { font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
+.icu-form .inline-action, .icu-form .last-entry { align-self: flex-start; }

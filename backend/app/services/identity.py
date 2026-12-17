@@ -22,6 +22,7 @@ from dataclasses import dataclass
 
 from fastapi import HTTPException, Request
 
+from ..errors import UserFacingError
 from ..config import settings
 
 
@@ -37,9 +38,9 @@ USERS = [
     # Admin ("doctor" role id, kept for compatibility): registration, billing, audit, dashboard; no clinical sign-off.
     User("u_meera", "Dr. Meera Shah", "doctor", "/dashboard"),
     # Staff who receive tasks. They see and work only the tasks given to their role.
-    User("u_arjun", "Dr. Arjun Rao", "senior_doctor", "/tasks"),
-    User("u_kiran", "Dr. Kiran Patel", "junior_doctor", "/tasks"),
-    User("u_anita", "Nurse Anita Rao", "nurse", "/tasks"),
+    User("u_arjun", "Dr. Arjun Rao", "senior_doctor", "/dashboard"),
+    User("u_kiran", "Dr. Kiran Patel", "junior_doctor", "/dashboard"),
+    User("u_anita", "Nurse Anita Rao", "nurse", "/dashboard"),
 ]
 ROLE_LABELS = {"doctor": "Admin", "senior_doctor": "Senior doctor", "junior_doctor": "Junior doctor", "nurse": "Nurse"}
 TASK_ROLES = ("senior_doctor", "junior_doctor", "nurse")
@@ -60,7 +61,7 @@ SYSTEM_ACTORS = {
 
 
 def _home_for(role: str) -> str:
-    return "/dashboard" if role in ("doctor", SYSTEM_ROLE) else "/tasks"
+    return "/dashboard"  # every role starts on its own dashboard (the Admin's, the Senior's, My Work, My Shift)
 
 
 def seed_database_users() -> None:
@@ -173,14 +174,14 @@ def set_context(user_id: str | None, patient_id: str | None) -> tuple[Token, Tok
     ``require_browsable_patient``.
     """
     if user_id is not None and user_id not in DIRECTORY:
-        raise ValueError(f"Unknown user {user_id}")
+        raise UserFacingError(f"Unknown user {user_id}")
     return _user_id.set(user_id), _patient_id.set(patient_id or DEFAULT_PATIENT_ID)
 
 
 def set_system_context(system_id: str, patient_id: str | None) -> tuple[Token, Token]:
     """Act as a system actor (the hospital system link), never as a person."""
     if system_id not in SYSTEM_ACTORS:
-        raise ValueError(f"Unknown system {system_id}")
+        raise UserFacingError(f"Unknown system {system_id}")
     return _user_id.set(system_id), _patient_id.set(patient_id or DEFAULT_PATIENT_ID)
 
 

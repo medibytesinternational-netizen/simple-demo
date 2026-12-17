@@ -25,6 +25,7 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
+from ..errors import UserFacingError
 from ..config import settings
 from ..dates import HOSPITAL_TIMEZONE
 from ..db_roles import login_can_delete
@@ -49,9 +50,9 @@ def normalise_username(username: str) -> str:
 
 def hash_password(password: str) -> str:
     if len(password) < MIN_PASSWORD_LENGTH:
-        raise ValueError(f"A password needs at least {MIN_PASSWORD_LENGTH} characters")
+        raise UserFacingError(f"A password needs at least {MIN_PASSWORD_LENGTH} characters")
     if len(password) > MAX_PASSWORD_LENGTH:
-        raise ValueError(f"A password can have at most {MAX_PASSWORD_LENGTH} characters")
+        raise UserFacingError(f"A password can have at most {MAX_PASSWORD_LENGTH} characters")
     return _hasher.hash(password)
 
 
@@ -227,12 +228,21 @@ def delete_ended_sessions(db: Session) -> int:
     return result.rowcount
 
 
+def ensure_staff_row(db: Session, person: identity.User) -> None:
+    """A starter account has a users row on SQLite only once a password is set, and a session is checked against that
+    row. Local demo sign-in needs the row but sets no password. An existing row is left exactly as it is (an Admin may
+    have deactivated it); the caller commits."""
+    if db.get(StaffUser, person.id) is None:
+        db.add(StaffUser(id=person.id, display_name=person.name, role=person.role, is_person=True, is_active=True))
+        db.flush()
+
+
 def set_password(db: Session, user_id: str, password: str) -> None:
     """Store a new Argon2id hash for a staff member, adding their users row if it is not there yet.
     Every session the person has open is revoked in the same transaction."""
     person = identity.DIRECTORY.get(user_id)
     if person is None:
-        raise ValueError(f"Unknown staff member {user_id}")
+        raise UserFacingError(f"Unknown staff member {user_id}")
     row = db.get(StaffUser, user_id)
     if row is None:
         row = StaffUser(id=person.id, display_name=person.name, role=person.role, is_person=True, is_active=True)

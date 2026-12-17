@@ -17,6 +17,8 @@ from app.seeds.f13_tariff import DEFAULT_TARIFF, upsert_tariff
 from app.services.leakage import leakage
 from tests.helpers import inject_event
 
+ADMIN = {"X-User-Id": "u_meera"}  # reading billing is the Admin's (revenue_work)
+
 PINNED_START = datetime(2026, 10, 18, 14, 10)
 PINNED_END = datetime(2026, 10, 20, 9, 0)  # 1 whole day for the seeded encounter, whatever the clock says
 
@@ -101,7 +103,7 @@ def test_leakage_ignores_the_typed_expected_amount_on_bill_rows(client):
 
 def test_api_keeps_result_shape_and_dashboard_count(client):
     _pin()
-    body = client.get("/api/revenue/leakage?encounter_id=enc_ipd_1").json()
+    body = client.get("/api/revenue/leakage?encounter_id=enc_ipd_1", headers=ADMIN).json()
     assert set(body) >= {"findings", "count", "summary"}
     assert body["count"] == len(body["findings"]) == 4
     assert set(body["findings"][0]) >= {"id", "procedure", "billing_status", "explanation", "evidence_event_ids"}
@@ -114,7 +116,7 @@ def test_empty_record_has_no_findings(fresh):
     result = _leak()
     assert result["findings"] == []
     assert result["count"] == 0
-    assert fresh.get("/api/revenue/leakage").json()["count"] == 0
+    assert fresh.get("/api/revenue/leakage", headers=ADMIN).json()["count"] == 0
 
 
 # ---------- Medicines given ----------
@@ -256,7 +258,7 @@ def test_a_newly_registered_outpatient_has_no_bed_day_charge(client):
         db.commit()
     finally:
         db.close()
-    leak = client.get("/api/revenue/leakage", headers={"X-Patient-Id": patient_id}).json()
+    leak = client.get("/api/revenue/leakage", headers={**ADMIN, "X-Patient-Id": patient_id}).json()
     assert _bed_day_findings(leak) == []
     assert (leak["count"], leak["leakage_amount"]) == (0, 0)
 
@@ -364,7 +366,7 @@ def test_amounts_follow_the_tariff_not_a_constant(client):
 
 def test_explanation_is_built_from_the_findings(client):
     _pin()
-    leak = client.get("/api/revenue/leakage").json()
+    leak = client.get("/api/revenue/leakage", headers=ADMIN).json()
     response = client.post("/api/revenue/leakage/explain", headers={"X-User-Id": "u_meera"})
     assert response.status_code == 200, response.text
     content = response.json()["draft"]["content"]
@@ -381,7 +383,7 @@ def test_explanation_validates_with_a_quantity_mismatch_finding(client):
     _add_line("97597", 3500, docs=("evt_seed_procedure",), line_id="bill_f13_debr")
     inject_event(type="procedure", title="Wound debridement again", payload={"procedure": "Wound debridement"},
                  source="test_feed", author_type="human")
-    leak = client.get("/api/revenue/leakage").json()
+    leak = client.get("/api/revenue/leakage", headers=ADMIN).json()
     mismatch = _by_code(leak, "97597")[0]
     assert (mismatch["kind"], mismatch["billing_status"]) == ("quantity_mismatch", "underbilled")
     assert (mismatch["documented_quantity"], mismatch["billed_quantity"]) == (2, 1)

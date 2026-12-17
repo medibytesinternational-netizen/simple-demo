@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import re
-
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
+from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -38,16 +39,19 @@ class PackRequest(BaseModel):
     size: int
 
 
+ShortText = Annotated[str, StringConstraints(max_length=200)]
+
+
 class PatientCreate(BaseModel):
     name: str = Field(min_length=2, max_length=120)
     age: int = Field(ge=0, le=130)
     sex: str = Field(min_length=1, max_length=20)
-    phone: str | None = None
-    allergies: list[str] = Field(default_factory=list)
+    phone: str | None = Field(default=None, max_length=30)
+    allergies: list[ShortText] = Field(default_factory=list, max_length=50)
     no_known_allergies: bool = False
-    problems: list[str] = Field(default_factory=list)
+    problems: list[ShortText] = Field(default_factory=list, max_length=50)
     # Recording / document read at intake: attached to the new patient once registered.
-    intake_ids: list[str] = Field(default_factory=list)
+    intake_ids: list[Annotated[str, StringConstraints(max_length=100)]] = Field(default_factory=list, max_length=20)
 
 
 def user_dict(user) -> dict:
@@ -193,11 +197,11 @@ def _intake_out(meta: dict) -> dict:
 
 
 @router.post("/intake/document", dependencies=[Depends(require("register_patient"))])
-async def intake_document(file: UploadFile = File(...), doc_type: str = Form("auto"), db: Session = Depends(get_db)):
+def intake_document(file: UploadFile = File(...), doc_type: str = Form("auto"), db: Session = Depends(get_db)):
     """An old prescription or discharge summary: read the patient's details from it."""
     if doc_type != "auto" and doc_type not in intake.DOC_TYPES:
         raise HTTPException(422, "Unknown document type")
-    contents = await file.read(INTAKE_DOC_BYTES + 1)
+    contents = file.file.read(INTAKE_DOC_BYTES + 1)
     if len(contents) > INTAKE_DOC_BYTES:
         raise HTTPException(413, "File too large (max 12 MB)")
     if not contents:
@@ -211,7 +215,7 @@ async def intake_document(file: UploadFile = File(...), doc_type: str = Form("au
     if doc_type == "auto":
         # No type is asked for: a page of medicines is a prescription, anything else a discharge summary.
         doc_type = meta["doc_type"] = intake.guess_doc_type(text, file.filename or "")
-    fields, method = intake.extract("document", text, (contents, mime) if is_image else None)
+    fields, method = intake.extract("document", text, (contents, mime) if is_image else None, db)
     from ..services.ocr import parse_report
 
     values = parse_report(doc_type, [text] if text else [], utcnow().date().isoformat()).get("fields", []) if text else []
@@ -295,9 +299,10 @@ async def intake_status(intake_id: str, db: Session = Depends(get_db)):
             from ..services.transcription import job_to_dict
             result = job_to_dict(db, job)
             note = result.get("note_content") or {}
-            content, _ = generate_report_template(db, "F1", note, result.get("needs_review") or [], "")
+            # The model calls are slow blocking calls: run them off the event loop.
+            content, _ = await run_in_threadpool(generate_report_template, db, "F1", note, result.get("needs_review") or [], "")
             # Details the patient stated aloud (name, age, allergies) pre-fill the registration form.
-            fields, method = intake.extract("audio", job.raw_response or "")
+            fields, method = await run_in_threadpool(intake.extract, "audio", job.raw_response or "")
             meta.update(
                 status="ready",
                 note_content=note,

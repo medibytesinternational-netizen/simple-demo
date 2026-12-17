@@ -41,7 +41,7 @@ export const ROLES: Record<AppRole, RoleConfig> = {
   },
   senior: {
     label: "Senior doctor",
-    home: "/tasks",
+    home: "/dashboard",
     pages: [
       "dashboard", "patients", "overview-patient", "timeline", "patient-progress",
       "consult", "admission", "round", "progress", "icu", "referral", "discharge",
@@ -50,17 +50,17 @@ export const ROLES: Record<AppRole, RoleConfig> = {
   },
   junior: {
     label: "Junior doctor",
-    home: "/tasks",
+    home: "/dashboard",
     pages: [
-      "patients", "overview-patient", "timeline", "patient-progress",
+      "dashboard", "patients", "overview-patient", "timeline", "patient-progress",
       "consult", "admission", "round", "progress", "icu", "referral", "discharge",
       "alerts", "meds", "labs", "inbound", "requisition", "tasks",
     ],
   },
   nurse: {
     label: "Nurse",
-    home: "/tasks",
-    pages: ["patients", "overview-patient", "timeline", "round", "progress", "icu", "discharge", "alerts", "meds", "labs", "inbound", "tasks"],
+    home: "/dashboard",
+    pages: ["dashboard", "patients", "overview-patient", "timeline", "patient-progress", "round", "progress", "icu", "discharge", "alerts", "meds", "labs", "inbound", "tasks"],
   },
 };
 

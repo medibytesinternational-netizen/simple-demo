@@ -173,7 +173,7 @@ def build_context(
     transcript_event: TimelineEvent | None = None,
     extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    events = list_events(db, patient.id, encounter.id, approved_only=True, limit=1000)
+    events = list_events(db, patient.id, encounter.id, approved_only=True, device_limit=1000)
     # Keep prompts compact while always retaining the important event types.
     priority_types = {
         "consult_note",

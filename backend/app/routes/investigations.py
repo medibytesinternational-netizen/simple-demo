@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..errors import UserFacingError
 from ..db import get_db, utcnow
 from ..models import (
     InvestigationRequest,
@@ -65,7 +66,7 @@ def generate_investigation_request(
     context = build_context(db, patient, encounter, state, "F10")
     try:
         study, request_type = resolve_study(context, body.study, body.request_type)
-    except ValueError as exc:
+    except UserFacingError as exc:
         raise HTTPException(422, str(exc)) from exc
     context["requested_study"] = study
     context["requested_type"] = request_type

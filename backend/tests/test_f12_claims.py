@@ -30,7 +30,7 @@ def _set_status(event_id: str, status: str) -> None:
 
 
 def _prep(client, headers=None) -> dict:
-    response = client.get("/api/revenue/claim-prep", headers=headers or {})
+    response = client.get("/api/revenue/claim-prep", headers=headers or ADMIN)  # billing is the Admin's (revenue_work)
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -258,7 +258,7 @@ def test_completeness_flips_when_a_pre_authorisation_document_is_matched(client)
 def test_claim_pack_escapes_note_text(client):
     _quiet_allergy(client)
     _note("nursing_note", "Patient has no known drug allergies <script>alert(1)</script> today.")
-    html = client.get("/api/revenue/claim-prep/pack.html").text
+    html = client.get("/api/revenue/claim-prep/pack.html", headers=ADMIN).text
     assert "<script>" not in html
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
 
@@ -271,7 +271,7 @@ def test_claim_pack_escapes_a_script_in_a_billed_description(client):
         db.commit()
     finally:
         db.close()
-    html = client.get("/api/revenue/claim-prep/pack.html").text
+    html = client.get("/api/revenue/claim-prep/pack.html", headers=ADMIN).text
     assert "<script>" not in html
     assert "&lt;script&gt;steal()&lt;/script&gt;" in html
 
@@ -279,7 +279,7 @@ def test_claim_pack_escapes_a_script_in_a_billed_description(client):
 def test_claim_pack_shows_status_review_only_line_and_every_gap_with_evidence(client):
     prep = _prep(client)
     assert prep["missing_documents"] and prep["contradictions"]
-    html = client.get("/api/revenue/claim-prep/pack.html").text
+    html = client.get("/api/revenue/claim-prep/pack.html", headers=ADMIN).text
     assert "Review only: nothing is submitted." in html
     assert f"Status: {prep['status'].replace('_', ' ')}" in html
     gap_table = html.split("<h2>Documentation gaps</h2>")[1].split("</table>")[0]

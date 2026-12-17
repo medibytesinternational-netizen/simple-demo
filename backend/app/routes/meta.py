@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ..errors import UserFacingError
 from ..services.identity import require
 from ..services.identity import acting_name, acting_user
 from .platform import allowed_actions, user_dict
@@ -125,7 +126,7 @@ def record_consent(patient_id: str, body: ConsentRequest, encounter_id: str | No
         if encounter is None or encounter.patient_id != patient.id:
             raise HTTPException(404, "Consultation not found for the selected patient")
     else:
-        encounter = get_encounter(db)
+        encounter = get_encounter(db, patient=patient)  # the URL's patient, not whoever is open (AUD-17)
     actor = acting_name()
     event = add_event(
         db,
@@ -271,7 +272,7 @@ def _parse_when(value: str | None, name: str) -> datetime | None:
         return None
     parsed = parse_hospital_datetime(value)
     if parsed is None:
-        raise ValueError(f"{name} must be a date or an ISO date and time, for example 2026-05-01 or 2026-05-01T08:30") from None
+        raise UserFacingError(f"{name} must be a date or an ISO date and time, for example 2026-05-01 or 2026-05-01T08:30") from None
     return parsed
 
 

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { sentenceCase } from "../components/sentenceCase";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { get } from "../api";
@@ -93,7 +94,7 @@ export function ProgressPage() {
     <div className="page his-dash pg-progress">
       <header className="page-header">
         <div className="page-header-text">
-          <h1 className="page-h1">Patient Progress</h1>
+          <h1 className="page-h1">{sentenceCase("Patient Progress")}</h1>
           <p className="page-desc">Where the patient is in the stay, what is still to do, and what happened today.</p>
         </div>
       </header>

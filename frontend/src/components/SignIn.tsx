@@ -1,6 +1,6 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Panel } from "./ui/primitives";
-import { session, signIn, signOut, type SignedInUser } from "../api";
+import { demoSignIn, localDemoRoles, session, signIn, signOut, type DemoRole, type SignedInUser } from "../api";
 
 /** Staff sign-in. The server checks the password and keeps who signed in in a signed cookie. */
 export function SignIn({ onSignedIn }: { onSignedIn: (user: SignedInUser) => void }) {
@@ -8,6 +8,21 @@ export function SignIn({ onSignedIn }: { onSignedIn: (user: SignedInUser) => voi
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // undefined: asking the server. null: not offered (the normal case). A list: local development, one click per role.
+  const [demoRoles, setDemoRoles] = useState<DemoRole[] | null | undefined>(undefined);
+  useEffect(() => { void localDemoRoles().then(setDemoRoles); }, []);
+
+  const chooseRole = async (key: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      onSignedIn(await demoSignIn(key));
+    } catch (err: any) {
+      setError(err?.message || "Sign-in failed");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -22,6 +37,22 @@ export function SignIn({ onSignedIn }: { onSignedIn: (user: SignedInUser) => voi
       setBusy(false);
     }
   };
+
+  if (demoRoles === undefined) return null;
+  if (demoRoles) {
+    return (
+      <main id="main-content" style={{ maxWidth: 420, margin: "12vh auto", padding: 16 }}>
+        <Panel title="Choose a demo role" sub="Local development only. Synthetic data, no password." padded>
+          <div style={{ display: "grid", gap: 10 }}>
+            {demoRoles.map((role) => (
+              <button key={role.key} type="button" className="btn btn-primary" disabled={busy} onClick={() => void chooseRole(role.key)}>{role.label}</button>
+            ))}
+          </div>
+          {error ? <div className="error-box" role="alert" style={{ marginTop: 14 }}>{error}</div> : null}
+        </Panel>
+      </main>
+    );
+  }
 
   return (
     <main id="main-content" style={{ maxWidth: 420, margin: "12vh auto", padding: 16 }}>

@@ -18,6 +18,9 @@ address-wide lock would be a hospital-wide lock.
 An attempt is counted when it starts, before the password is checked, and the count is cleared only
 if it succeeds; so attempts sent at the same moment cannot slip past the limit.
 
+When a table is full, the oldest entry that is not locked is dropped first, so flooding junk user names cannot
+remove a lock that is in force.
+
 shortcut: counts live in this process and reset on restart; fine for the single worker the Dockerfile
 runs. Move them to a shared table or store before running more than one worker.
 """
@@ -79,7 +82,10 @@ class _Counter:
             entry.locked_until = now + min(settings.login_cooldown_seconds * 2 ** over, MAX_COOLDOWN_SECONDS)
         self._entries[key] = entry
         while len(self._entries) > MAX_TRACKED:
-            self._entries.popitem(last=False)
+            # Junk names must not push out a lock in force (AUD-20): drop the oldest entry that is not locked.
+            # If every other entry is locked, drop the oldest lock, so the table stays bounded.
+            victim = next((k for k, e in self._entries.items() if k != key and e.locked_until <= now), None)
+            self._entries.pop(victim if victim is not None else next(iter(self._entries)))
 
     def clear(self, key: str) -> None:
         self._entries.pop(key, None)

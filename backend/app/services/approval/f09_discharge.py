@@ -76,7 +76,7 @@ def discharge_readiness(db: Session, patient: Patient, encounter: Encounter) -> 
     ``ready`` means the required documentation exists. Warnings do not clear it: they need a
     written reason when the summary is approved.
     """
-    events = list_events(db, patient.id, encounter.id, approved_only=True, limit=1000)
+    events = list_events(db, patient.id, encounter.id, approved_only=True, device_limit=1000)
     types = {event.type for event in events}
     items = [
         {"key": key, "label": label, "present": key in types, "source": source}

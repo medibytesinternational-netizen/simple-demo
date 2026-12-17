@@ -1,3 +1,4 @@
+import { Frequency } from "./Abbr";
 import { Fragment, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -323,7 +324,7 @@ function Charts({ row }: { row: DirectoryRow }) {
         {s.active_meds.length ? (
           <div className="table-wrap"><table className="table">
             <thead><tr><th>Medicine</th><th>Dose</th><th>Route</th><th>Frequency</th></tr></thead>
-            <tbody>{s.active_meds.map((m) => <tr key={m.event_id}><td>{m.drug}</td><td>{m.dose}</td><td>{m.route}</td><td>{m.frequency}</td></tr>)}</tbody>
+            <tbody>{s.active_meds.map((m) => <tr key={m.event_id}><td>{m.drug}</td><td>{m.dose}</td><td>{m.route}</td><td><Frequency text={m.frequency} /></td></tr>)}</tbody>
           </table></div>
         ) : <p className="small muted">No current medicines.</p>}
       </div>

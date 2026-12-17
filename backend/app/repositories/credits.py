@@ -40,6 +40,18 @@ class CreditRepository:
             self.db.expire(account)
         return balance
 
+    def add(self, units: int) -> None:
+        """Add a pack to the pack size and the balance in one atomic statement, so a charge made at the same time
+        is kept (an account object read earlier would write back the old balance plus the pack)."""
+        self.db.execute(
+            update(CreditAccount).where(CreditAccount.id == ACCOUNT_ID, *in_this_hospital(CreditAccount))
+            .values(pack_size=CreditAccount.pack_size + units, balance=CreditAccount.balance + units, updated_at=utcnow())
+            .execution_options(synchronize_session=False)
+        )
+        account = self.db.get(CreditAccount, ACCOUNT_ID)
+        if account is not None:
+            self.db.expire(account)
+
     def record(self, entry: CreditEntry) -> CreditEntry:
         self.db.add(entry)
         self.db.flush()

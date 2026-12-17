@@ -74,7 +74,7 @@ td.right .btn + .btn, td.right .btn + a.btn, td.right a.btn + .btn { margin-left
 /* ---------- pills, badges, chips ---------- */
 .badge, .tag, .count-pill, .pill {
   display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px; border: 1px solid transparent;
-  font-size: 11.5px; font-weight: 650; line-height: 1.5; white-space: nowrap;
+  font-size: 12px; font-weight: 650; line-height: 1.5; white-space: nowrap;
 }
 .badge-neutral, .tag-neutral, .pill-neutral { background: var(--surface-3); color: var(--text-2); border-color: var(--border); }
 .badge-critical, .count-pill.critical, .pill-critical { background: var(--critical-soft); color: var(--critical); border-color: var(--critical-line); }
@@ -158,14 +158,14 @@ td.right .btn + .btn, td.right .btn + a.btn, td.right a.btn + .btn { margin-left
 .segmented button { border: 0; background: transparent; padding: 5px 12px; border-radius: 8px; font-size: var(--fs-sm); font-weight: 600; color: var(--muted); white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; transition: color var(--dur-1) var(--ease-out), background var(--dur-1) var(--ease-out); }
 .segmented button:hover { color: var(--text); }
 .segmented button.active, .segmented button[aria-pressed="true"], .segmented button[aria-selected="true"] { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
-.seg-count { font-size: 11px; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; }
+.seg-count { font-size: 12px; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; }
 
 /* tabs */
 .tabs { display: flex; gap: 2px; padding: 3px; overflow-x: auto; scrollbar-width: none; background: var(--surface-3); border: 1px solid var(--border); border-radius: 12px; width: fit-content; max-width: 100%; }
 .tab { border: 0; background: transparent; padding: 7px 14px; border-radius: 9px; font-size: var(--fs-sm); font-weight: 600; color: var(--muted); white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; transition: color var(--dur-1) var(--ease-out), background var(--dur-1) var(--ease-out); }
 .tab:hover { color: var(--text); }
 .tab.active, .tab[aria-selected="true"] { background: var(--gradient-selected); color: var(--accent-strong); box-shadow: var(--shadow-sm); }
-.tab-count { min-width: 18px; padding: 0 6px; border-radius: 999px; background: var(--critical); color: var(--on-critical); font-size: 10.5px; font-weight: 750; line-height: 18px; text-align: center; }
+.tab-count { min-width: 18px; padding: 0 6px; border-radius: 999px; background: var(--critical); color: var(--on-critical); font-size: 12px; font-weight: 750; line-height: 18px; text-align: center; }
 .tab-count.neutral { background: var(--surface-3); color: var(--text-2); }
 .tab-group-sep { width: 1px; margin: 6px 4px; background: var(--border-strong); flex: none; }
 .subtabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
@@ -178,7 +178,7 @@ td.right .btn + .btn, td.right .btn + a.btn, td.right a.btn + .btn { margin-left
   animation: pop-in var(--dur-1) var(--ease-out);
 }
 .menu.align-right { left: auto; right: 0; }
-.menu-label { padding: 6px 10px 4px; font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.menu-label { padding: 6px 10px 4px; font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
 .menu-item { width: 100%; display: flex; align-items: center; gap: 9px; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; text-align: left; font-size: var(--fs-sm); color: var(--text); }
 .menu-item:hover, .menu-item:focus-visible { background: var(--surface-3); box-shadow: none; }
 .menu-item[aria-checked="true"] { color: var(--accent-strong); font-weight: 650; }
@@ -230,11 +230,11 @@ th[aria-sort="ascending"] .th-sort svg, th[aria-sort="descending"] .th-sort svg 
 .kv { display: grid; grid-template-columns: 150px 1fr; gap: 6px 14px; font-size: var(--fs-sm); margin: 0; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; }
-.section-label { font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 14px 0 6px; }
+.section-label { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 14px 0 6px; }
 .checklist { display: flex; flex-direction: column; }
 .check-row { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--border-soft); font-size: var(--fs-sm); }
 .check-row:last-child { border-bottom: 0; }
-.check-mark { width: 22px; height: 22px; flex: none; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 800; }
+.check-mark { width: 22px; height: 22px; flex: none; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 800; }
 .check-mark.ok { background: var(--success-soft); color: var(--success); }
 .check-mark.bad { background: var(--critical-soft); color: var(--critical); }
 
@@ -311,7 +311,7 @@ a.summary-item:hover { background: var(--surface-2); color: var(--text); }
 /* stepper */
 .stepper { display: flex; align-items: center; gap: 8px; list-style: none; margin: 0; padding: 0; flex-wrap: wrap; }
 .step { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-sm); font-weight: 600; color: var(--muted); }
-.step-num { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 11.5px; font-weight: 750; border: 1.5px solid var(--border-strong); background: var(--surface); color: var(--muted); }
+.step-num { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 750; border: 1.5px solid var(--border-strong); background: var(--surface); color: var(--muted); }
 .step.current { color: var(--text); }
 .step.current .step-num { border-color: var(--accent); color: var(--accent); box-shadow: 0 0 0 3px oklch(0.6 0.15 250 / .15); }
 .step.done { color: var(--text-2); }

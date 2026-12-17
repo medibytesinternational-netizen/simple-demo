@@ -20,3 +20,22 @@ export function usePatientId(): string {
   const meta = useQuery<Meta>({ queryKey: ["meta"], queryFn: () => get<Meta>("/meta"), refetchInterval: 30000 });
   return meta.data?.patient.id ?? "";
 }
+
+/**
+ * Who holds an action, in words, for the line that explains a missing button (UX-29). It repeats the permission table
+ * in services/identity.py PERMISSIONS, and a backend test fails if the two drift. It never decides anything: a button
+ * is hidden or disabled from `useCan` (the server's own answer), and the server still refuses the rest.
+ */
+export const ACTION_HOLDERS: Record<string, string> = {
+  approve_draft: "senior doctor",
+  reject_draft: "senior doctor",
+  sign_discharge: "senior doctor",
+  acknowledge_critical_alert: "senior doctor",
+  dismiss_alert: "senior doctor",
+  review_lab: "doctor",
+  acknowledge_alert: "clinical staff member (senior doctor, junior doctor or nurse)",
+  give_medicine: "nurse",
+};
+
+/** "Only a senior doctor can acknowledge a critical alert." for ("acknowledge_critical_alert", "acknowledge a critical alert"). */
+export const onlyHolderCan = (action: string, what: string) => `Only a ${ACTION_HOLDERS[action]} can ${what}.`;

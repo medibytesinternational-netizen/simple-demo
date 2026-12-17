@@ -48,12 +48,15 @@ export function ReferralForm() {
   const referrals = useQuery({ queryKey: ["referrals"], queryFn: () => get<{ referrals: any[] }>("/referrals") });
   const draft = latest.data?.draft || null;
   const pending = draft && draft.status !== "approved" && draft.status !== "rejected" ? draft : null;
+  // Kept here, not in the form: once the referral is approved the form is gone, and this message must stay.
+  const [openError, setOpenError] = useState("");
 
   return (
     <div className="progress-notes">
+      {openError ? <div className="error-box" role="alert">{openError}</div> : null}
       {canRefer ? (
         pending ? (
-          <FormReview draft={pending} />
+          <FormReview draft={pending} onOpenError={setOpenError} />
         ) : (
           <div className="card">
             <div className="card-header"><h2>New referral</h2></div>
@@ -107,7 +110,7 @@ export function ReferralForm() {
   );
 }
 
-function FormReview({ draft }: { draft: Draft }) {
+function FormReview({ draft, onOpenError }: { draft: Draft; onOpenError: (message: string) => void }) {
   const queryClient = useQueryClient();
   const c = draft.content || {};
   const initial = {
@@ -141,7 +144,11 @@ function FormReview({ draft }: { draft: Draft }) {
     onSuccess: async (done) => {
       setError("");
       await queryClient.invalidateQueries();
-      if (done.document_id) openStoredFile(done.document_id).catch(() => undefined);
+      onOpenError("");
+      if (done.document_id) {
+        openStoredFile(done.document_id).catch((err: any) =>
+          onOpenError(`The referral was approved and saved to the timeline, but it could not be opened: ${String(err?.message || err)} Open it from the timeline (Print / open).`));
+      }
     },
     onError: (err: any) => setError(String(err?.message || err)),
   });
