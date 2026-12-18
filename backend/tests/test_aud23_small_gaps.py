@@ -38,6 +38,9 @@ def test_reading_the_tariff_does_not_commit_pending_work(client):
 
 
 def test_orphan_report_lists_unreferenced_objects_and_deletes_nothing(objects):
+    # A shared (PostgreSQL) test database keeps file rows from earlier tests whose objects lived in another test store;
+    # they are not this test's business, so compare against what was already there.
+    stale = migrate_files.orphans()["rows_with_no_object"]
     _put("aud23/kept.bin", BIG)
     try:
         store = object_store.store_for(objects)
@@ -49,7 +52,7 @@ def test_orphan_report_lists_unreferenced_objects_and_deletes_nothing(objects):
         report = migrate_files.orphans()
 
         assert report["orphans"] == [stray]
-        assert report["rows_with_no_object"] == []
+        assert report["rows_with_no_object"] == stale
         assert report["objects_in_store"] == 2  # kept + stray; the other hospital's object is not counted or listed
         assert stray in store.keys() and other_hospital in store.keys()  # nothing was deleted
     finally:
@@ -57,13 +60,14 @@ def test_orphan_report_lists_unreferenced_objects_and_deletes_nothing(objects):
 
 
 def test_orphan_report_flags_a_row_whose_object_is_gone(objects):
+    stale = migrate_files.orphans()["rows_with_no_object"]  # rows left by other tests on a shared database
     _put("aud23/lost.bin", BIG)
     try:
         with SessionLocal() as db:
             object_key = db.scalar(select(StoredFile.object_key).where(StoredFile.key == "aud23/lost.bin"))
         object_store.store_for(objects).delete(object_key)
         report = migrate_files.orphans()
-        assert report["rows_with_no_object"] == [object_key] and report["orphans"] == []
+        assert sorted(report["rows_with_no_object"]) == sorted([*stale, object_key]) and report["orphans"] == []
         assert migrate_files.main(["--orphans"]) == 1
     finally:
         _forget("aud23/lost.bin")

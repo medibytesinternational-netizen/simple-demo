@@ -288,6 +288,9 @@ def test_demo_sign_in_sets_no_password_so_the_password_screen_still_refuses_the_
     from app.models import StaffUser
 
     login_limits.reset()
+    with SessionLocal() as db:  # a shared (PostgreSQL) test database may hold a password set by an earlier test
+        db.get(StaffUser, NURSE).password_hash = None
+        db.commit()
     page = demo()
     choose(page, "nurse")
     with SessionLocal() as db:
