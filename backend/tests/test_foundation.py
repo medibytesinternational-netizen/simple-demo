@@ -8,9 +8,11 @@ from app import background
 from app.db import SessionLocal
 from app.services import credits
 
-from .helpers import SHORT_VISIT, discharge, generate_note
+from .helpers import SHORT_VISIT, as_patient, discharge, generate_note
 
-DOCTOR = "u_meera"
+DOCTOR = "u_meera"  # the Admin (role id "doctor")
+SENIOR = "u_arjun"
+NURSE = "u_anita"
 
 
 def as_user(user_id: str) -> dict:
@@ -19,9 +21,12 @@ def as_user(user_id: str) -> dict:
 
 # ---------- roles ----------
 
-def test_default_user_is_the_attending_physician(client):
-    me = client.get("/api/meta").json()
-    assert me["user"]["role"] == "doctor"
+def test_the_admin_lands_on_the_dashboard_and_there_is_no_default_user(client):
+    from app.services import identity
+
+    assert not hasattr(identity, "DEFAULT_USER_ID")  # fail closed: nobody acts unless named
+    me = client.get("/api/meta", headers=as_user(DOCTOR)).json()
+    assert me["user"]["role"] == "doctor" and me["user"]["home"] == "/dashboard"
     assert me["demo_user"] == "Dr. Meera Shah"
 
 
@@ -30,17 +35,22 @@ def test_unknown_user_is_rejected(client):
 
 
 def test_meta_reports_what_the_user_may_do(client):
-    me = client.get("/api/meta").json()
-    allowed = set(me["allowed_actions"])
-    assert {"give_medicine", "approve_draft", "buy_credits", "revenue_work", "order_medicine"} <= allowed
-    assert "ingest" not in allowed  # the system link's action, not a person's
+    def allowed(user_id):
+        return set(client.get("/api/meta", headers=as_user(user_id)).json()["allowed_actions"])
+
+    admin, senior, nurse = allowed(DOCTOR), allowed(SENIOR), allowed(NURSE)
+    assert {"register_patient", "buy_credits", "revenue_work"} <= admin
+    assert not {"approve_draft", "order_medicine", "give_medicine"} & admin  # no clinical sign-off
+    assert {"approve_draft", "sign_discharge", "order_medicine"} <= senior and "give_medicine" not in senior
+    assert "give_medicine" in nurse and "approve_draft" not in nurse
+    assert not {"ingest", "run_rules"} & (admin | senior | nurse)  # the system link's actions, not a person's
 
 
 def test_acting_user_is_recorded_not_taken_from_the_request_body(client):
-    task = client.post("/api/tasks", json={"title": "Who made this"}, headers=as_user(DOCTOR)).json()
-    audit = client.get("/api/audit").json()["audit"]
+    task = client.post("/api/tasks", json={"title": "Who made this"}, headers=as_user(SENIOR)).json()
+    audit = client.get("/api/audit", headers=as_user(DOCTOR)).json()["audit"]
     created = [e for e in audit if e["action"] == "task_created" and e["entity_id"] == task["id"]]
-    assert created and created[0]["actor_name"] == "Dr. Meera Shah"
+    assert created and created[0]["actor_name"] == "Dr. Arjun Rao"
 
 
 # ---------- patient scope ----------
@@ -71,13 +81,14 @@ def test_credit_pack_starts_full_and_resets(client):
     }
     db = SessionLocal()
     try:
-        credits.charge(db, "discharge_summary", feature="F9")
+        with as_patient("pat_ravi"):  # a service call outside a request names its actor
+            credits.charge(db, "discharge_summary", feature="F9")
         db.commit()
     finally:
         db.close()
     after = client.get("/api/credits").json()
     assert after["balance"] == 4995 and after["ledger"][0]["operation"] == "discharge_summary"
-    client.post("/api/demo/reset?mode=rehearsal")
+    assert client.post("/api/demo/reset?mode=rehearsal", headers=as_user(DOCTOR)).status_code == 200
     assert client.get("/api/credits").json()["balance"] == 5000
 
 
@@ -119,4 +130,4 @@ def test_clinical_writes_stop_after_discharge_but_claim_work_continues(client):
     assert discharge(client, override={"reason": "Test discharge with open alerts"}).status_code == 200
     assert client.post("/api/notes/generate", json={"feature": "F4", "transcript": SHORT_VISIT}).status_code == 409
     assert client.post("/api/tasks", json={"title": "Too late"}).status_code == 409
-    assert client.post("/api/revenue/claim-prep/explain").status_code == 200
+    assert client.post("/api/revenue/claim-prep/explain", headers=as_user(DOCTOR)).status_code == 200

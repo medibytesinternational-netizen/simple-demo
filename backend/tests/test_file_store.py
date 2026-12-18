@@ -13,12 +13,11 @@ from app.db import SessionLocal
 from app.models import Document, StoredFile
 from app.services import file_store
 
-from .helpers import FakeMediBytesHTTP, text_pdf
-from .test_patient_registration import LAB, _as, _register, _sign_consult
+from .helpers import ADMIN, text_pdf, user
+from .test_patient_registration import LAB, RX, _as, _intake_doc, _register, _sign_consult
 
 
-def test_upload_sign_and_intake_never_touch_the_uploads_folder(client, monkeypatch):
-    fake = FakeMediBytesHTTP().install(monkeypatch)
+def test_upload_sign_and_intake_never_touch_the_uploads_folder(client):
     pid = _register(client)["patient"]["id"]
     _sign_consult(client, pid)  # the signed OPD note becomes notes/<event>.html
 
@@ -28,19 +27,18 @@ def test_upload_sign_and_intake_never_touch_the_uploads_folder(client, monkeypat
     assert up.status_code == 200, up.text
     assert client.get(f"/api/documents/{up.json()['id']}/image", headers=_as(pid)).content == pdf
 
-    sent = client.post("/api/intake/audio", files={"file": ("visit.webm", b"abc", "audio/webm")}, data={"consent": "true"})
+    # Registration intake (the Admin's): an old prescription read before the patient exists.
+    sent = _intake_doc(client, RX)
     assert sent.status_code == 200, sent.text
     intake_id = sent.json()["intake_id"]
-    fake.set_success(next(iter(fake.jobs)), "My name is Arjun Menon. I am 45 years old.")
-    assert client.get(f"/api/intake/{intake_id}").json()["status"] == "ready"
-    reg = client.post("/api/patients", json={"name": "Arjun Menon", "age": 45, "sex": "Male",
-                                             "no_known_allergies": True, "intake_ids": [intake_id]})
+    reg = client.post("/api/patients", json={"name": "Lakshmi Iyer", "age": 52, "sex": "Female",
+                                             "no_known_allergies": True, "intake_ids": [intake_id]}, headers=user(ADMIN))
     assert reg.status_code == 200, reg.text
 
     with SessionLocal() as db:
         keys = {key for (key,) in db.query(StoredFile.key)}
         paths = [path for (path,) in db.query(Document.path).filter(Document.patient_id == pid)]
-    assert f"intake/{intake_id}/meta.json" in keys and f"intake/{intake_id}/visit.webm" in keys
+    assert f"intake/{intake_id}/meta.json" in keys and f"intake/{intake_id}/old-rx.pdf" in keys
     assert paths and all(path in keys for path in paths)  # every document points at a stored file
     assert not settings.uploads_dir.exists()
 

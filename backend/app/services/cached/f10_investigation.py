@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from ...errors import UserFacingError
 from .common import (
     _claim,
     _lab,
@@ -53,7 +54,7 @@ def resolve_study(
     if abnormal:
         names = ", ".join(str(lab.get("name", "")) for lab in abnormal)
         return f"Repeat {names}", request_type or "laboratory"
-    raise ValueError("Choose the study to request")
+    raise UserFacingError("Choose the study to request")
 
 
 def _result_text(lab: dict[str, Any]) -> str:

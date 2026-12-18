@@ -1,22 +1,28 @@
 """Who is acting, which patient they are open on, and what that actor may do.
 
-The demo has no passwords. The browser sends ``X-User-Id`` and ``X-Patient-Id``; a middleware
-stores them in a per-request context so routes and services can read them without a request
-object. Staff roles are Admin (Dr. Meera Shah, role id ``doctor``, holds every action), Senior
-doctor, Junior doctor and Nurse; the last three work the tasks given to their role. The patient
-is Ravi.
+Staff sign in with a password (``services/auth.py``); the acting user comes from the signed
+session cookie, never from a header the browser can set. Only the test harness
+(``MEDIBYTES_ENV=test``) may name the actor with ``X-User-Id``. The open patient comes from
+``X-Patient-Id``. A middleware stores both in a per-request context so routes and services can read
+them without a request object. There is no default actor: an API request with no signed-in user is
+refused (401), and code that runs outside a request must set its actor explicitly. Staff roles are Admin (Dr. Meera Shah, role id ``doctor``: registration, billing, audit and
+the dashboard, with read-only patient pages), Senior doctor, Junior doctor and Nurse, who do the
+clinical work (see ``PERMISSIONS``). The patient is Ravi.
 
 ``ingest`` belongs to a system actor (the hospital system link). It is not selectable and is
-not a person: it is chosen by the ``X-System-Id`` header on the ingest routes only.
+not a person: it is chosen by ``X-System-Id`` on the system-only routes, with ``X-System-Secret``.
 """
 
 from __future__ import annotations
 
+import hmac
+import secrets
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 
 from fastapi import HTTPException, Request
 
+from ..errors import UserFacingError
 from ..config import settings
 
 
@@ -29,19 +35,20 @@ class User:
 
 
 USERS = [
-    # Admin ("doctor" role id, kept for compatibility): holds every action and hands out tasks.
-    User("u_meera", "Dr. Meera Shah", "doctor", "/timeline"),
+    # Admin ("doctor" role id, kept for compatibility): registration, billing, audit, dashboard; no clinical sign-off.
+    User("u_meera", "Dr. Meera Shah", "doctor", "/dashboard"),
     # Staff who receive tasks. They see and work only the tasks given to their role.
-    User("u_arjun", "Dr. Arjun Rao", "senior_doctor", "/tasks"),
-    User("u_kiran", "Dr. Kiran Patel", "junior_doctor", "/tasks"),
-    User("u_anita", "Nurse Anita Rao", "nurse", "/tasks"),
+    User("u_arjun", "Dr. Arjun Rao", "senior_doctor", "/dashboard"),
+    User("u_kiran", "Dr. Kiran Patel", "junior_doctor", "/dashboard"),
+    User("u_anita", "Nurse Anita Rao", "nurse", "/dashboard"),
 ]
 ROLE_LABELS = {"doctor": "Admin", "senior_doctor": "Senior doctor", "junior_doctor": "Junior doctor", "nurse": "Nurse"}
 TASK_ROLES = ("senior_doctor", "junior_doctor", "nurse")
 STARTER_USERS = tuple(USERS)  # the seed list; USERS itself is replaced from the users table in clinical mode
 DIRECTORY = {user.id: user for user in USERS}
 TASK_ASSIGNEES = {user.role: user for user in USERS if user.role in TASK_ROLES}
-DEFAULT_USER_ID = "u_meera"
+# The open patient when none is named: the demo patient, kept for demo use (lead decision, Phase 1).
+# It is not an identity; who is acting always has to be named.
 DEFAULT_PATIENT_ID = "pat_ravi"
 
 
@@ -54,7 +61,7 @@ SYSTEM_ACTORS = {
 
 
 def _home_for(role: str) -> str:
-    return "/timeline" if role == "doctor" else "/dashboard" if role == SYSTEM_ROLE else "/tasks"
+    return "/dashboard"  # every role starts on its own dashboard (the Admin's, the Senior's, My Work, My Shift)
 
 
 def seed_database_users() -> None:
@@ -107,56 +114,75 @@ def load_database_users() -> None:
     TASK_ASSIGNEES.clear()
     TASK_ASSIGNEES.update({user.role: user for user in loaded if user.role in TASK_ROLES})
 
-# action -> roles allowed. Every action is the doctor's, except ingest, which is the system's.
+# action -> roles allowed. Admin (role id "doctor") runs the hospital: registration, billing, audit and
+# the dashboard. Clinical work belongs to the clinical roles; Admin keeps read-only patient pages.
+ADMIN, SENIOR, JUNIOR, NURSE = "doctor", "senior_doctor", "junior_doctor", "nurse"
+DOCTORS = {SENIOR, JUNIOR}
+CLINICAL = {SENIOR, JUNIOR, NURSE}
 PERMISSIONS: dict[str, set[str]] = {
-    "consent": {"doctor"},
-    "edit_draft": {"doctor"},
-    "approve_draft": {"doctor"},
-    "reject_draft": {"doctor"},
-    "verify_allergy": {"doctor"},
-    "accept_tasks": {"doctor"},
-    "clinical_draft": {"doctor"},
-    "transcribe_voice": {"doctor", "senior_doctor", "junior_doctor", "nurse"},
-    "discharge_draft": {"doctor"},
-    "review_lab": {"doctor"},
-    "run_rules": {"doctor"},
-    "acknowledge_alert": {"doctor"},
-    "dismiss_alert": {"doctor"},
-    "reconcile": {"doctor"},
-    "manage_task": {"doctor"},
-    "work_task": {"doctor", "senior_doctor", "junior_doctor", "nurse"},
-    "upload_document": {"doctor"},
-    "confirm_document": {"doctor"},
-    "send_request": {"doctor"},
-    "records_request": {"doctor"},
-    "revenue_work": {"doctor"},
-    "order_medicine": {"doctor"},
-    "give_medicine": {"doctor"},
-    "resolve_discrepancy": {"doctor"},
-    "record_reading": {"doctor"},
+    "register_patient": {ADMIN},
+    "revenue_work": {ADMIN},  # also edits, approves and rejects the F12/F13 billing drafts
+    "buy_credits": {ADMIN},
+    "view_audit": {ADMIN},
+    "reset_workspace": {ADMIN},
+    "view_dashboard": {ADMIN, SENIOR},
+    "view_insights": {ADMIN},  # the Admin tabs: hospital activity, staff workload, MediBytes performance, credits
+    "progress_report": {ADMIN, *CLINICAL},
+    "consent": DOCTORS,
+    "clinical_draft": DOCTORS,
+    "edit_draft": DOCTORS,
+    "approve_draft": {SENIOR},  # clinical drafts into the record
+    "reject_draft": {SENIOR},
+    "discharge_draft": DOCTORS,
+    "sign_discharge": {SENIOR},
+    "discharge_report": DOCTORS,
+    "verify_allergy": DOCTORS,
+    "acknowledge_alert": CLINICAL,  # critical alerts: also needs acknowledge_critical_alert
+    "acknowledge_critical_alert": {SENIOR},
+    "dismiss_alert": {SENIOR},
+    "run_rules": {SYSTEM_ROLE},  # rules run automatically after approvals and orders; no person's button
+    "order_medicine": {SENIOR},  # Junior is provisional: add JUNIOR here once the clinical lead confirms
+    "give_medicine": {NURSE},
+    "reconcile": DOCTORS,
+    "resolve_discrepancy": DOCTORS,
+    "review_lab": DOCTORS,
+    "record_reading": {JUNIOR, NURSE},
+    "upload_document": {ADMIN, *CLINICAL},
+    "confirm_document": DOCTORS,
+    "send_request": DOCTORS,
+    "records_request": {ADMIN, SENIOR},
+    "manage_task": {SENIOR},
+    "accept_tasks": {SENIOR},
+    "work_task": CLINICAL,
+    "transcribe_voice": CLINICAL,
+    "refer": {SENIOR},
     "ingest": {SYSTEM_ROLE},
-    "buy_credits": {"doctor"},
-    "register_patient": {"doctor"},
-    # Dictate, edit and approve a referral (part one of the hospital referral form).
-    "refer": {"doctor", "senior_doctor"},
-    # Generate the discharge summary report from the record (everyone may view it).
-    "discharge_report": {"doctor", "senior_doctor", "junior_doctor"},
 }
 
-_user_id: ContextVar[str] = ContextVar("acting_user_id", default=DEFAULT_USER_ID)
+# No default actor: unset means nobody is acting, and acting_user() refuses (fail closed).
+_user_id: ContextVar[str | None] = ContextVar("acting_user_id", default=None)
 _patient_id: ContextVar[str] = ContextVar("acting_patient_id", default=DEFAULT_PATIENT_ID)
+
+NO_ACTOR = "No one is signed in. Sign in and try again."
 
 
 def set_context(user_id: str | None, patient_id: str | None) -> tuple[Token, Token]:
-    """Set the per-request actor and patient.
+    """Set the per-request actor and patient. ``user_id=None`` leaves nobody acting.
 
     Permissive about the patient on purpose: the cohort seed and the hospital dashboard pin
     cohort ids through here. Clinical routes refuse non-browsable patients through
     ``require_browsable_patient``.
     """
-    if user_id and user_id not in DIRECTORY:
-        raise ValueError(f"Unknown user {user_id}")
-    return _user_id.set(user_id or DEFAULT_USER_ID), _patient_id.set(patient_id or DEFAULT_PATIENT_ID)
+    if user_id is not None and user_id not in DIRECTORY:
+        raise UserFacingError(f"Unknown user {user_id}")
+    return _user_id.set(user_id), _patient_id.set(patient_id or DEFAULT_PATIENT_ID)
+
+
+def set_system_context(system_id: str, patient_id: str | None) -> tuple[Token, Token]:
+    """Act as a system actor (the hospital system link), never as a person."""
+    if system_id not in SYSTEM_ACTORS:
+        raise UserFacingError(f"Unknown system {system_id}")
+    return _user_id.set(system_id), _patient_id.set(patient_id or DEFAULT_PATIENT_ID)
 
 
 def reset_context(tokens: tuple[Token, Token]) -> None:
@@ -165,7 +191,36 @@ def reset_context(tokens: tuple[Token, Token]) -> None:
 
 
 def acting_user() -> User:
-    return DIRECTORY[_user_id.get()]
+    user_id = _user_id.get()
+    actor = DIRECTORY.get(user_id) or SYSTEM_ACTORS.get(user_id) if user_id else None
+    if actor is None:
+        raise HTTPException(401, NO_ACTOR)
+    return actor
+
+
+# The request being served: method, path and a random id, for the audit trail (never a query string,
+# address, user agent or cookie). Set by main.request_context_middleware.
+_request: ContextVar[dict | None] = ContextVar("audit_request", default=None)
+
+
+def set_request_context(method: str, path: str) -> Token:
+    return _request.set({"method": method, "path": path, "request_id": secrets.token_hex(8)})
+
+
+def reset_request_context(token: Token) -> None:
+    _request.reset(token)
+
+
+def audit_context(actor_id: str | None = None) -> dict:
+    """Who and which request, as recorded on a new audit entry. Empty when there is neither."""
+    context = {}
+    user_id = actor_id or _user_id.get()
+    if user_id:
+        context["user_id"] = user_id
+    request = _request.get()
+    if request:
+        context.update(request_method=request["method"], request_path=request["path"], request_id=request["request_id"])
+    return context
 
 
 def acting_name() -> str:
@@ -198,6 +253,14 @@ def require_browsable_patient(request: Request) -> None:
             raise HTTPException(403, f"Patient {patient_id} is not available in this view")
 
 
+def system_secret_ok(request: Request) -> bool:
+    """X-System-Secret matches SYSTEM_LINK_SECRET. Unset secret: no system access (fail closed)."""
+    secret = settings.system_link_secret
+    # Bytes, not str: compare_digest raises on a non-ASCII str, and a header can carry any byte.
+    sent = request.headers.get("x-system-secret", "").encode("utf-8", "surrogateescape")
+    return bool(secret) and hmac.compare_digest(sent, secret.encode())
+
+
 def can(action: str, user: User | None = None) -> bool:
     return (user or acting_user()).role in PERMISSIONS[action]
 
@@ -214,8 +277,9 @@ def require(action: str):
 
     def check(request: Request) -> User:
         if system_only:
+            # The secret is checked here too, so a signed-in user sending X-System-Id cannot borrow the link.
             actor = SYSTEM_ACTORS.get(request.headers.get(SYSTEM_ACTOR_HEADER) or "")
-            if not actor:
+            if not actor or not system_secret_ok(request):
                 raise HTTPException(403, f"Only the hospital system link may {action.replace('_', ' ')}")
             return actor
         user = acting_user()
@@ -223,4 +287,5 @@ def require(action: str):
             raise HTTPException(403, f"{user.name} ({user.role}) may not {action.replace('_', ' ')}")
         return user
 
+    check.system_only = system_only  # the middleware lets X-System-Id act only on these routes
     return check

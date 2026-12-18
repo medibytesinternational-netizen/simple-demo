@@ -4,6 +4,7 @@ from datetime import datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
+from sqlalchemy.engine import make_url
 
 from .dates import parse_hospital_datetime
 
@@ -31,16 +32,20 @@ def _positive_int(value: str | None, default: int) -> int:
         return default
 
 
-def _database_url() -> str:
+def _normalise_url(value: str) -> str:
     """Normalize PostgreSQL URLs to the explicit psycopg 3 SQLAlchemy driver."""
-    value = os.getenv("DATABASE_URL")
-    if not value:
-        return f"sqlite:///{(BASE_DIR / 'medibytes.db').as_posix()}"
     if value.startswith("postgres://"):
         return "postgresql+psycopg://" + value[len("postgres://") :]
     if value.startswith("postgresql://"):
         return "postgresql+psycopg://" + value[len("postgresql://") :]
     return value
+
+
+def _database_url() -> str:
+    value = os.getenv("DATABASE_URL")
+    if not value:
+        return f"sqlite:///{(BASE_DIR / 'medibytes.db').as_posix()}"
+    return _normalise_url(value)
 
 
 def _demo_datetime() -> datetime:
@@ -60,6 +65,18 @@ class Settings:
     clock_mode: str = os.getenv("MEDIBYTES_CLOCK", "real").lower()
     demo_now: datetime = _demo_datetime()
     database_url: str = _database_url()
+    # PostgreSQL only: the owner login that applies migrations at start-up. DATABASE_URL is then the
+    # application login, which owns nothing and cannot bypass row-level security (db_roles.py).
+    migration_database_url: str = _normalise_url(os.getenv("MIGRATION_DATABASE_URL", ""))
+    # Production on SQLite is refused (SQLite has no row-level security, no separate logins, no enforced audit).
+    # Setting this to 1 is the explicit statement that this deployment is a synthetic-data demo, never real patients.
+    demo_sqlite_ok: bool = _bool(os.getenv("DEMO_SQLITE_OK", "0"))
+    # AUD-16: in production, patient text, scans and audio are not sent to OpenAI, Hugging Face or the MediBytes
+    # transcription service until this is set. Setting it states that the hospital has an agreement covering them.
+    outside_ai_approved: bool = _bool(os.getenv("OUTSIDE_AI_APPROVED", "0"))
+    # One-click sign-in as each of the four demo roles, for a developer's own computer only (local_demo.py checks
+    # that MEDIBYTES_ENV=development, a local database, no hosting platform and a loopback request). Off by default.
+    local_demo_login: bool = _bool(os.getenv("LOCAL_DEMO_LOGIN", "0"))
     database_pool_size: int = _positive_int(os.getenv("DATABASE_POOL_SIZE"), 5)
     database_max_overflow: int = _positive_int(os.getenv("DATABASE_MAX_OVERFLOW"), 10)
     tenant_id: str = os.getenv("TENANT_ID", "demo_hospital")
@@ -69,17 +86,71 @@ class Settings:
     # Files live in the database (stored_files). This folder is only read once, at start-up, to import
     # files saved there before that change (services/file_store.import_uploads_dir).
     uploads_dir: Path = Path(os.getenv("UPLOADS_DIR", BASE_DIR / "uploads"))
+    # Where file bytes live: "database" (default, today's behaviour), "filesystem" (development and tests only:
+    # production refuses it, the host disk is ephemeral) or "s3" (any S3-compatible store). See services/file_store.py.
+    storage_backend: str = os.getenv("STORAGE_BACKEND", "database").lower().strip()
+    # Files smaller than this, and intake metadata, stay in the database whatever the backend.
+    file_inline_max_bytes: int = _positive_int(os.getenv("FILE_INLINE_MAX_BYTES"), 64 * 1024)
+    filesystem_root: Path = Path(os.getenv("FILESYSTEM_STORAGE_ROOT", BASE_DIR / "file_objects"))
+    s3_endpoint_url: str = os.getenv("S3_ENDPOINT_URL", "").strip()
+    s3_bucket: str = os.getenv("S3_BUCKET", "").strip()
+    s3_region: str = os.getenv("S3_REGION", "us-east-1").strip()
+    s3_access_key_id: str = os.getenv("S3_ACCESS_KEY_ID", "").strip()
+    s3_secret_access_key: str = os.getenv("S3_SECRET_ACCESS_KEY", "").strip()
+    # AES-256 master key (base64 of 32 random bytes) and its id; kept only in the environment, never in the
+    # database or the repository. Old keys stay readable for rotation: FILE_ENCRYPTION_PREVIOUS_KEYS="id:base64,id:base64".
+    file_encryption_key: str = os.getenv("FILE_ENCRYPTION_KEY", "").strip()
+    file_encryption_key_id: str = os.getenv("FILE_ENCRYPTION_KEY_ID", "k1").strip()
+    file_encryption_previous_keys: str = os.getenv("FILE_ENCRYPTION_PREVIOUS_KEYS", "").strip()
     medibytes_base_url: str = os.getenv(
         "MEDIBYTES_BASE_URL", "https://product-production-b091.up.railway.app"
     )
     medibytes_api_key: str = os.getenv("MEDIBYTES_API_KEY", "").strip()
     medibytes_timeout_seconds: float = _positive_float(os.getenv("MEDIBYTES_TIMEOUT_SECONDS"), 120.0)
+    # System link: every X-System-Id request must carry a matching X-System-Secret. Unset = no system access.
+    system_link_secret: str = os.getenv("SYSTEM_LINK_SECRET", "")
+    # Deployment environment (case and spaces ignored): unset or "development", "production", or "test".
+    # "production" requires both secrets, marks the cookie Secure and blocks demo reset. "test" lets
+    # X-User-Id name the acting user and is refused outside the automated tests (startup_problems).
+    medibytes_env: str = os.getenv("MEDIBYTES_ENV", "").lower().strip()
+    # Signs the session and device cookies. Unset outside production: a random key per process, so sessions
+    # and device cookies end on restart.
+    session_secret: str = os.getenv("SESSION_SECRET", "")
+    # Signs audit checkpoints (audit_chain.py). Kept in the deployment's environment, never in the database
+    # or the repository: whoever holds it can sign a checkpoint, so it belongs with the administrator.
+    audit_checkpoint_key: str = os.getenv("AUDIT_CHECKPOINT_KEY", "")
+    session_max_age_seconds: int = _positive_int(os.getenv("SESSION_MAX_AGE_SECONDS"), 8 * 60 * 60)
+    # Sign-in throttling (services/login_limits.py). A policy choice: defaults pending the lead's approval.
+    # Per account from browsers that never signed in as that person, and per trusted browser (device cookie).
+    login_max_failures_per_account: int = _positive_int(os.getenv("LOGIN_MAX_FAILURES_PER_ACCOUNT"), 5)
+    login_max_failures_per_device: int = _positive_int(os.getenv("LOGIN_MAX_FAILURES_PER_DEVICE"), 5)
+    login_cooldown_seconds: int = _positive_int(os.getenv("LOGIN_COOLDOWN_SECONDS"), 60)
+    login_max_concurrent_hashes: int = _positive_int(os.getenv("LOGIN_MAX_CONCURRENT_HASHES"), 4)
     demo_user: str = "Dr. Meera Shah"
     demo_role: str = "Attending physician"
 
     @property
+    def outside_ai_allowed(self) -> bool:
+        return self.medibytes_env != "production" or self.outside_ai_approved
+
+    def outside_ai_notice(self) -> str:
+        """What is switched off, for the start-up log. Empty when nothing is held back. Names only, never a key."""
+        configured = [
+            name
+            for name, value in (("OPENAI_API_KEY", self.openai_api_key), ("HF_TOKEN", self.hf_token), ("MEDIBYTES_API_KEY", self.medibytes_api_key))
+            if value
+        ]
+        if self.outside_ai_allowed or not configured:
+            return ""
+        return (
+            f"Outside AI services are OFF: {', '.join(configured)} is set but MEDIBYTES_ENV=production needs "
+            "OUTSIDE_AI_APPROVED=1 (the hospital has an agreement for sending patient data to them). Notes use the built-in "
+            "readers and audio transcription is refused."
+        )
+
+    @property
     def live_llm(self) -> bool:
-        if self.llm_mode == "cached":
+        if self.llm_mode == "cached" or not self.outside_ai_allowed:
             return False
         if self.active_llm_provider == "huggingface":
             return bool(self.hf_token)
@@ -101,3 +172,67 @@ class Settings:
 
 
 settings = Settings()
+
+ENVIRONMENTS = ("", "development", "test", "production")
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
+
+
+def _remote_database(url: str) -> bool:
+    """The URL names a database on another machine. SQLite and a local socket have no host."""
+    if not url or url.startswith("sqlite"):
+        return False
+    try:
+        host = make_url(url).host
+    except Exception:
+        return True  # unreadable: do not assume it is local
+    return bool(host) and host not in LOCAL_HOSTS
+STORAGE_BACKENDS = ("database", "filesystem", "s3")
+MIN_SECRET_LENGTH = 32
+
+
+def startup_problems(config: Settings, under_pytest: bool) -> list[str]:
+    """Reasons the app must not start with this configuration (names only, never secret values)."""
+    problems = []
+    if config.medibytes_env not in ENVIRONMENTS:
+        problems.append(f"MEDIBYTES_ENV={config.medibytes_env!r} is not one of: development, test, production (or unset)")
+    if not config.medibytes_env and (_remote_database(config.database_url) or _remote_database(config.migration_database_url)):
+        # AUD-13: unset means the weakest mode (no Secure cookie, random session key, demo reset allowed).
+        problems.append(
+            "MEDIBYTES_ENV is not set but the database is not on this machine. Set MEDIBYTES_ENV=production "
+            "for a real deployment, or MEDIBYTES_ENV=development to say this is a development setup"
+        )
+    if config.storage_backend not in STORAGE_BACKENDS:
+        problems.append(f"STORAGE_BACKEND={config.storage_backend!r} is not one of: {', '.join(STORAGE_BACKENDS)}")
+    elif config.storage_backend != "database":
+        if config.medibytes_env == "production" and config.storage_backend == "filesystem":
+            problems.append("STORAGE_BACKEND=filesystem is for development and tests only: the production disk is ephemeral")
+        if config.storage_backend == "s3":
+            for name, value in (("S3_BUCKET", config.s3_bucket), ("S3_ACCESS_KEY_ID", config.s3_access_key_id),
+                                ("S3_SECRET_ACCESS_KEY", config.s3_secret_access_key)):
+                if not value:
+                    problems.append(f"{name} must be set when STORAGE_BACKEND=s3")
+        from .services import file_crypto  # names only: never a key value
+
+        problems.extend(file_crypto.config_problems(config))
+    if config.medibytes_env == "test" and not under_pytest:
+        problems.append("MEDIBYTES_ENV=test is for the automated tests only: it lets X-User-Id name the acting user")
+    if config.medibytes_env == "production":
+        for name, value in (("SESSION_SECRET", config.session_secret), ("SYSTEM_LINK_SECRET", config.system_link_secret)):
+            if len(value) < MIN_SECRET_LENGTH:
+                problems.append(f"{name} must be set, at least {MIN_SECRET_LENGTH} characters, when MEDIBYTES_ENV=production")
+        if config.database_url.startswith("sqlite") and not config.demo_sqlite_ok:
+            problems.append(
+                "MEDIBYTES_ENV=production does not run on SQLite: it has none of the database protections. "
+                "Use PostgreSQL, or set DEMO_SQLITE_OK=1 for a synthetic-data demo that holds no real patients"
+            )
+        if config.session_secret and config.session_secret == config.system_link_secret:
+            problems.append("SESSION_SECRET and SYSTEM_LINK_SECRET must be different values")
+        if config.database_url.startswith("postgresql+psycopg://") and config.clinical_pg_schema:
+            if not config.migration_database_url:
+                problems.append(
+                    "MIGRATION_DATABASE_URL must be set when MEDIBYTES_ENV=production on PostgreSQL: "
+                    "DATABASE_URL is the application login, which must not own the tables"
+                )
+            elif config.migration_database_url == config.database_url:
+                problems.append("MIGRATION_DATABASE_URL and DATABASE_URL must be different logins")
+    return problems

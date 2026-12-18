@@ -17,7 +17,7 @@ export function docTypeLabel(value: string): string {
 export type F08Field = OcrField & { manual?: boolean };
 
 export type F08Document = Omit<DocumentDetail, "extracted"> & {
-  extracted: { document_type?: string; fields: F08Field[]; raw_text?: string };
+  extracted: { document_type?: string; fields: F08Field[]; raw_text?: string; warnings?: string[] };
 };
 
 export type ManualFieldInput = {

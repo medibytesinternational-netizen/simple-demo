@@ -7,16 +7,19 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from ..errors import UserFacingError
 from ..db import utcnow
 from ..models import (
     AuditEntry,
     Document,
     DocumentRequest,
+    Encounter,
     InvestigationRequest,
     Referral,
     Task,
     TimelineEvent,
 )
+from ..services.identity import current_patient_id
 from ..services.timeline import (
     add_audit,
     add_event,
@@ -30,9 +33,9 @@ from ..services.timeline import (
 # --------------------------------------------------------------------------
 class NoteGenerateRequest(BaseModel):
     feature: Literal["F1", "F2", "F3", "F4", "F9", "F11"]
-    transcript: str = Field(min_length=10)
-    title: str | None = None
-    transcript_event_id: str | None = None
+    transcript: str = Field(min_length=10, max_length=200_000)
+    title: str | None = Field(default=None, max_length=300)
+    transcript_event_id: str | None = Field(default=None, max_length=100)
 
 
 class DraftPatchRequest(BaseModel):
@@ -42,6 +45,7 @@ class DraftPatchRequest(BaseModel):
 
 class ApproveRequest(BaseModel):
     content: dict[str, Any] | None = None
+    # Accepted for older clients and ignored: the signer is the acting user (see approve_draft).
     approved_by: str | None = None
     # A reason for approving past a warning (for example open safety alerts at discharge).
     override: dict[str, Any] | None = None
@@ -127,10 +131,30 @@ class MatchRequest(BaseModel):
 # --------------------------------------------------------------------------
 # Helpers
 # --------------------------------------------------------------------------
+def owned_record(db: Session, model, record_id: str, label: str):
+    """A record by id, only when it belongs to the open patient (the patient the request names).
+
+    A record of another patient and an id that does not exist answer alike (404), so an id cannot be
+    probed. Any role check stays on the route; this only binds the record to the open patient. On
+    PostgreSQL ``db.get`` also keys on the hospital (tenant), so another hospital's record is never found.
+    Note X-Patient-Id is chosen by the browser: this stops wrong-patient actions and id probing, it does
+    not establish who may see which patient (see README, Patient-level checks).
+    """
+    record = db.get(model, record_id)
+    if record is None or record.patient_id != current_patient_id():
+        raise HTTPException(404, f"{label} not found")
+    return record
+
+
 def _patient_encounter(db: Session, encounter_id: str | None = None):
+    """The open patient and one of their consultations (the active one when none is named).
+
+    A named consultation that belongs to another patient, or does not exist, answers 404 either way."""
     patient = get_patient(db)
-    encounter = get_encounter(db, encounter_id)
-    if encounter.patient_id != patient.id:
+    if not encounter_id:
+        return patient, get_encounter(db)
+    encounter = db.get(Encounter, encounter_id)
+    if encounter is None or encounter.patient_id != patient.id:
         raise HTTPException(404, "Consultation not found for the selected patient")
     return patient, encounter
 
@@ -272,7 +296,7 @@ def _document_to_labs(db: Session, document: Document, actor: str) -> list[Timel
     fields = (document.extracted or {}).get("fields", [])
     pending = [field for field in fields if float(field.get("confidence", 1)) < 0.8]
     if pending:
-        raise ValueError(
+        raise UserFacingError(
             "Confirm low-confidence fields before committing: "
             + ", ".join(str(field.get("name")) for field in pending)
         )

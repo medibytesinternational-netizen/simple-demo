@@ -14,6 +14,9 @@ if _test_database_url:
     if not _test_database_url.startswith(("sqlite://", "postgresql://", "postgresql+psycopg://")):
         raise RuntimeError("TEST_DATABASE_URL must point to SQLite or PostgreSQL")
     os.environ["DATABASE_URL"] = _test_database_url
+    # Optional: run the app as a non-owner login (see app/db_roles.py) and migrate as the owner.
+    if os.environ.get("TEST_MIGRATION_DATABASE_URL"):
+        os.environ["MIGRATION_DATABASE_URL"] = os.environ["TEST_MIGRATION_DATABASE_URL"]
 else:
     os.environ["DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
 # Uploads, signed notes and intake files go to the temporary folder too, never the real uploads/.
@@ -24,12 +27,19 @@ os.environ["MEDIBYTES_BACKGROUND"] = "0"
 # Scenario clock: tests are written against the fixed demo time.
 os.environ["MEDIBYTES_CLOCK"] = "demo"
 os.environ["CLINICAL_PG_SCHEMA"] = os.environ.get("TEST_CLINICAL_SCHEMA", "0")
+# A test-only system-link secret. Never use a real secret value here.
+os.environ["SYSTEM_LINK_SECRET"] = "test-system-secret-ci"
+# Test mode: tests name the acting user with X-User-Id (helpers.user / acting_as) instead of signing in.
+os.environ["MEDIBYTES_ENV"] = "test"
+os.environ["SESSION_SECRET"] = "test-session-secret-ci"
 os.environ.pop("OPENAI_BASE_URL", None)
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.main import app  # noqa: E402
+
+from .helpers import ADMIN, SENIOR  # noqa: E402
 
 
 @pytest.fixture(scope="session")
@@ -38,15 +48,22 @@ def _client():
         yield client
 
 
+def _reset(client, mode: str):
+    """Reset as the Admin (the only role that may), then act as the senior doctor, who holds most
+    clinical actions. Tests switch with ``headers=`` or ``helpers.acting_as`` for other roles."""
+    client.headers["X-User-Id"] = ADMIN
+    assert client.post(f"/api/demo/reset?mode={mode}").status_code == 200
+    client.headers["X-User-Id"] = SENIOR
+    return client
+
+
 @pytest.fixture()
 def client(_client):
-    """Client reset to the full rehearsal data before every test."""
-    assert _client.post("/api/demo/reset?mode=rehearsal").status_code == 200
-    return _client
+    """Client reset to the full rehearsal data before every test, acting as the senior doctor."""
+    return _reset(_client, "rehearsal")
 
 
 @pytest.fixture()
 def fresh(_client):
-    """Client reset to the empty record (demographics and allergy only)."""
-    assert _client.post("/api/demo/reset?mode=start").status_code == 200
-    return _client
+    """Client reset to the empty record (demographics and allergy only), acting as the senior doctor."""
+    return _reset(_client, "start")

@@ -1,11 +1,22 @@
 import { useMemo, useState, type KeyboardEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ALL_ITEMS, COUNT_TONE, NAV_GROUPS, type CountKey, type NavItem } from "./modules";
-import { usePatientDirectory } from "./patientDirectory";
+import { usePatientDirectory, type DirectoryRow } from "./patientDirectory";
+import { useRecentIds } from "./useRecents";
+import { useCan, usePatientId } from "../session";
 import { useOpenChart } from "./openChart";
 import { Icon } from "./icons";
 import { useDialog } from "./ui/useDialog";
 import { canSee, type AppRole } from "./roles";
+
+/** UX-11: quick actions only open an existing page (and focus its existing form). Each needs the same permission as the form itself. */
+const QUICK_ACTIONS = [
+  { id: "dose", label: "Record a dose", perm: "give_medicine", page: "meds", to: "/safety?tab=meds", hint: "Medicine check, then the dose button", words: "record dose give medicine administer" },
+  { id: "reading", label: "Record a reading", perm: "record_reading", page: "icu", to: "/notes?tab=icu", hint: "ICU flow sheet, Record a reading", words: "record reading vital signs heart rate" },
+  { id: "upload", label: "Upload a report", perm: "upload_document", page: "inbound", to: "/documents?tab=inbound", hint: "Inbound reports, upload", words: "upload report document scan" },
+  { id: "consent", label: "Record consent", perm: "consent", page: "round", to: "/notes?tab=round", hint: "Ward round, Record consent", words: "record consent patient consents" },
+  { id: "draft", label: "Generate a draft", perm: "clinical_draft", page: "round", to: "/notes?tab=round", hint: "Ward round, step 1 Input", words: "generate draft note ward round" },
+];
 
 function matches(item: NavItem & { group?: string }, q: string) {
   const hay = [item.label, item.hint, item.group || "", ...(item.keywords || [])].join(" ").toLowerCase();
@@ -48,6 +59,13 @@ export function Launchpad({ role, counts, onClose }: { role: AppRole; counts: Re
   const openChart = useOpenChart();
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
+  const recentIds = useRecentIds();
+  // The sidebar counts belong to the patient who is open now, so only that patient's rows may show them (no extra requests).
+  const openPatientId = usePatientId();
+  const can = {
+    give_medicine: useCan("give_medicine"), record_reading: useCan("record_reading"), upload_document: useCan("upload_document"),
+    consent: useCan("consent"), clinical_draft: useCan("clinical_draft"),
+  } as Record<string, boolean>;
 
   const visible = useMemo(
     () => NAV_GROUPS.map((g) => ({ ...g, items: g.items.filter((item) => canSee(role, item.id)) })).filter((g) => g.items.length),
@@ -61,6 +79,31 @@ export function Launchpad({ role, counts, onClose }: { role: AppRole; counts: Re
     () => (q ? directory.rows.filter((r) => r.name.toLowerCase().includes(q) || r.mrn.toLowerCase().includes(q)).slice(0, 6) : []),
     [q, directory.rows],
   );
+
+  const recents = useMemo(
+    () => recentIds.map((id) => directory.rows.find((r) => r.id === id)).filter((r): r is DirectoryRow => !!r),
+    [recentIds, directory.rows],
+  );
+  const quick = useMemo(
+    () => QUICK_ACTIONS.filter((a) => can[a.perm] && canSee(role, a.page) && (!q || q.split(/\s+/).every((w) => (a.label + " " + a.words).toLowerCase().includes(w)))),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [q, role, can.give_medicine, can.record_reading, can.upload_document, can.consent, can.clinical_draft],
+  );
+  // "Patient > page": the first words name a patient, the rest name one of the pages this role may open.
+  const patientPages = useMemo(() => {
+    if (!q) return [];
+    const pages = visible.filter((g) => g.scope === "patient").flatMap((g) => g.items.map((item) => ({ ...item, group: g.title })));
+    const words = q.split(/\s+/);
+    for (let i = words.length; i >= 1; i--) {
+      const who = words.slice(0, i).join(" ");
+      const rest = words.slice(i).join(" ");
+      const people = directory.rows.filter((r) => r.chartAvailable && (r.name.toLowerCase().includes(who) || r.mrn.toLowerCase().includes(who))).slice(0, rest ? 3 : 1);
+      if (!people.length) continue;
+      const hit = pages.filter((item) => !rest || matches(item, rest)).slice(0, 6);
+      return people.flatMap((p) => hit.map((item) => ({ p, item })));
+    }
+    return [];
+  }, [q, visible, directory.rows]);
 
   const openPatient = (id: string, chart: boolean) => {
     onClose();
@@ -93,6 +136,21 @@ export function Launchpad({ role, counts, onClose }: { role: AppRole; counts: Re
 
       <div className="launchpad-body" onClick={(e) => { if (e.target === e.currentTarget || (e.target as HTMLElement).classList.contains("launchpad-inner")) onClose(); }}>
         <div className="launchpad-inner">
+          {!q && recents.length ? (
+            <section aria-labelledby="lp-recents">
+              <h2 className="lp-group-title" id="lp-recents">Recent patients</h2>
+              <div className="lp-grid">
+                {recents.map((p) => (
+                  <button type="button" key={p.id} className="lp-tile" onClick={() => openPatient(p.id, p.chartAvailable)}>
+                    <span className="lp-icon" aria-hidden="true"><Icon name="user" size={22} /></span>
+                    <span className="lp-label">{p.name}</span>
+                    <span className="lp-hint">{p.mrn}{p.ward ? ` \u00B7 ${p.ward} \u00B7 ${p.bed}` : ""} &middot; {p.status}</span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          ) : null}
+
           {patients.length ? (
             <section aria-labelledby="lp-patients">
               <h2 className="lp-group-title" id="lp-patients">Patients</h2>
@@ -102,6 +160,40 @@ export function Launchpad({ role, counts, onClose }: { role: AppRole; counts: Re
                     <span className="lp-icon" aria-hidden="true"><Icon name="user" size={22} /></span>
                     <span className="lp-label">{p.name}</span>
                     <span className="lp-hint">{p.mrn}{p.ward ? ` · ${p.ward} · ${p.bed}` : ""} · {p.chartAvailable ? "Open chart" : "Summary"}</span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          ) : null}
+
+          {patientPages.length ? (
+            <section aria-labelledby="lp-patient-pages">
+              <h2 className="lp-group-title" id="lp-patient-pages">Patient &rsaquo; page</h2>
+              <div className="lp-grid">
+                {patientPages.map(({ p, item }) => {
+                  const count = item.count && p.id === openPatientId ? counts[item.count] : 0;
+                  return (
+                    <button type="button" key={`${p.id}-${item.id}`} className="lp-tile" aria-label={count ? `${p.name}, ${item.label}, ${count}` : undefined} onClick={() => { onClose(); openChart(p.id, item.to); }}>
+                      <span className="lp-icon" aria-hidden="true"><Icon name={item.icon} size={22} /></span>
+                      {count ? <span className={`lp-count ${COUNT_TONE[item.count!]}`} aria-hidden="true">{count}</span> : null}
+                      <span className="lp-label">{p.name} &rsaquo; {item.label}</span>
+                      <span className="lp-hint">{item.hint}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          ) : null}
+
+          {quick.length ? (
+            <section aria-labelledby="lp-quick">
+              <h2 className="lp-group-title" id="lp-quick">Quick actions</h2>
+              <div className="lp-grid">
+                {quick.map((a) => (
+                  <button type="button" key={a.id} className="lp-tile" onClick={() => { onClose(); navigate(a.to, { state: { quick: a.id } }); }}>
+                    <span className="lp-icon" aria-hidden="true"><Icon name="plus" size={22} /></span>
+                    <span className="lp-label">{a.label}</span>
+                    <span className="lp-hint">{a.hint}. Nothing is saved until you press that form's own button.</span>
                   </button>
                 ))}
               </div>
@@ -129,7 +221,7 @@ export function Launchpad({ role, counts, onClose }: { role: AppRole; counts: Re
             </section>
           ))}
 
-          {!groups.length && !patients.length ? (
+          {!groups.length && !patients.length && !quick.length && !patientPages.length ? (
             <div className="lp-empty" role="status">
               <strong>Nothing matches "{query}"</strong>
               Try alerts, discharge, labs or a patient name.

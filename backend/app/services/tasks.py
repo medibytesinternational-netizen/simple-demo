@@ -15,13 +15,15 @@ from __future__ import annotations
 
 from fastapi import HTTPException
 from pydantic import BaseModel, field_validator
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..errors import UserFacingError
 from .. import background
 from ..db import utcnow
 from ..models import Task
-from .identity import TASK_ROLES, USERS, acting_name, acting_user
+from ..repositories.work_items import TaskRepository
+from .row_lock import lock_row
+from .identity import TASK_ROLES, USERS, acting_name, acting_user, can
 from .timeline import add_audit, add_event
 
 MIN_REASON = 10
@@ -53,7 +55,7 @@ LEVEL_TWO_HOURS = 8
 def _clean_reason(value: str) -> str:
     reason = (value or "").strip()
     if len(reason) < MIN_REASON:
-        raise ValueError(f"Give a reason of at least {MIN_REASON} characters")
+        raise UserFacingError(f"Give a reason of at least {MIN_REASON} characters")
     return reason
 
 
@@ -105,16 +107,21 @@ def role_for_assignee(name: str | None) -> str | None:
 
 
 def visible_to_actor(task: Task) -> bool:
-    """Role-based viewing: the chief sees every task; staff see only work given to their role."""
+    """Role-based viewing: Admin and task managers (Senior) see every task; others see only work given to their role."""
     user = acting_user()
-    if user.role not in TASK_ROLES:
-        return True
+    return user.role not in TASK_ROLES or can("manage_task", user) or _is_own(task, user)
+
+
+def _is_own(task: Task, user) -> bool:
     return task.assignee_role == user.role or task.assigned_to == user.name
 
 
 def require_own_task(task: Task) -> None:
-    """Senior doctors and nurses may work only tasks given to them (403 otherwise)."""
-    if not visible_to_actor(task):
+    """Clinical staff work only tasks given to them, even a Senior who can see every task (403 otherwise).
+    A task with no clinical role (a name such as a pharmacist's) is worked by the task manager (Senior)."""
+    user = acting_user()
+    unowned = task.assignee_role not in TASK_ROLES and can("manage_task", user)
+    if user.role in TASK_ROLES and not _is_own(task, user) and not unowned:
         raise HTTPException(403, f"{acting_name()} may only work tasks assigned to their role")
 
 
@@ -129,7 +136,7 @@ def bump_urgent(db: Session, task: Task) -> Task:
     """Mark a task urgent and move it to the head of the queue."""
     if task.status in CLOSED:
         raise HTTPException(409, f"Task is {task.status}; reopen it before moving it up the queue")
-    top = max((t.queue_rank or 0) for t in db.scalars(select(Task).where(Task.encounter_id == task.encounter_id))) if task.encounter_id else 0
+    top = TaskRepository(db).highest_queue_rank(task.encounter_id) if task.encounter_id else 0
     before = {"priority": task.priority, "queue_rank": task.queue_rank or 0}
     task.priority = "urgent"
     task.queue_rank = top + 1
@@ -183,6 +190,7 @@ def acknowledge(db: Session, task: Task) -> Task:
     The task must be assigned (400) and accepted (409). ``acknowledged_by`` keeps the assignee's
     name; the audit actor is the doctor and ``on_behalf_of`` is the assignee.
     """
+    lock_row(db, task)
     if not task.assigned_to:
         raise HTTPException(400, "Assign the task before it can be acknowledged")
     check_transition(task, "acknowledged")
@@ -209,6 +217,7 @@ def change_status(db: Session, task: Task, new_status: str) -> Task:
     """Move a task along the path; the doctor acts on behalf of the assignee."""
     if new_status == "acknowledged":
         return acknowledge(db, task)
+    lock_row(db, task)  # two simultaneous completions: the second sees "completed" and is refused
     check_transition(task, new_status)
     before = {"status": task.status}
     task.status = new_status
@@ -289,7 +298,7 @@ def reopen(db: Session, task: Task, reason: str) -> Task:
 def run_escalations(db: Session) -> list[Task]:
     """Raise the level of every open task that is overdue. Does not commit."""
     now = utcnow()
-    tasks = list(db.scalars(select(Task).where(Task.status.notin_(list(CLOSED)))))
+    tasks = TaskRepository(db).not_in_status(CLOSED)
     escalated: list[Task] = []
     for task in tasks:
         if not task.due_at:

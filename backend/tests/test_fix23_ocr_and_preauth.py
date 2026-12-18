@@ -11,7 +11,7 @@ from app.models import Document, DocumentRequest, Patient
 
 from .helpers import text_pdf
 
-DOCTOR = {"X-User-Id": "u_meera"}
+DOCTOR = {"X-User-Id": "u_arjun"}  # senior doctor reviews results
 
 CRITICAL = ["CITY LAB REPORT", "Collected: 03 Sep 2026 07:40", "Sodium 118 mmol/L (135-145)", "Potassium 6.8 mmol/L (3.5-5.1)"]
 
@@ -66,7 +66,7 @@ def _add_document(doc_id, doc_type, patient_id="pat_ravi", status="reviewed"):
 
 
 def _prep(client):
-    return client.get("/api/revenue/claim-prep").json()
+    return client.get("/api/revenue/claim-prep", headers={"X-User-Id": "u_meera"}).json()  # billing: the Admin's
 
 
 def _pre_auth_present(prep):
@@ -165,8 +165,10 @@ def test_match_refuses_another_patients_document(client):
     refused = client.post(
         "/api/document-requests/req_seed_preauth/match", json={"document_id": "doc_other_patient_preauth"}
     )
-    assert refused.status_code == 400
-    assert "another patient" in refused.json()["detail"]
+    # (Phase 3) it answers exactly as an unknown document does, so the id is not confirmed to exist.
+    unknown = client.post("/api/document-requests/req_seed_preauth/match", json={"document_id": "doc_does_not_exist"})
+    assert refused.status_code == unknown.status_code == 404
+    assert refused.json() == unknown.json() == {"detail": "Request or document not found"}
     assert _pre_auth_present(_prep(client)) is False
 
 

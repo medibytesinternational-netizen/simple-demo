@@ -5,11 +5,13 @@ import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from sqlalchemy import select
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import Draft, TimelineEvent
 from ..integrations import medibytes_transcription
+from ..services import uploads
 from ..services.identity import acting_name, acting_user, can, require
 from ..services.context import build_context, create_transcript_event
 from ..services.drafts import (
@@ -107,6 +109,7 @@ async def transcribe_consultation(
         raise HTTPException(413, "Audio too large (max 25 MB)")
     if not contents:
         raise HTTPException(400, "The audio file is empty")
+    uploads.require_audio_content(contents)
 
     return await submit_transcription(
         db,
@@ -141,7 +144,7 @@ async def consultation_transcription_status(
     status_error = await refresh_transcription_status(db, job)
     result = job_to_dict(db, job, status_check_error=status_error)
     result["can_retry_upload"] = job.job_status == "failed" and not job.transcript_event_id
-    draft = create_report_draft(db, job)
+    draft = await run_in_threadpool(create_report_draft, db, job)  # may call the live model
     if draft:
         result["draft"] = draft_to_dict(draft)
     return result
@@ -157,7 +160,7 @@ async def legacy_transcription_status(
     patient, encounter = _patient_encounter(db, encounter_id)
     job = get_job(db, audio_id, patient, encounter)
     status_error = await refresh_transcription_status(db, job)
-    draft = create_report_draft(db, job)
+    draft = await run_in_threadpool(create_report_draft, db, job)  # may call the live model
     result = {"status": job.job_status, "error": job.job_error, "status_check_error": status_error}
     if draft:
         result["draft"] = draft_to_dict(draft)

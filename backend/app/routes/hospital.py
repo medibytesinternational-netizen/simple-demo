@@ -2,13 +2,16 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
+from ..errors import UserFacingError
 from .. import clock
+from ..audit_chain import make_checkpoint, verify_chain
 from ..config import settings
 from ..db import get_db, utcnow
+from ..db_roles import login_can_delete
 from ..models import (
     Alert,
     AuditEntry,
@@ -24,10 +27,12 @@ from ..models import (
 from ..seed import reset_demo
 from ..services import credits, identity
 from ..services.medicines import unresolved_discrepancies
+from ..services.my_work import my_work
 from ..services.revenue import claim_prep, leakage
 from ..services.timeline import (
     get_state,
     list_events,
+    prefetched,
 )
 from .common import (
     _audit_dict,
@@ -40,25 +45,70 @@ router = APIRouter()
 # --------------------------------------------------------------------------
 # Dashboard and audit
 # --------------------------------------------------------------------------
-@router.get("/hospital/dashboard")
-def hospital_dashboard(db: Session = Depends(get_db)):
+def _recent_audit(db: Session, statement) -> list[dict]:
+    """Audit entries are for whoever holds view_audit (the Admin): the Senior's dashboard carries none."""
+    if not identity.can("view_audit"):
+        return []
+    return [_audit_dict(entry) for entry in db.scalars(statement)]
+
+
+@router.get("/hospital/dashboard", dependencies=[Depends(identity.require("view_dashboard"))])
+def hospital_dashboard_view(db: Session = Depends(get_db)):
+    return hospital_dashboard(db)
+
+
+# What the Patient list and search show; billing and queue counts stay on the dashboard.
+PATIENT_LIST_FIELDS = (
+    "patient_id", "name", "mrn", "age", "sex", "kind", "ward", "bed", "encounter_status",
+    "open_alerts", "critical_alerts", "overdue_tasks", "flags", "browsable",
+)
+
+
+@router.get("/hospital/patients")
+def hospital_patients(db: Session = Depends(get_db)):
+    """The patient-list rows of the dashboard, for every role's Patient list and search."""
+    return {"patients": [{key: row[key] for key in PATIENT_LIST_FIELDS} for row in hospital_dashboard(db)["patients"]]}
+
+
+@router.get("/my-work", dependencies=[Depends(identity.require("work_task"))])
+def my_work_view(db: Session = Depends(get_db)):
+    """The signed-in clinician's work across every patient (Senior, Junior doctor, Nurse). Read only; each part
+    appears only for a role that already holds its permission (services/my_work.py)."""
+    return my_work(db)
+
+
+def hospital_dashboard(db: Session) -> dict:
     """Hospital-scoped operational queue for F14.
 
     This is deliberately a queue view, not a clinical decision surface. Every
     row is a real database record; the counts come from the demo clock.
     """
+    with prefetched(db):  # one set of hospital-wide reads, not ~7 queries per patient
+        return _hospital_dashboard(db)
+
+
+def _by_patient(items) -> dict[str, list]:
+    out: dict[str, list] = {}
+    for item in items:
+        out.setdefault(item.patient_id, []).append(item)
+    return out
+
+
+def _hospital_dashboard(db: Session) -> dict:
     patients = list(db.scalars(select(Patient).order_by(Patient.name)))
     encounters = list(db.scalars(select(Encounter).order_by(Encounter.admitted_at.desc())))
-    tasks = list(db.scalars(select(Task)))
-    alerts = list(db.scalars(select(Alert)))
+    everything = db.info["prefetch"]["all"]  # loaded once by prefetched(), which hospital_dashboard opened
+    tasks, alerts, documents = everything["tasks"], everything["alerts"], everything["documents"]
     drafts = list(db.scalars(select(Draft)))
-    documents = list(db.scalars(select(Document)))
     referrals = list(db.scalars(select(Referral)))
     investigations = list(db.scalars(select(InvestigationRequest)))
     now = utcnow()
 
+    encounters_of, alerts_of, tasks_of, drafts_of = _by_patient(encounters), _by_patient(alerts), _by_patient(tasks), _by_patient(drafts)
+    documents_of, referrals_of, investigations_of = _by_patient(documents), _by_patient(referrals), _by_patient(investigations)
+
     def latest_encounter(patient_id: str) -> Encounter | None:
-        patient_encounters = [item for item in encounters if item.patient_id == patient_id]
+        patient_encounters = encounters_of.get(patient_id, [])
         active = next((item for item in patient_encounters if item.status == "active"), None)
         if active:
             return active
@@ -85,35 +135,32 @@ def hospital_dashboard(db: Session = Depends(get_db)):
 
     for patient in patients:
         encounter = latest_encounter(patient.id)
-        patient_alerts = [item for item in alerts if item.patient_id == patient.id and item.status == "open"]
-        patient_tasks = [item for item in tasks if item.patient_id == patient.id and item.status not in {"completed", "cancelled"}]
+        patient_alerts = [item for item in alerts_of.get(patient.id, []) if item.status == "open"]
+        patient_tasks = [item for item in tasks_of.get(patient.id, []) if item.status not in {"completed", "cancelled"}]
         patient_overdue = [
             item for item in patient_tasks if item.due_at and item.due_at < now
         ]
         patient_escalated = [item for item in patient_tasks if (item.escalation_level or 0) > 0]
         patient_drafts = [
             item
-            for item in drafts
-            if item.patient_id == patient.id
-            and item.status in {"draft_ready", "human_edited", "model_unavailable"}
+            for item in drafts_of.get(patient.id, [])
+            if item.status in {"draft_ready", "human_edited", "model_unavailable"}
         ]
         patient_docs = [
             item
-            for item in documents
-            if item.patient_id == patient.id
-            and item.ocr_status in {"needs_confirmation", "pending"}
+            for item in documents_of.get(patient.id, [])
+            if item.ocr_status in {"needs_confirmation", "pending"}
         ]
         patient_referrals = [
-            item for item in referrals if item.patient_id == patient.id and item.status in {"queued", "sent", "acknowledged"}
+            item for item in referrals_of.get(patient.id, []) if item.status in {"queued", "sent", "acknowledged"}
         ]
         patient_investigations = [
-            item for item in investigations if item.patient_id == patient.id and item.status == "approved"
+            item for item in investigations_of.get(patient.id, []) if item.status == "approved"
         ]
         patient_draft_discharges = [
             item
-            for item in drafts
-            if item.patient_id == patient.id
-            and item.feature == "F9"
+            for item in drafts_of.get(patient.id, [])
+            if item.feature == "F9"
             and item.status in {"draft_ready", "human_edited"}
         ]
         discrepancies = 0
@@ -151,7 +198,7 @@ def hospital_dashboard(db: Session = Depends(get_db)):
                 "ward": encounter.ward if encounter else None,
                 "bed": encounter.bed if encounter else None,
                 "encounter_status": encounter.status if encounter else "no encounter",
-                "browsable": identity.is_browsable(patient.id),
+                "browsable": True,  # is_browsable() asks whether the patient row exists, and this row came from that table
                 "open_alerts": len(patient_alerts),
                 "critical_alerts": sum(1 for item in patient_alerts if item.severity == "critical"),
                 "overdue_tasks": len(patient_overdue),
@@ -182,9 +229,7 @@ def hospital_dashboard(db: Session = Depends(get_db)):
     pending_document_total = sum(1 for item in documents if item.ocr_status in {"needs_confirmation", "pending"})
     pending_referral_total = sum(1 for item in referrals if item.status in {"queued", "sent", "acknowledged"})
     pending_investigation_total = sum(1 for item in investigations if item.status == "approved")
-    recent_audit = list(
-        db.scalars(select(AuditEntry).order_by(AuditEntry.created_at.desc()).limit(12))
-    )
+    recent_audit = _recent_audit(db, select(AuditEntry).order_by(AuditEntry.created_at.desc()).limit(12))
     return {
         "hospital": {"name": "MediBytes Demo Hospital", "as_of": now.isoformat()},
         "summary": {
@@ -212,16 +257,16 @@ def hospital_dashboard(db: Session = Depends(get_db)):
         "patients": rows,
         "claim": primary["claim"],
         "illustrative": primary["illustrative"],
-        "recent_audit": [_audit_dict(entry) for entry in recent_audit],
+        "recent_audit": recent_audit,
     }
 
 
-@router.get("/dashboard")
+@router.get("/dashboard", dependencies=[Depends(identity.require("view_dashboard"))])
 def dashboard(encounter_id: str | None = None, db: Session = Depends(get_db)):
     patient, encounter, state = _state(db, encounter_id)
     prep = claim_prep(db, patient, encounter, state)
     leak = leakage(db, patient, encounter, state)
-    events = list_events(db, patient.id, encounter.id, approved_only=True, limit=1000)
+    events = list_events(db, patient.id, encounter.id, approved_only=True, device_limit=1000)
     drafts_approved = db.scalar(
         select(func.count(Draft.id)).where(Draft.encounter_id == encounter.id, Draft.status == "approved")
     ) or 0
@@ -241,13 +286,8 @@ def dashboard(encounter_id: str | None = None, db: Session = Depends(get_db)):
     pending_docs = sum(1 for document in state["documents"] if document["ocr_status"] in {"needs_confirmation", "pending"})
     llm_calls = list(db.scalars(select(LLMCall).order_by(LLMCall.created_at.desc()).limit(200)))
     avg_latency = int(sum(call.latency_ms or 0 for call in llm_calls) / len(llm_calls)) if llm_calls else 0
-    recent_audit = list(
-        db.scalars(
-            select(AuditEntry)
-            .where(AuditEntry.patient_id == patient.id)
-            .order_by(AuditEntry.created_at.desc())
-            .limit(10)
-        )
+    recent_audit = _recent_audit(
+        db, select(AuditEntry).where(AuditEntry.patient_id == patient.id).order_by(AuditEntry.created_at.desc()).limit(10)
     )
     return {
         "patient": {"name": patient.name, "mrn": patient.mrn},
@@ -290,11 +330,11 @@ def dashboard(encounter_id: str | None = None, db: Session = Depends(get_db)):
             "underbilled_amount": prep.get("underbilled_amount", 0),
             "contradictions": prep.get("contradictions", []),
         },
-        "recent_audit": [_audit_dict(entry) for entry in recent_audit],
+        "recent_audit": recent_audit,
     }
 
 
-@router.get("/audit")
+@router.get("/audit", dependencies=[Depends(identity.require("view_audit"))])
 def audit_list(
     patient_id: str = "pat_ravi",
     limit: int = Query(50, ge=1, le=500),
@@ -311,7 +351,25 @@ def audit_list(
     return {"audit": [_audit_dict(entry) for entry in rows], "count": len(rows)}
 
 
-@router.get("/audit/{entity_id}")
+@router.get("/audit/verify", dependencies=[Depends(identity.require("view_audit"))])
+def audit_verify(db: Session = Depends(get_db)):
+    """Re-check the whole audit hash chain (audit_chain.verify_chain). Read-only; Admin only like the trail."""
+    report = verify_chain(db)
+    report.pop("hash_at_seq")
+    return report
+
+
+@router.get("/audit/checkpoint", dependencies=[Depends(identity.require("view_audit"))])
+def audit_checkpoint(db: Session = Depends(get_db)):
+    """A signed statement of the chain's head, to be kept somewhere other than this server. Needs
+    AUDIT_CHECKPOINT_KEY; refuses (and says why) when the chain does not verify or has no chained entries."""
+    try:
+        return make_checkpoint(db)
+    except UserFacingError as exc:
+        raise HTTPException(409 if "chain" in str(exc).lower() else 503, str(exc))
+
+
+@router.get("/audit/{entity_id}", dependencies=[Depends(identity.require("view_audit"))])
 def audit_entity(entity_id: str, db: Session = Depends(get_db)):
     rows = list(
         db.scalars(
@@ -330,15 +388,38 @@ def demo_status(db: Session = Depends(get_db)):
     return {
         "patient": patient.name,
         "encounter": encounter.id,
-        "events": len(list_events(db, patient.id, encounter.id, approved_only=True, limit=1000)),
+        "events": len(list_events(db, patient.id, encounter.id, approved_only=True, device_limit=1000)),
         "mode": settings.effective_llm_mode,
         "demo_now": clock.now().replace(microsecond=0).isoformat(),
         "server_now": clock.real_utcnow().replace(microsecond=0).isoformat(),
     }
 
 
-@router.post("/demo/reset")
+def is_production_tenant(db: Session) -> bool:
+    """True when this deployment is production.
+
+    Two independent checks: (1) the MEDIBYTES_ENV env var is "production"; (2) the tenant's row
+    in the database is marked production. Either is enough to block demo reset.
+    Only the clinical PostgreSQL schema has a tenants table; SQLite and plain-schema modes are
+    never production via the DB check, but the env var check applies to all modes.
+    """
+    if settings.medibytes_env == "production":
+        return True
+    if not settings.clinical_pg_schema:
+        return False
+    environment = db.execute(
+        text("SELECT environment FROM tenants WHERE id = :tenant_id"), {"tenant_id": settings.tenant_id}
+    ).scalar()
+    return environment == "production"
+
+
+@router.post("/demo/reset", dependencies=[Depends(identity.require("reset_workspace"))])
 def demo_reset(mode: Literal["start", "rehearsal"] = "rehearsal", db: Session = Depends(get_db)):
+    # Reset deletes records and the audit trail: never on a real hospital's data.
+    if is_production_tenant(db):
+        raise HTTPException(403, "Demo reset is disabled for a production hospital")
+    if not login_can_delete(db):
+        raise HTTPException(403, "Demo reset needs the demo database login (with DELETE permission); this is the production login")
     reset_demo(db, mode)
     credits.reset(db)
     db.commit()

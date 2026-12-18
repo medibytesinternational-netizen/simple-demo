@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ...errors import UserFacingError
 from . import ApprovalContext, validator
 
 
@@ -18,7 +19,7 @@ def unverified_allergies(payload: dict[str, Any]) -> list[str]:
 def require_verified_allergies(ctx: ApprovalContext) -> None:
     unverified = unverified_allergies(ctx.payload)
     if unverified:
-        raise ValueError(
+        raise UserFacingError(
             "F2 cannot be approved: verify the documented allergy record first "
             f"({', '.join(unverified)}). The model may not mark an allergy as verified."
         )

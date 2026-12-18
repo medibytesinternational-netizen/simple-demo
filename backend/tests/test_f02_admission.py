@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from app.services.cached.f02_admission import f2_admission_note
 
-from .helpers import ASTHMA, SHORT_VISIT, generate_note
+from .helpers import ASTHMA, SHORT_VISIT, generate_note, WEBM_AUDIO
 
 ADMIT = (
     "Doctor: We are admitting her as an emergency.\n"
@@ -41,7 +41,7 @@ def _claims(value, out=None):
 
 
 def _new_patient_with_opd(client, opd_said: str | None = None, name: str = "Kamala Devi") -> str:
-    r = client.post("/api/patients", json={**NEW, "name": name})
+    r = client.post("/api/patients", json={**NEW, "name": name}, headers={"X-User-Id": "u_meera"})  # the Admin registers
     assert r.status_code == 200, r.text
     pid = r.json()["patient"]["id"]
     h = {"X-Patient-Id": pid}
@@ -75,7 +75,7 @@ def test_admission_fills_the_hospital_format_from_what_was_said(client):
     assert "pulmonology" in c["consultations_required"][0]["text"]
     h = c["header"]
     assert (h["name"], h["sex"], h["age"]) == ("Kamala Devi", "Female", "63 years")
-    assert h["op_number"].startswith("MB-") and h["consultant"] == "Dr. Meera Shah"
+    assert h["op_number"].startswith("MB-") and h["consultant"] == "Dr. Arjun Rao"
     for claim in _claims(c):
         assert claim["text"] in ADMIT and claim["origin"] == "recording"
 
@@ -152,7 +152,7 @@ def test_admission_voice_is_sorted_into_the_six_sections_and_nothing_else_is_fil
     assert consent.status_code == 200, consent.text
     meta = client.get("/api/meta", headers=h).json()
     speech = "Get a chest x-ray."
-    sent = client.post(f"/api/notes/transcribe?encounter_id={meta['encounter']['id']}", files={"file": ("admit.webm", b"abc", "audio/webm")}, data={"feature": "F2"}, headers=h)
+    sent = client.post(f"/api/notes/transcribe?encounter_id={meta['encounter']['id']}", files={"file": ("admit.webm", WEBM_AUDIO, "audio/webm")}, data={"feature": "F2"}, headers=h)
     assert sent.status_code == 200, sent.text
     fake.set_success(sent.json()["job_id"], speech)
     done = client.get(f"/api/notes/transcriptions/{sent.json()['audio_id']}?encounter_id={meta['encounter']['id']}", headers=h).json()
@@ -171,7 +171,7 @@ def test_the_signed_admission_note_is_stored_and_opens_from_the_timeline(client)
     event = client.post(f"/api/drafts/{draft['id']}/approve", json={}, headers=h).json()["event"]
     assert event["document_id"]
     page = client.get(f"/api/documents/{event['document_id']}/file", headers=h).text
-    assert "Admission note" in page and "Suresh Kumar" in page and "Signed by Dr. Meera Shah" in page
+    assert "Admission note" in page and "Suresh Kumar" in page and "Signed by Dr. Arjun Rao" in page
     order = ["Name", "Sex", "Age", "OP number", "On (date of admission)", "Under (consultant)", "Elective or emergency",
              "Admit to ward", "Speciality", "Provisional diagnosis", "Proposed treatment", "Expected outcome",
              "Possible complications", "Allergies", "Approximate cost or category", "Admission labs",

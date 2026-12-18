@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .helpers import FakeMediBytesHTTP
+from .helpers import FakeMediBytesHTTP, WEBM_AUDIO
 
 SENIOR = {"X-User-Id": "u_arjun"}
 
@@ -12,14 +12,14 @@ def _dictate(client, monkeypatch, headers=SENIOR, speech=None):
     consent = client.post(
         "/api/patients/pat_ravi/consents",
         json={"consent_type": "consultation_capture", "granted": True, "note": "test"},
-        headers={"X-User-Id": "u_meera"},
+        headers=SENIOR,
     )
     assert consent.status_code == 200, consent.text
     meta = client.get("/api/meta", headers=headers).json()
     speech = speech or "New atrial fibrillation. Urgent referral to Cardiology; please advise on rate control."
     sent = client.post(
         f"/api/notes/transcribe?encounter_id={meta['encounter']['id']}",
-        files={"file": ("r.webm", b"abc", "audio/webm")},
+        files={"file": ("r.webm", WEBM_AUDIO, "audio/webm")},
         data={"feature": "F11"},
         headers=headers,
     )
@@ -76,12 +76,12 @@ def test_a_form_with_gaps_cannot_be_approved_until_edited(client, monkeypatch):
     assert client.post(f"/api/referrals/form/{draft['id']}/approve", headers=SENIOR).status_code == 200
 
 
-def test_junior_doctors_and_nurses_cannot_refer(client, monkeypatch):
+def test_only_the_senior_doctor_refers(client, monkeypatch):
     FakeMediBytesHTTP().install(monkeypatch)
-    for user in ("u_kiran", "u_anita"):
+    for user in ("u_kiran", "u_anita", "u_meera"):  # junior doctor, nurse, Admin
         response = client.post(
             "/api/notes/transcribe",
-            files={"file": ("r.webm", b"abc", "audio/webm")},
+            files={"file": ("r.webm", WEBM_AUDIO, "audio/webm")},
             data={"feature": "F11"},
             headers={"X-User-Id": user},
         )

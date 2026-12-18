@@ -14,6 +14,9 @@ import { Icon } from "./icons";
 import { Banner, Field, MetaChip, Pill } from "./ui";
 import type { Tone } from "./ui";
 import { formatHospitalDateTime } from "../dates";
+import { onlyHolderCan, useCan } from "../session";
+import { CopyId, WhoNote } from "./ux";
+import { Frequency } from "./Abbr";
 
 const FEATURE_LABELS: Record<string, string> = {
   F1: "Consultation note",
@@ -83,10 +86,8 @@ export function DraftReview({ draft }: { draft: Draft }) {
         await patch(`/drafts/${draft.id}`, { content, editor: meta.data?.user.name });
         content = undefined;
       }
-      return post<any>(`/drafts/${draft.id}/approve`, {
-        content,
-        approved_by: meta.data?.user.name || "Dr. Meera Shah",
-      });
+      // The server records the signer as the acting user and the time from its own clock.
+      return post<any>(`/drafts/${draft.id}/approve`, { content });
     },
     onSuccess: () => {
       setError("");
@@ -204,6 +205,14 @@ export function DraftReview({ draft }: { draft: Draft }) {
   });
 
   const isApproved = draft.status === "approved";
+  // The server decides per draft type (billing drafts are Admin's, discharge needs sign_discharge).
+  const steps = draft.allowed_steps ?? [];
+  const canEdit = steps.includes("edit");
+  const canApprove = steps.includes("approve");
+  const canReject = steps.includes("reject");
+  const canConsent = useCan("consent");
+  const canVerifyAllergy = useCan("verify_allergy");
+  const canAcceptTasks = useCan("accept_tasks");
   const opdNote = draft.feature === "F1" && isOpdV2(draft.content);
   // Admission notes in the hospital format use the same heading editor (before signing; signing admits).
   const admitNote = draft.feature === "F2" && isAdmitV2(draft.content);
@@ -266,13 +275,13 @@ export function DraftReview({ draft }: { draft: Draft }) {
             {draft.edited_by ? <MetaChip icon="user">edited by {draft.edited_by}</MetaChip> : null}
           </div>
         </div>
-        {!isApproved && !isRejected ? (
+        {!isApproved && !isRejected && canEdit ? (
           <button className="btn btn-sm" aria-pressed={editMode} onClick={() => setEditMode((value) => !value)}>
             <Icon name="edit" size={14} />
             {editMode ? "Stop editing" : opdNote || admitNote ? "Edit" : "Edit draft (advanced)"}
           </button>
         ) : null}
-        {isApproved && opdNote ? (
+        {isApproved && opdNote && canEdit ? (
           <button className="btn btn-sm" onClick={() => revise.mutate()} disabled={revise.isPending} aria-busy={revise.isPending || undefined}>
             <Icon name="edit" size={14} />
             {revise.isPending ? "Opening..." : "Edit"}
@@ -302,7 +311,7 @@ export function DraftReview({ draft }: { draft: Draft }) {
                     : "Recorded and audited."}
                 </div>
               </div>
-              {f1NoConsent ? (
+              {f1NoConsent && canConsent ? (
                 <button
                   className="btn btn-sm"
                   onClick={() => recordConsent.mutate()}
@@ -325,7 +334,7 @@ export function DraftReview({ draft }: { draft: Draft }) {
                   </div>
                   <Pill tone={item.verified ? "success" : "warning"}>{item.verified ? "verified" : "unverified"}</Pill>
                   <EvidenceChip eventIds={item.source_event_id ? [item.source_event_id] : []} />
-                  {!item.verified && !isApproved && !isRejected ? (
+                  {!item.verified && !isApproved && !isRejected && canVerifyAllergy ? (
                     <button
                       className="btn btn-sm"
                       onClick={() => verifyAllergy.mutate(item.substance)}
@@ -354,25 +363,27 @@ export function DraftReview({ draft }: { draft: Draft }) {
                   <textarea
                     id={`f4-exam-${draft.id}`}
                     className="textarea small"
-                    placeholder="e.g. Right lower leg erythema reduced; chest clear; no pedal oedema."
+                    aria-describedby={`f4-exam-eg-${draft.id}`}
                     value={f4Exam}
                     onChange={(event) => setF4Exam(event.target.value)}
                   />
+                  <span className="field-example" id={`f4-exam-eg-${draft.id}`}>For example: Right lower leg erythema reduced; chest clear; no pedal oedema.</span>
                 </Field>
                 <Field label="Plan" htmlFor={`f4-plan-${draft.id}`}>
                   <textarea
                     id={`f4-plan-${draft.id}`}
                     className="textarea small"
-                    placeholder="e.g. Continue IV flucloxacillin; hold metformin; repeat renal panel tomorrow."
+                    aria-describedby={`f4-plan-eg-${draft.id}`}
                     value={f4Plan}
                     onChange={(event) => setF4Plan(event.target.value)}
                   />
+                  <span className="field-example" id={`f4-plan-eg-${draft.id}`}>For example: Continue IV flucloxacillin; hold metformin; repeat renal panel tomorrow.</span>
                 </Field>
                 <div className="button-row">
                   <button
                     className="btn btn-primary btn-sm"
                     onClick={() => saveF4.mutate()}
-                    disabled={!f4Exam.trim() || !f4Plan.trim() || saveF4.isPending}
+                    disabled={!canEdit || !f4Exam.trim() || !f4Plan.trim() || saveF4.isPending}
                     aria-busy={saveF4.isPending || undefined}
                   >
                     {saveF4.isPending ? <><span className="spinner" /> Saving…</> : "Save clinician documentation"}
@@ -390,7 +401,7 @@ export function DraftReview({ draft }: { draft: Draft }) {
           <div className="mb-3">
             <Banner tone="success">
               Committed to the timeline by {draft.approved_by || "clinician"}
-              {draft.committed_event_id ? <span className="mono"> · {draft.committed_event_id}</span> : null}
+              {draft.committed_event_id ? <> {"·"} <CopyId value={draft.committed_event_id} /></> : null}
             </Banner>
           </div>
         ) : null}
@@ -513,7 +524,7 @@ export function DraftReview({ draft }: { draft: Draft }) {
             <div className="button-row mt-3">
               <button
                 className="btn btn-primary btn-sm"
-                disabled={!isApproved || isRejected || accept.isPending || !selectedTasks.some((index) => !assignedRoundTitles.has(String(taskEdits[index]?.title || "")))}
+                disabled={!canAcceptTasks || !isApproved || isRejected || accept.isPending || !selectedTasks.some((index) => !assignedRoundTitles.has(String(taskEdits[index]?.title || "")))}
                 onClick={() => accept.mutate()}
                 aria-busy={accept.isPending || undefined}
               >
@@ -529,7 +540,13 @@ export function DraftReview({ draft }: { draft: Draft }) {
         ) : null}
       </div>
 
-      {!isApproved && !isRejected ? (
+      {!isApproved && !isRejected && !canApprove && !canReject ? (
+        <div className="draft-actions">
+          <div className="small muted">Read-only. This draft is waiting for sign-off by the responsible role.</div>
+          <WhoNote>A senior doctor approves this draft.</WhoNote>
+        </div>
+      ) : null}
+      {!isApproved && !isRejected && (canApprove || canReject) ? (
         <div className="draft-actions">
           {blockReason ? (
             <div className="draft-block-reason" role="status">
@@ -540,18 +557,22 @@ export function DraftReview({ draft }: { draft: Draft }) {
             <div className="small muted">Nothing is written until you approve. Every commit is audited.</div>
           )}
           <div className="button-row">
-            <button className="btn btn-danger btn-sm" onClick={() => setRejectOpen(true)}>
-              Reject
-            </button>
-            <button
-              className="btn btn-primary"
-              onClick={() => approve.mutate()}
-              disabled={approve.isPending || approvalBlocked}
-              title={approvalBlocked ? blockReason : undefined}
-              aria-busy={approve.isPending || undefined}
-            >
-              {approve.isPending ? <><span className="spinner" /> Committing…</> : actionLabel}
-            </button>
+            {canReject ? (
+              <button className="btn btn-danger btn-sm" onClick={() => setRejectOpen(true)}>
+                Reject
+              </button>
+            ) : null}
+            {canApprove ? (
+              <button
+                className="btn btn-primary"
+                onClick={() => approve.mutate()}
+                disabled={approve.isPending || approvalBlocked}
+                title={approvalBlocked ? blockReason : undefined}
+                aria-busy={approve.isPending || undefined}
+              >
+                {approve.isPending ? <><span className="spinner" /> Committing…</> : actionLabel}
+              </button>
+            ) : null}
           </div>
         </div>
       ) : null}
@@ -707,7 +728,7 @@ function DraftContent({
                       <tr key={index}>
                         <td>{med.drug}</td>
                         <td className="mono">{med.dose || <Blank />}</td>
-                        <td>{med.frequency || <Blank />}</td>
+                        <td>{med.frequency ? <Frequency text={med.frequency} /> : <Blank />}</td>
                         <td><EvidenceChip eventIds={med.source_event_ids} segmentIds={med.source_segment_ids} /></td>
                       </tr>
                     ))}
@@ -940,7 +961,7 @@ function DraftContent({
                         </td>
                         <td className="mono">{med.dose}</td>
                         <td>{med.route}</td>
-                        <td>{med.frequency}</td>
+                        <td><Frequency text={med.frequency} /></td>
                         <td>
                           <Pill tone={med.safety_status === "contraindicated" ? "critical" : med.safety_status === "review" ? "warning" : "success"}>
                             {med.safety_status === "contraindicated" ? "alert" : med.safety_status === "review" ? "review" : "clear"}

@@ -77,7 +77,8 @@ def test_ravi_record_is_unchanged_by_the_cohort_seed(client):
     Base.metadata.create_all(engine)
     scratch = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
     try:
-        seed_rehearsal(scratch)
+        with as_patient("pat_ravi"):  # seeding outside a request names its author, as ensure_seed does
+            seed_rehearsal(scratch)
         base_events = set(scratch.scalars(select(TimelineEvent.id).where(TimelineEvent.patient_id == "pat_ravi")))
         base_alerts = set(scratch.scalars(select(Alert.dedupe_key).where(Alert.patient_id == "pat_ravi")))
     finally:

@@ -10,9 +10,9 @@ from app.services import llm
 from app.services.cached.f03_round import NO_INSTRUCTIONS
 from app.services.context import segments_from_transcript
 
-from .helpers import generate_note
+from .helpers import JUNIOR, acting_as, generate_note
 
-DOCTOR_NAME = "Dr. Meera Shah"
+DOCTOR_NAME = "Dr. Arjun Rao"  # the senior doctor approves round notes
 
 ROUND = (
     "Doctor: The right leg is less red.\n"
@@ -31,7 +31,7 @@ def _open_task_ids(client) -> set[str]:
     return {t["id"] for t in readiness["warnings"]["open_tasks"]}
 
 
-def test_accepted_round_tasks_can_be_worked_to_completion_by_the_doctor_for_the_assignee(client):
+def test_accepted_round_tasks_can_be_worked_to_completion_by_the_assignee(client):
     draft = generate_note(client, "F3", ROUND)
     signed = client.post(f"/api/drafts/{draft['id']}/approve", json={})
     assert signed.status_code == 200, signed.text
@@ -45,12 +45,13 @@ def test_accepted_round_tasks_can_be_worked_to_completion_by_the_doctor_for_the_
     ids = {t["id"] for t in created}
     assert ids <= _open_task_ids(client)
 
-    for task in created:
-        task_id = task["id"]
-        assert client.post(f"/api/tasks/{task_id}/acknowledge").status_code == 200
-        assert client.patch(f"/api/tasks/{task_id}", json={"status": "in_progress"}).status_code == 200
-        done = client.patch(f"/api/tasks/{task_id}", json={"status": "completed"})
-        assert done.status_code == 200, done.text
+    with acting_as(client, JUNIOR):  # the junior doctor the tasks were given to works them
+        for task in created:
+            task_id = task["id"]
+            assert client.post(f"/api/tasks/{task_id}/acknowledge").status_code == 200
+            assert client.patch(f"/api/tasks/{task_id}", json={"status": "in_progress"}).status_code == 200
+            done = client.patch(f"/api/tasks/{task_id}", json={"status": "completed"})
+            assert done.status_code == 200, done.text
     assert not (ids & _open_task_ids(client))
     board = {t["id"]: t["status"] for t in client.get("/api/tasks").json()["tasks"]}
     assert {board[i] for i in ids} == {"completed"}

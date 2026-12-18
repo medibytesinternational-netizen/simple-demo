@@ -3,12 +3,13 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ..errors import UserFacingError
 from ..services.identity import require
-from ..services.identity import acting_name, acting_user, current_patient_id
+from ..services.identity import acting_name, acting_user
 from .platform import allowed_actions, user_dict
 from .. import clock
 from ..config import settings
@@ -16,6 +17,7 @@ from ..db import get_db
 from ..dates import parse_hospital_datetime
 from ..modules import module_registry
 from ..models import (
+    Encounter,
     TimelineEvent,
 )
 from ..schemas import FEATURE_MODELS
@@ -24,13 +26,13 @@ from ..services.timeline import (
     add_event,
     event_to_dict,
     get_encounter,
-    get_event,
     get_patient,
     get_state,
 )
 from .common import (
     ConsentRequest,
     _state,
+    owned_record,
 )
 
 router = APIRouter()
@@ -118,7 +120,13 @@ def patient_consents(patient_id: str, encounter_id: str | None = None, db: Sessi
 @router.post("/patients/{patient_id}/consents", dependencies=[Depends(require("consent"))])
 def record_consent(patient_id: str, body: ConsentRequest, encounter_id: str | None = None, db: Session = Depends(get_db)):
     patient = get_patient(db, patient_id)
-    encounter = get_encounter(db, encounter_id)
+    if encounter_id:
+        # The consultation must be this patient's: a consent is never recorded on another patient's visit.
+        encounter = db.get(Encounter, encounter_id)
+        if encounter is None or encounter.patient_id != patient.id:
+            raise HTTPException(404, "Consultation not found for the selected patient")
+    else:
+        encounter = get_encounter(db, patient=patient)  # the URL's patient, not whoever is open (AUD-17)
     actor = acting_name()
     event = add_event(
         db,
@@ -264,7 +272,7 @@ def _parse_when(value: str | None, name: str) -> datetime | None:
         return None
     parsed = parse_hospital_datetime(value)
     if parsed is None:
-        raise ValueError(f"{name} must be a date or an ISO date and time, for example 2026-05-01 or 2026-05-01T08:30") from None
+        raise UserFacingError(f"{name} must be a date or an ISO date and time, for example 2026-05-01 or 2026-05-01T08:30") from None
     return parsed
 
 
@@ -322,9 +330,7 @@ def patient_timeline(
 
 @router.get("/events/{event_id}")
 def event_detail(event_id: str, db: Session = Depends(get_db)):
-    event = get_event(db, event_id)
-    if event.patient_id != current_patient_id():
-        raise ValueError("Event belongs to another patient")
+    event = owned_record(db, TimelineEvent, event_id, "Event")
     out = enrich_event(event, _replacements(db, [event.id]).get(event.id))
     out["supersedes"] = supersedes_chain(db, event)
     return out

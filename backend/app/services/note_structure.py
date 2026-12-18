@@ -17,7 +17,10 @@ import re
 from pydantic import BaseModel, Field
 
 from ..config import settings
-from . import llm
+from sqlalchemy.orm import Session
+
+from . import llm, outside_ai
+from .identity import current_patient_id
 from .medibytes_note import NOTE_FIELDS
 
 # Cue words, checked in this order. A sentence goes to the first section it matches;
@@ -124,12 +127,20 @@ def _live(text: str) -> tuple[dict[str, str], list[dict[str, str]]]:
     return note, review
 
 
-def transcript_to_note(text: str) -> tuple[dict[str, str], list[dict[str, str]]]:
-    """(six sections, needs_review) for a raw transcript."""
+def transcript_to_note(text: str, db: Session | None = None) -> tuple[dict[str, str], list[dict[str, str]]]:
+    """(six sections, needs_review) for a raw transcript. Given the session, a model call is recorded in the audit trail."""
     if settings.effective_llm_mode == "live":
+        result = None
         try:
-            return _live(text)
+            result = _live(text)
         except Exception:
             pass
+        if db is not None:
+            outside_ai.record_call(
+                db, service=outside_ai.llm_service(), purpose="transcript_to_note", patient_id=current_patient_id() or None,
+                outcome="sent" if result else "fell_back_to_cached", model=settings.active_model, characters=len(text),
+            )
+        if result:
+            return result
     return _cached(text)
 

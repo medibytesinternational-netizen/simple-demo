@@ -3,19 +3,19 @@
 from __future__ import annotations
 
 import re
-
-from datetime import datetime
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from pydantic import BaseModel, Field
-from sqlalchemy import func, select, text
+from starlette.concurrency import run_in_threadpool
+from pydantic import BaseModel, Field, StringConstraints
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..db import get_db, utcnow
 from ..models import Encounter, Patient
 from ..config import settings
-from ..dates import HOSPITAL_TIMEZONE
-from ..services import credits, intake
+from ..repositories.intake_captures import IntakeCaptureRepository
+from ..services import credits, intake, uploads
 from ..services.context import create_transcript_event
 from ..services.drafts import create_draft
 from ..services.ocr import new_document, run_ocr
@@ -39,16 +39,19 @@ class PackRequest(BaseModel):
     size: int
 
 
+ShortText = Annotated[str, StringConstraints(max_length=200)]
+
+
 class PatientCreate(BaseModel):
     name: str = Field(min_length=2, max_length=120)
     age: int = Field(ge=0, le=130)
     sex: str = Field(min_length=1, max_length=20)
-    phone: str | None = None
-    allergies: list[str] = Field(default_factory=list)
+    phone: str | None = Field(default=None, max_length=30)
+    allergies: list[ShortText] = Field(default_factory=list, max_length=50)
     no_known_allergies: bool = False
-    problems: list[str] = Field(default_factory=list)
+    problems: list[ShortText] = Field(default_factory=list, max_length=50)
     # Recording / document read at intake: attached to the new patient once registered.
-    intake_ids: list[str] = Field(default_factory=list)
+    intake_ids: list[Annotated[str, StringConstraints(max_length=100)]] = Field(default_factory=list, max_length=20)
 
 
 def user_dict(user) -> dict:
@@ -194,27 +197,25 @@ def _intake_out(meta: dict) -> dict:
 
 
 @router.post("/intake/document", dependencies=[Depends(require("register_patient"))])
-async def intake_document(file: UploadFile = File(...), doc_type: str = Form("auto"), db: Session = Depends(get_db)):
+def intake_document(file: UploadFile = File(...), doc_type: str = Form("auto"), db: Session = Depends(get_db)):
     """An old prescription or discharge summary: read the patient's details from it."""
     if doc_type != "auto" and doc_type not in intake.DOC_TYPES:
         raise HTTPException(422, "Unknown document type")
-    contents = await file.read(INTAKE_DOC_BYTES + 1)
+    contents = file.file.read(INTAKE_DOC_BYTES + 1)
     if len(contents) > INTAKE_DOC_BYTES:
         raise HTTPException(413, "File too large (max 12 MB)")
     if not contents:
         raise HTTPException(400, "The file is empty")
-    mime = file.content_type or "application/octet-stream"
-    name = (file.filename or "document").lower()
+    # PDF, JPEG, PNG or WEBP by name and by content; the browser's declared type is not trusted.
+    mime = uploads.document_type(file.filename, contents)
     is_image = mime.startswith("image/")
-    if not (is_image or mime == "application/pdf" or name.endswith(".pdf")):
-        raise HTTPException(415, "Upload a PDF or a photo of the document")
     credits.charge(db, "report_reading", feature="F8", mode=settings.effective_llm_mode)
     meta = intake.create(db, "document", file.filename or "document", mime, contents, doc_type=doc_type)
     text = intake.document_text(contents, mime, file.filename or "")
     if doc_type == "auto":
         # No type is asked for: a page of medicines is a prescription, anything else a discharge summary.
         doc_type = meta["doc_type"] = intake.guess_doc_type(text, file.filename or "")
-    fields, method = intake.extract("document", text, (contents, mime) if is_image else None)
+    fields, method = intake.extract("document", text, (contents, mime) if is_image else None, db)
     from ..services.ocr import parse_report
 
     values = parse_report(doc_type, [text] if text else [], utcnow().date().isoformat()).get("fields", []) if text else []
@@ -244,6 +245,7 @@ async def intake_audio(file: UploadFile = File(...), consent: bool = Form(False)
         raise HTTPException(413, "Audio too large (max 25 MB)")
     if not contents:
         raise HTTPException(400, "The audio file is empty")
+    uploads.require_audio_content(contents)
     meta = intake.create(
         db, "audio", file.filename or "consultation.webm", file.content_type or "audio/webm", contents,
         consent_by=acting_name(), consent_at=utcnow().isoformat(),
@@ -251,9 +253,9 @@ async def intake_audio(file: UploadFile = File(...), consent: bool = Form(False)
     audio_id = safe_audio_id(meta["id"])
     # No patient exists yet. The clinical schema keeps patient keys real: the job has no patient and
     # points at its intake_captures row instead (committed with the job). SQLite keeps its placeholder.
-    clinical = settings.clinical_pg_schema
-    if clinical:
-        _record_intake_capture(db, meta)
+    captures = IntakeCaptureRepository(db)
+    clinical = captures.available
+    captures.record(meta)
     # Keep the recording even if the upload below rolls the session back (for example, no credits left).
     db.commit()
     try:
@@ -297,9 +299,10 @@ async def intake_status(intake_id: str, db: Session = Depends(get_db)):
             from ..services.transcription import job_to_dict
             result = job_to_dict(db, job)
             note = result.get("note_content") or {}
-            content, _ = generate_report_template(db, "F1", note, result.get("needs_review") or [], "")
+            # The model calls are slow blocking calls: run them off the event loop.
+            content, _ = await run_in_threadpool(generate_report_template, db, "F1", note, result.get("needs_review") or [], "")
             # Details the patient stated aloud (name, age, allergies) pre-fill the registration form.
-            fields, method = intake.extract("audio", job.raw_response or "")
+            fields, method = await run_in_threadpool(intake.extract, "audio", job.raw_response or "")
             meta.update(
                 status="ready",
                 note_content=note,
@@ -311,28 +314,6 @@ async def intake_status(intake_id: str, db: Session = Depends(get_db)):
         intake.save(db, meta)
         db.commit()
     return _intake_out(meta)
-
-
-def _record_intake_capture(db: Session, meta: dict) -> None:
-    """Clinical schema: the capture as an intake_captures row, which a transcription job may reference
-    before the patient exists. shortcut: the row records only creation and use; meta.json keeps the live
-    status (running, ready, failed) until intake itself moves into the table."""
-    consent_at = meta.get("consent_at")
-    db.execute(
-        text("""
-            INSERT INTO intake_captures (tenant_id, id, kind, filename, mime, path, consent_by, consent_at)
-            VALUES (:tenant_id, :id, :kind, :filename, :mime, :path, :consent_by, :consent_at)
-        """),
-        {
-            "tenant_id": settings.tenant_id, "id": meta["id"], "kind": meta["kind"],
-            "filename": meta.get("filename"), "mime": meta.get("mime"),
-            # The stored_files key, like every stored path in the clinical schema.
-            "path": meta["path"],
-            "consent_by": meta.get("consent_by"),
-            # meta.json holds hospital wall time; a bare string would be read in the session's zone.
-            "consent_at": datetime.fromisoformat(consent_at).replace(tzinfo=HOSPITAL_TIMEZONE) if consent_at else None,
-        },
-    )
 
 
 def _attach_intake(db: Session, patient: Patient, encounter: Encounter, intake_id: str) -> dict:
@@ -376,11 +357,7 @@ def _attach_intake(db: Session, patient: Patient, encounter: Encounter, intake_i
         job.draft_id = draft.id
         out = {"intake_id": intake_id, "kind": "audio", "draft_id": draft.id}
     meta["attached_to"] = patient.id
-    if settings.clinical_pg_schema:  # a document capture has no row; the UPDATE then changes nothing
-        db.execute(
-            text("UPDATE intake_captures SET patient_id = :patient_id, status = 'used' WHERE tenant_id = :tenant_id AND id = :id"),
-            {"patient_id": patient.id, "tenant_id": settings.tenant_id, "id": intake_id},
-        )
+    IntakeCaptureRepository(db).mark_used(intake_id, patient.id)
     intake.save(db, meta)
     add_audit(db, "intake_attached", "intake", intake_id, patient.id, after=out)
     return out

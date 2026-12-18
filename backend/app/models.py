@@ -1,6 +1,7 @@
-from sqlalchemy import Boolean, Column, Float, Integer, LargeBinary, String, Text
+from sqlalchemy import BigInteger, Boolean, Column, Float, Integer, LargeBinary, String, Text
+from sqlalchemy.orm import deferred
 
-from .db import Base, DateTimeType as DateTime, JSONType as JSON, RelativeFilePathType, TextArrayType, utcnow
+from .db import Base, DateTimeType as DateTime, JSONType as JSON, RelativeFilePathType, TextArrayType, register_columns, utcnow
 
 
 class Patient(Base):
@@ -30,6 +31,21 @@ class StaffUser(Base):
     password_hash = Column(Text)
     is_active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime, default=utcnow)
+
+
+class UserSession(Base):
+    """A signed-in browser (services/auth.py). The cookie holds a random id and only its SHA-256 is
+    stored, so reading this table signs no one in. Times are real time, never the demo clock."""
+
+    __tablename__ = "user_sessions"
+
+    id_hash = Column(LargeBinary, primary_key=True)
+    user_id = Column(String, nullable=False, index=True)
+    created_at = Column(DateTime, nullable=False)
+    last_seen_at = Column(DateTime, nullable=False)
+    expires_at = Column(DateTime, nullable=False)  # absolute: sign-in + SESSION_MAX_AGE_SECONDS, never extended
+    revoked_at = Column(DateTime)
+    revoked_reason = Column(String)  # logout | password_change | deactivated
 
 
 class Encounter(Base):
@@ -178,10 +194,24 @@ class StoredFile(Base):
 
     key = Column(String, primary_key=True)
     mime = Column(String)
-    content = Column(LargeBinary, nullable=False)
+    # Deferred: the bytes are read only when asked for (file_store.get), never by loading the row.
+    # Empty only for an object row (storage == "object"): then the bytes are an encrypted object, see file_store.
+    content = deferred(Column(LargeBinary))
     size_bytes = Column(Integer, nullable=False)
     sha256 = Column(String(64), nullable=False)
     created_at = Column(DateTime, default=utcnow)
+    # "db" (bytes in `content`, every file until Phase 7) or "object" (read from object_key, decrypted with enc_key_id).
+    storage = Column(String, nullable=False, default="db", server_default="db")
+    object_key = Column(String)
+    enc_key_id = Column(String)
+    # Set by the migration utility once an encrypted copy has been read back and checked.
+    verified_at = Column(DateTime)
+
+
+# An existing SQLite database gets the new columns; its old NOT NULL on `content` cannot be altered there, so
+# object storage on SQLite needs a fresh database (it is for development and tests; PostgreSQL migrates 0012).
+register_columns("stored_files", {"storage": "VARCHAR NOT NULL DEFAULT 'db'", "object_key": "VARCHAR",
+                                  "enc_key_id": "VARCHAR", "verified_at": "DATETIME"})
 
 
 class DocumentRequest(Base):
@@ -306,6 +336,10 @@ class AuditEntry(Base):
     after = Column(JSON, default=dict)
     meta = Column(JSON, default=dict)
     created_at = Column(DateTime, default=utcnow)
+    # Hash chain (audit_chain.py). NULL on entries written before it existed: legacy, unchained history.
+    seq = Column(BigInteger)
+    prev_hash = Column(LargeBinary)
+    row_hash = Column(LargeBinary)
 
 
 class CreditAccount(Base):
@@ -330,3 +364,5 @@ class CreditEntry(Base):
     patient_id = Column(String)
     actor = Column(String)
     created_at = Column(DateTime, default=utcnow)
+
+from . import audit_chain  # noqa: E402,F401  (registers the audit hash-chain hook)

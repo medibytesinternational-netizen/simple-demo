@@ -5,8 +5,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..errors import UserFacingError
 from ..services.identity import require
 from ..services.identity import acting_name
+from ..services.row_lock import lock_row
 from ..db import get_db, utcnow
 from ..models import (
     Referral,
@@ -29,8 +31,10 @@ from ..services.timeline import add_audit, add_event
 from .common import (
     ReferralCompleteRequest,
     TaskActionRequest,
+    _patient_encounter,
     _referral_dict,
     _state,
+    owned_record,
 )
 
 router = APIRouter()
@@ -44,17 +48,14 @@ class ReferralGenerateBody(BaseModel):
 
 @router.get("/referrals")
 def referrals(encounter_id: str | None = None, db: Session = Depends(get_db)):
-    stmt = select(Referral).order_by(Referral.created_at.desc())
-    if encounter_id:
-        stmt = stmt.where(Referral.encounter_id == encounter_id)
-    else:
-        _, current, _ = _state(db)
-        stmt = stmt.where(Referral.encounter_id == current.id)
+    # A named consultation must be the open patient's (404 otherwise), as when none is named.
+    _, encounter = _patient_encounter(db, encounter_id)
+    stmt = select(Referral).where(Referral.encounter_id == encounter.id).order_by(Referral.created_at.desc())
     rows = list(db.scalars(stmt))
     return {"referrals": [_referral_dict(referral) for referral in rows]}
 
 
-@router.post("/referrals/generate", dependencies=[Depends(require("clinical_draft"))])
+@router.post("/referrals/generate", dependencies=[Depends(require("refer"))])
 def generate_referral(body: ReferralGenerateBody | None = None, db: Session = Depends(get_db)):
     patient, encounter, state = _state(db)
     context = build_context(db, patient, encounter, state, "F11")
@@ -73,11 +74,10 @@ def generate_referral(body: ReferralGenerateBody | None = None, db: Session = De
     return {"draft": draft_to_dict(draft), "llm": {"mode": llm_call.mode, "latency_ms": llm_call.latency_ms}}
 
 
-@router.post("/referrals/{referral_id}/acknowledge", dependencies=[Depends(require("send_request"))])
+@router.post("/referrals/{referral_id}/acknowledge", dependencies=[Depends(require("refer"))])
 def acknowledge_referral(referral_id: str, body: TaskActionRequest, db: Session = Depends(get_db)):
-    referral = db.get(Referral, referral_id)
-    if not referral:
-        raise HTTPException(404, "Referral not found")
+    referral = owned_record(db, Referral, referral_id, "Referral")
+    lock_row(db, referral)  # a second simultaneous click waits, then sees the new status
     if referral.status not in {"queued", "sent"}:
         raise HTTPException(400, f"Referral is {referral.status}; only a queued or sent referral can be acknowledged")
     referral.status = "acknowledged"
@@ -108,11 +108,10 @@ def acknowledge_referral(referral_id: str, body: TaskActionRequest, db: Session 
     return _referral_dict(referral)
 
 
-@router.post("/referrals/{referral_id}/complete", dependencies=[Depends(require("send_request"))])
+@router.post("/referrals/{referral_id}/complete", dependencies=[Depends(require("refer"))])
 def complete_referral(referral_id: str, body: ReferralCompleteRequest, db: Session = Depends(get_db)):
-    referral = db.get(Referral, referral_id)
-    if not referral:
-        raise HTTPException(404, "Referral not found")
+    referral = owned_record(db, Referral, referral_id, "Referral")
+    lock_row(db, referral)
     if referral.status not in {"queued", "sent", "acknowledged"}:
         raise HTTPException(400, f"Referral is {referral.status}; it cannot be completed")
     referral.status = "completed"
@@ -192,7 +191,7 @@ def edit_referral_form(draft_id: str, body: ReferralFormBody, db: Session = Depe
     content["not_documented"] = referral_form.missing(content)
     try:
         update_draft(db, draft, content)
-    except ValueError as exc:
+    except UserFacingError as exc:
         raise HTTPException(400, str(exc)) from exc
     db.commit()
     return {"draft": draft_to_dict(draft)}
@@ -203,7 +202,7 @@ def approve_referral_form(draft_id: str, db: Session = Depends(get_db)):
     draft = _open_form(db, draft_id)
     try:
         event = approve_draft(db, draft, None)
-    except ValueError as exc:
+    except UserFacingError as exc:
         db.rollback()
         raise HTTPException(400, str(exc)) from exc
     db.commit()
@@ -217,7 +216,7 @@ def discard_referral_form(draft_id: str, db: Session = Depends(get_db)):
     draft = _open_form(db, draft_id)
     try:
         reject_draft(db, draft, "Discarded by the referring doctor")
-    except ValueError as exc:
+    except UserFacingError as exc:
         raise HTTPException(400, str(exc)) from exc
     db.commit()
     return {"draft": draft_to_dict(draft)}

@@ -1,9 +1,12 @@
-import { useRef, useState } from "react";
+import { Frequency } from "./Abbr";
+import { Fragment, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { get } from "../api";
+import { apiObjectUrl, get, openInNewTab } from "../api";
 import { formatHospitalDateTime } from "../dates";
-import type { DocumentSummary } from "../types";
+import type { AppState, DocumentSummary } from "../types";
+import { VITALS, firstGist, vitalValue } from "../pages/PatientOverview";
+import { Skeleton } from "./ui";
 
 type DocumentRecord = DocumentSummary & { image_url?: string | null };
 import { DEMO_MODE, PREVIEW_SESSION_NOTE } from "../demo/config";
@@ -28,8 +31,25 @@ function fmtDate(value?: string | null) {
   return value ? formatHospitalDateTime(value, "en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "Not recorded";
 }
 
+function viewStored(url: string) {
+  openInNewTab(() => apiObjectUrl(url)).catch((error) => window.alert(error?.message || "Could not open the file."));
+}
+
+async function downloadStored(url: string, filename: string) {
+  try {
+    const local = await apiObjectUrl(url);
+    const link = document.createElement("a");
+    link.href = local;
+    link.download = filename;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(local), 1000);
+  } catch (error: any) {
+    window.alert(error?.message || "Could not download the file.");
+  }
+}
+
 export function PatientDrawer({ row, onClose, onEdit }: { row: DirectoryRow; onClose: () => void; onEdit?: () => void }) {
-  const [tab, setTab] = useState<"summary" | "documents" | "encounter">("summary");
+  const [tab, setTab] = useState<"summary" | "notes" | "charts" | "documents" | "encounter">("summary");
   return (
     <Drawer
       wide
@@ -43,12 +63,14 @@ export function PatientDrawer({ row, onClose, onEdit }: { row: DirectoryRow; onC
             label="Patient details"
             value={tab}
             onSelect={setTab}
-            items={[{ key: "summary", label: "Summary" }, { key: "documents", label: "Documents" }, { key: "encounter", label: "Encounter" }]}
+            items={[{ key: "summary", label: "Summary" }, { key: "notes", label: "Notes" }, { key: "charts", label: "Charts" }, { key: "documents", label: "Documents" }, { key: "encounter", label: "Encounter" }]}
           />
         </div>
       }
     >
       {tab === "summary" ? <Summary row={row} onEdit={onEdit} /> : null}
+      {tab === "notes" ? <Notes row={row} /> : null}
+      {tab === "charts" ? <Charts row={row} /> : null}
       {tab === "documents" ? <Documents row={row} /> : null}
       {tab === "encounter" ? <Encounter row={row} /> : null}
     </Drawer>
@@ -160,8 +182,11 @@ function Documents({ row }: { row: DirectoryRow }) {
                 <td className="nowrap">{fmtDate(d.when)}</td>
                 <td><span className={`badge ${d.preview ? "badge-warning" : "badge-neutral"}`}>{d.status}</span></td>
                 <td className="right nowrap">
-                  {d.url ? <a className="btn btn-sm" href={d.url} target="_blank" rel="noreferrer">View</a> : null}
-                  {d.url ? <a className="btn btn-sm" href={d.url} download={d.filename}>Download</a> : null}
+                  {d.url && d.preview ? <a className="btn btn-sm" href={d.url} target="_blank" rel="noreferrer">View</a> : null}
+                  {d.url && d.preview ? <a className="btn btn-sm" href={d.url} download={d.filename}>Download</a> : null}
+                  {/* Stored files are fetched with the session headers: a plain link names no user and is refused. */}
+                  {d.url && !d.preview ? <button type="button" className="btn btn-sm" onClick={() => viewStored(d.url!)}>View</button> : null}
+                  {d.url && !d.preview ? <button type="button" className="btn btn-sm" onClick={() => downloadStored(d.url!, d.filename)}>Download</button> : null}
                   {d.preview && !d.archived ? <button className="btn btn-sm btn-danger" onClick={() => { setArchiving(d); setReason(""); }}>Archive…</button> : null}
                 </td>
               </tr>
@@ -212,6 +237,97 @@ function Encounter({ row }: { row: DirectoryRow }) {
     <div className="flex-col gap-3">
       <div className="empty"><div className="empty-title">{row.status === "discharged" ? "Most recent encounter discharged" : "Not admitted"}</div>No active encounter for this patient.</div>
       <Link className="btn btn-primary" to={`/admission?patient=${encodeURIComponent(row.id)}`}>Start admission</Link>
+    </div>
+  );
+}
+
+
+// ---------- Profile: notes and charts, read-only, always for this row's patient ----------
+
+/** This patient's record, asked for by id (not the open patient), so two patients' data never mix. */
+function usePatientState(row: DirectoryRow) {
+  return useQuery<AppState>({
+    queryKey: ["patient-profile", row.id],
+    queryFn: () => get<AppState>(`/patients/${encodeURIComponent(row.id)}/state`, { headers: { "X-Patient-Id": row.id } }),
+    enabled: row.chartAvailable && !DEMO_MODE,
+  });
+}
+
+function NoRecord({ row }: { row: DirectoryRow }) {
+  return <div className="empty"><div className="empty-title">No clinical record available</div>{row.source === "preview" ? "Nothing has been documented for this preview patient." : "This patient's clinical record is not available in this view."}</div>;
+}
+
+const NOTE_SUMMARY: Record<string, string[]> = {
+  consult_note: ["chief_complaints", "history_of_present_illness"], admission_note: ["chief_complaint", "plan"],
+  round_note: ["note_claims", "proposed_tasks"], progress_note: ["notes", "assessment", "plan"], nursing_summary: ["summary", "notes", "note_claims"],
+};
+
+function Notes({ row }: { row: DirectoryRow }) {
+  const state = usePatientState(row);
+  const openChart = useOpenChart();
+  if (!row.chartAvailable) return <NoRecord row={row} />;
+  if (state.isLoading) return <Skeleton variant="rows" count={3} />;
+  if (state.isError) return <div className="error-box">Could not load notes: {(state.error as Error).message}</div>;
+  const notes = Object.entries(state.data?.notes || {}).sort(([, a], [, b]) => (b.occurred_at || "").localeCompare(a.occurred_at || ""));
+  return (
+    <div className="flex-col gap-3">
+      {notes.length ? (
+        <div className="table-wrap"><table className="table">
+          <thead><tr><th>Note</th><th>Signed</th><th>Summary</th></tr></thead>
+          <tbody>
+            {notes.map(([type, note]) => (
+              <tr key={note.event_id}>
+                <td className="cell-strong">{note.title}</td>
+                <td className="nowrap">{fmtDate(note.occurred_at)}</td>
+                <td>{firstGist(note.payload, NOTE_SUMMARY[type] || ["summary", "notes"]) || <span className="muted">—</span>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table></div>
+      ) : <div className="empty"><div className="empty-title">No signed notes</div>Notes appear here once a clinician signs them.</div>}
+      <div className="button-row"><button type="button" className="btn" onClick={() => openChart(row.id, "/timeline")}>Open full timeline</button></div>
+    </div>
+  );
+}
+
+function Charts({ row }: { row: DirectoryRow }) {
+  const state = usePatientState(row);
+  if (!row.chartAvailable) return <NoRecord row={row} />;
+  if (state.isLoading) return <Skeleton variant="rows" count={3} />;
+  if (state.isError) return <div className="error-box">Could not load the chart: {(state.error as Error).message}</div>;
+  const s = state.data!;
+  return (
+    <div className="flex-col gap-3">
+      <div>
+        <div className="section-label">Latest vitals {s.vitals ? `· ${fmtDate(s.vitals.occurred_at)}` : ""}</div>
+        {s.vitals ? (
+          <dl className="kv">{VITALS.map((v) => {
+            const value = vitalValue(s.vitals!.payload ?? {}, v.key);
+            return <Fragment key={v.key}><dt>{v.label}</dt><dd>{value ? `${value} ${v.unit}` : "—"}</dd></Fragment>;
+          })}</dl>
+        ) : <p className="small muted">No vitals documented.</p>}
+      </div>
+      <div>
+        <div className="section-label">Lab results</div>
+        {s.latest_labs.length ? (
+          <div className="table-wrap"><table className="table">
+            <thead><tr><th>Test</th><th className="right">Result</th><th>Range</th><th>Flag</th><th>Collected</th></tr></thead>
+            <tbody>{s.latest_labs.map((lab) => (
+              <tr key={lab.event_id}><td>{lab.name}</td><td className="right strong">{lab.value} {lab.unit}</td><td>{lab.reference_range || "—"}</td>
+                <td className={lab.flag === "high" || lab.flag === "low" ? "his-tone-critical strong" : ""}>{lab.flag || "—"}</td><td className="nowrap">{fmtDate(lab.collected_at)}</td></tr>
+            ))}</tbody>
+          </table></div>
+        ) : <p className="small muted">No lab results documented.</p>}
+      </div>
+      <div>
+        <div className="section-label">Current medicines</div>
+        {s.active_meds.length ? (
+          <div className="table-wrap"><table className="table">
+            <thead><tr><th>Medicine</th><th>Dose</th><th>Route</th><th>Frequency</th></tr></thead>
+            <tbody>{s.active_meds.map((m) => <tr key={m.event_id}><td>{m.drug}</td><td>{m.dose}</td><td>{m.route}</td><td><Frequency text={m.frequency} /></td></tr>)}</tbody>
+          </table></div>
+        ) : <p className="small muted">No current medicines.</p>}
+      </div>
     </div>
   );
 }

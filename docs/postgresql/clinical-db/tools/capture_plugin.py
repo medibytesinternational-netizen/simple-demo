@@ -77,9 +77,14 @@ def pytest_runtest_teardown(item):
         db.close()
 
 
+def _jsonable(value):
+    """Binary columns (the audit hash chain) as \\x hex, which project.q loads as bytea; anything else as text."""
+    return "\\x" + bytes(value).hex() if isinstance(value, (bytes, bytearray, memoryview)) else str(value)
+
+
 def pytest_sessionfinish(session, exitstatus):
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as fh:
-        json.dump(_data, fh, default=str)
+        json.dump(_data, fh, default=_jsonable)
     with open(OUT.replace("capture.json", "final.json"), "w", encoding="utf-8") as fh:
-        json.dump(_final, fh, default=str)
+        json.dump(_final, fh, default=_jsonable)

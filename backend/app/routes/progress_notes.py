@@ -15,7 +15,7 @@ from ..services import file_store
 from ..db import get_db, utcnow
 from ..models import TimelineEvent
 from ..services import progress
-from ..services.identity import acting_name
+from ..services.identity import acting_name, require
 from ..services.note_document import GENERATED_KIND
 from ..services.ocr import new_document
 from ..services.timeline import add_audit, add_event
@@ -47,7 +47,7 @@ def progress_tables(db: Session = Depends(get_db)):
     return {"entries": progress.rows(db, patient.id), "can_write": [r for r in progress.ROLES if progress.may_write(r)]}
 
 
-@router.post("/progress-notes/report")
+@router.post("/progress-notes/report", dependencies=[Depends(require("progress_report"))])
 def progress_report(role: str | None = None, db: Session = Depends(get_db)):
     if role is not None and role not in progress.ROLES:
         raise HTTPException(422, "Role must be doctor or nurse")

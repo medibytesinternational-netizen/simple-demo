@@ -7,7 +7,9 @@ import { get, post } from "../api";
 import type { Draft, Lab, Meta } from "../types";
 import { DraftReview } from "../components/DraftReview";
 import { VoiceInput } from "../components/VoiceInput";
-import { useCan, usePatientId } from "../session";
+import { onlyHolderCan, useCan, usePatientId } from "../session";
+import { CopyId, FilterChip, WhoNote } from "../components/ux";
+import { SortTh, TableToolbar, useTable } from "../components/tableTools";
 import { uploadReport } from "../features/f08/upload";
 import IcuReadingForm from "../features/f07/IcuReadingForm";
 import ReferralRequestForm from "../features/f11/ReferralRequestForm";
@@ -15,8 +17,8 @@ import { canAcknowledge, referralStatusLabel } from "../features/f11/rules";
 import { ConsultNoteStatus, type ConsultGenerateResult } from "../features/f01/ConsultNoteStatus";
 import { PageHeader } from "../components/PageHeader";
 import { NextStepCta } from "../components/NextStepCta";
-import { Stepper } from "../components/ui";
-import { currentRole } from "../components/roles";
+import { Skeleton, Stepper } from "../components/ui";
+import { PageLink } from "../components/PageLink";
 import type { StepState } from "../components/ui";
 
 const CONSULT_TRANSCRIPT = `Doctor: Mr Menon, what brings you in today?
@@ -106,6 +108,9 @@ export function NotesPage() {
   const voiceFeatureRef = useRef("");
   const [labResult, setLabResult] = useState<any>(null);
   const canUpload = useCan("upload_document");
+  const canDraft = useCan("clinical_draft");
+  const canRefer = useCan("refer");
+  const canReviewLab = useCan("review_lab");
 
   useEffect(() => {
     setTranscript(tab.transcript);
@@ -148,7 +153,7 @@ export function NotesPage() {
   const consentGranted = Boolean(consents.data?.consents?.some(
     (entry) => entry.granted && ["consultation_capture", "audio_recording"].includes(entry.consent_type),
   ));
-  const canRecordConsent = currentRole() === "admin";
+  const canRecordConsent = useCan("consent");
 
   const recordConsent = useMutation({
     mutationFn: () =>
@@ -234,6 +239,15 @@ export function NotesPage() {
     }
     uploadLab.mutate(file);
   };
+
+  // UX-12/13/15/16/36: lab rows filtered and sorted on what is already loaded; unreviewed first.
+  const labRows = labs.data?.labs ?? [];
+  const labTable = useTable(labRows, {
+    search: (l) => `${l.name} ${l.value} ${l.unit}`,
+    filters: [{ key: "status", label: "Status", get: (l) => (l.review_status === "unreviewed" ? "unreviewed" : "reviewed") }],
+    sorts: { test: (l) => l.name, value: (l) => (typeof l.value === "number" ? l.value : Number.isFinite(Number(l.value)) ? Number(l.value) : null), status: (l) => l.review_status },
+    needsFirst: (l) => (l.review_status === "unreviewed" ? 0 : 1),
+  }, { test: "Test", value: "Value", status: "Status" });
 
   const reviewLab = useMutation({
     mutationFn: (eventId: string) => post(`/labs/${eventId}/review`),
@@ -354,10 +368,12 @@ export function NotesPage() {
                   </div>
                 ) : null}
                 <div className="button-row mt-2">
-                  <button className="btn btn-primary" onClick={() => generate.mutate()} disabled={generate.isPending || transcript.trim().length < 10}>
-                    {generate.isPending ? <><span className="spinner" /> Generating draft…</> : "Generate draft"}
-                  </button>
-                  <button className="btn" onClick={() => setTranscript(tab.transcript)}>{tab.feature === "F1" ? "Load consultation transcript" : `Load ${tab.title.toLowerCase()} example`}</button>
+                  {canDraft ? (
+                    <button className="btn btn-primary" onClick={() => generate.mutate()} disabled={generate.isPending || transcript.trim().length < 10}>
+                      {generate.isPending ? <><span className="spinner" /> Generating draft…</> : "Generate draft"}
+                    </button>
+                  ) : null}
+                  {canDraft ? <button className="btn" onClick={() => setTranscript(tab.transcript)}>{tab.feature === "F1" ? "Load consultation transcript" : `Load ${tab.title.toLowerCase()} example`}</button> : null}
                   {tab.feature === "F1" ? <span className="small muted">Paste text, record, or upload an audio file.</span> : tab.feature === "F3" ? <span className="small muted">Type a dictation or record it below.</span> : <span className="small muted">Paste or type the text; this tab has no voice input.</span>}
                 </div>
                 {tab.feature === "F3" ? (
@@ -368,20 +384,22 @@ export function NotesPage() {
                       <div className="banner warning mb-2">
                         <div className="flex items-center justify-between gap-2">
                           <span>{canRecordConsent ? "Record patient consent before capturing ward-round audio." : "A doctor must record patient consent before capturing ward-round audio."}</span>
-                          {canRecordConsent ? <button className="btn btn-sm btn-primary" onClick={() => recordConsent.mutate()} disabled={recordConsent.isPending}>
+                          {canRecordConsent ? <button className="btn btn-sm btn-primary" data-quick="consent" onClick={() => recordConsent.mutate()} disabled={recordConsent.isPending}>
                             {recordConsent.isPending ? "Saving…" : "Record consent"}
                           </button> : null}
                         </div>
                       </div>
                     )}
                     <div className="small muted mb-2">Audio is sent to MediBytes for transcription. The ward-round report is drafted in this screen for review.</div>
-                    <VoiceInput
-                      consentGranted={consentGranted}
-                      disabled={generate.isPending}
-                      feature="F3"
-                      onBusyChange={setTranscribing}
-                      onDraft={onVoiceDraft}
-                    />
+                    {canDraft ? (
+                      <VoiceInput
+                        consentGranted={consentGranted}
+                        disabled={generate.isPending}
+                        feature="F3"
+                        onBusyChange={setTranscribing}
+                        onDraft={onVoiceDraft}
+                      />
+                    ) : null}
                   </div>
                 ) : null}
                 {tab.feature === "F1" ? <ConsultNoteStatus result={consultResult} /> : null}
@@ -399,9 +417,11 @@ export function NotesPage() {
                 <div className="banner mb-3">
                   Source: device readings and entries recorded on this chart. {icu.data?.entries.length ?? 0} entries on the sheet.
                 </div>
-                <button className="btn btn-primary" onClick={() => generate.mutate()} disabled={generate.isPending}>
-                  {generate.isPending ? <><span className="spinner" /> Assembling flow sheet…</> : "Assemble ICU flow sheet"}
-                </button>
+                {canDraft ? (
+                  <button className="btn btn-primary" onClick={() => generate.mutate()} disabled={generate.isPending}>
+                    {generate.isPending ? <><span className="spinner" /> Assembling flow sheet…</> : "Assemble ICU flow sheet"}
+                  </button>
+                ) : null}
                 <table className="table mt-3">
                   <thead><tr><th>Category</th><th>Observation</th><th>Value</th><th>Recorded</th><th>Source</th></tr></thead>
                   <tbody>
@@ -409,9 +429,9 @@ export function NotesPage() {
                       <tr key={entry.source_event_id}>
                         <td><span className="badge badge-neutral">{entry.category}</span></td>
                         <td>{entry.label}<div className="small muted">{entry.device}</div></td>
-                        <td className="mono">{entry.value} {entry.unit}</td>
+                        <td className="mono num">{entry.value} {entry.unit}</td>
                         <td className="small muted">{entry.recorded_at?.replace("T", " ").slice(0, 16)}</td>
-                        <td className="mono small">{entry.source_event_id}</td>
+                        <td><CopyId value={entry.source_event_id} /></td>
                       </tr>
                     ))}
                   </tbody>
@@ -440,10 +460,10 @@ export function NotesPage() {
                       </div>
                       <div className="small mt-2">{referral.question}</div>
                       <div className="button-row mt-2">
-                        {canAcknowledge(referral.status) ? (
+                        {canRefer && canAcknowledge(referral.status) ? (
                           <button className="btn btn-sm" onClick={() => acknowledgeReferral.mutate(referral.id)} disabled={acknowledgeReferral.isPending}>Mark acknowledged</button>
                         ) : null}
-                        {referral.status === "acknowledged" ? (
+                        {canRefer && referral.status === "acknowledged" ? (
                           <button className="btn btn-sm" onClick={() => {
                             const summary = window.prompt("Specialist response summary");
                             if (summary) completeReferral.mutate({ referralId: referral.id, summary });
@@ -470,7 +490,7 @@ export function NotesPage() {
                     Upload lab report
                     <input
                       type="file"
-                      accept="image/*,application/pdf"
+                      accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
                       style={{ display: "none" }}
                       disabled={!canUpload || uploadLab.isPending}
                       onChange={(event) => {
@@ -518,13 +538,22 @@ export function NotesPage() {
                     ) : null}
                   </div>
                 ) : null}
-                <table className="table">
-                  <thead><tr><th>Test</th><th>Value</th><th>Reference</th><th>Status</th><th /></tr></thead>
+                {labs.isLoading ? <Skeleton variant="rows" count={4} /> : null}
+                {!labs.isLoading && !labRows.length ? (
+                  <p className="his-box-empty">No lab results are recorded for this patient yet. Results appear when a lab report is uploaded and confirmed. See <PageLink page="inbound" /> for a report waiting for confirmation.</p>
+                ) : null}
+                <div className="chip-row" role="group" aria-label="Filter the lab results">
+                  <FilterChip label="To review" tone="warning" count={labRows.filter((l) => l.review_status === "unreviewed").length} active={labTable.values.status === "unreviewed"} onClick={() => labTable.setFilter("status", labTable.values.status === "unreviewed" ? "" : "unreviewed")} />
+                  <FilterChip label="Reviewed" count={labRows.filter((l) => l.review_status !== "unreviewed").length} active={labTable.values.status === "reviewed"} onClick={() => labTable.setFilter("status", labTable.values.status === "reviewed" ? "" : "reviewed")} />
+                </div>
+                <TableToolbar table={labTable} label="lab results" refresh={{ updatedAt: labs.dataUpdatedAt, onRefresh: () => void labs.refetch(), fetching: labs.isFetching }} />
+                <table className="table sticky-head">
+                  <thead><tr><SortTh table={labTable} col="test">Test</SortTh><SortTh table={labTable} col="value" numeric>Value</SortTh><th>Reference</th><SortTh table={labTable} col="status">Status</SortTh><th /></tr></thead>
                   <tbody>
-                    {labs.data?.labs.map((lab) => (
+                    {labTable.shown.map((lab) => (
                       <tr key={lab.event_id}>
                         <td>{lab.name}</td>
-                        <td className="mono">{lab.value} {lab.unit}</td>
+                        <td className="mono num">{lab.value} {lab.unit}{lab.flag === "high" || lab.flag === "low" ? <span className={`lab-flag ${lab.flag}`} title={`Marked ${lab.flag} against its stored reference range`}> {lab.flag === "high" ? "H" : "L"}</span> : null}</td>
                         <td className="mono small muted">{lab.reference_range}</td>
                         <td>
                           <span className={`badge ${lab.review_status === "unreviewed" ? "badge-warning" : "badge-success"}`}>
@@ -532,8 +561,8 @@ export function NotesPage() {
                           </span>
                         </td>
                         <td className="right">
-                          {lab.review_status === "unreviewed" ? (
-                            <button className="btn btn-sm" onClick={() => reviewLab.mutate(lab.event_id)} disabled={reviewLab.isPending}>
+                          {canReviewLab && lab.review_status === "unreviewed" ? (
+                            <button className="btn btn-sm btn-primary" onClick={() => reviewLab.mutate(lab.event_id)} disabled={reviewLab.isPending}>
                               Mark reviewed
                             </button>
                           ) : null}
@@ -542,6 +571,8 @@ export function NotesPage() {
                     ))}
                   </tbody>
                 </table>
+                {!canReviewLab && labs.data?.labs.some((lab) => lab.review_status === "unreviewed")
+                  ? <WhoNote>{onlyHolderCan("review_lab", "mark a result reviewed")}</WhoNote> : null}
                 <div className="small muted mt-2">
                   Marking a result reviewed resolves the unreviewed-result alert and is audited.
                 </div>
@@ -575,7 +606,7 @@ export function NotesPage() {
                     </div>
                   </div>
                 )}
-                <VoiceInput consentGranted={consentGranted} feature={tab.feature} onTranscribingChange={setTranscribing} onDraft={onVoiceDraft} />
+                {canDraft ? <VoiceInput consentGranted={consentGranted} feature={tab.feature} onTranscribingChange={setTranscribing} onDraft={onVoiceDraft} /> : null}
                 {transcribing ? <div className="banner mt-2" role="status"><span className="spinner" /> Transcribing and writing the {isAdmission ? "admission note" : "OPD report"}. This usually takes under a minute.</div> : null}
               </div>
             </section>

@@ -14,9 +14,10 @@ from app.db import SessionLocal
 from app.models import AuditEntry, Encounter, Patient
 from app.services.medibytes_note import format_note_sections
 
-from .helpers import FakeMediBytesHTTP, discharge, text_pdf
+from .helpers import SENIOR, FakeMediBytesHTTP, discharge, text_pdf, user
 
-DOCTOR = {"X-User-Id": "u_meera"}
+# Recording consultations, consent and drafting are clinical work: the senior doctor.
+DOCTOR = user(SENIOR)
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend" / "src"
 MB = 1024 * 1024
 TRANSCRIPT = FakeMediBytesHTTP.TRANSCRIPT

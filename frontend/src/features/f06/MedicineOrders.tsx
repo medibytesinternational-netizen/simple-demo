@@ -1,3 +1,5 @@
+import { Frequency } from "../../components/Abbr";
+import { TableToolbar, useTable } from "../../components/tableTools";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { get, post } from "../../api";
@@ -111,14 +113,14 @@ function GiveForm({ med, onDone }: { med: ActiveMedicine; onDone: () => void }) 
     onError: (err: any) => setError(String(err?.message || err)),
   });
   return (
-    <div className="give-form">
+    <div className="give-form" data-entry-form>
       <select className="input select-sm" aria-label="Dose outcome" value={status} onChange={(event) => setStatus(event.target.value as DoseStatus)}>
         <option value="given">Given</option>
         <option value="held">Held</option>
         <option value="refused">Refused</option>
       </select>
       <input className="input" aria-label="Dose note" value={note} placeholder="Note (optional)" onChange={(event) => setNote(event.target.value)} />
-      <button className="btn btn-sm btn-primary" disabled={give.isPending} onClick={() => give.mutate()} aria-busy={give.isPending || undefined}>
+      <button className="btn btn-sm btn-primary" data-save disabled={give.isPending} onClick={() => give.mutate()} aria-busy={give.isPending || undefined}>
         {give.isPending ? <span className="spinner" /> : null}
         Record dose
       </button>
@@ -140,6 +142,13 @@ export default function MedicineOrders() {
     queryFn: () => get("/medications/administrations"),
   });
 
+  // UX-13: filter the doses already loaded (the table keeps its own column sort).
+  const doseTable = useTable(doses.data?.administrations, {
+    search: (d) => `${d.drug} ${d.dose} ${d.recorded_by} ${d.note || ""}`,
+    filters: [{ key: "outcome", label: "Outcome", get: (d) => d.status }, { key: "drug", label: "Medicine", get: (d) => d.drug }],
+    sorts: {},
+  });
+
   return (
     <section className="section" aria-labelledby="orders-and-doses">
       <div className="section-head">
@@ -158,7 +167,7 @@ export default function MedicineOrders() {
             { key: "drug", header: "Drug", sort: (med) => med.drug, cell: (med) => <span className="cell-strong">{med.drug}</span> },
             { key: "dose", header: "Dose", cell: (med) => med.dose },
             { key: "route", header: "Route", cell: (med) => med.route },
-            { key: "frequency", header: "Frequency", cell: (med) => med.frequency },
+            { key: "frequency", header: "Frequency", cell: (med) => <Frequency text={med.frequency} /> },
             { key: "indication", header: "Indication", cell: (med) => med.indication || <span className="muted">not documented</span> },
             {
               key: "give", header: <span className="sr-only">Record a dose</span>,
@@ -166,7 +175,7 @@ export default function MedicineOrders() {
                 giving === med.event_id ? (
                   <GiveForm med={med} onDone={() => setGiving(null)} />
                 ) : (
-                  <button className="btn btn-sm" onClick={() => setGiving(med.event_id)}>Record a dose</button>
+                  <button className="btn btn-sm" data-quick="dose" onClick={() => setGiving(med.event_id)}>Record a dose</button>
                 )
               ) : null,
             },
@@ -182,9 +191,11 @@ export default function MedicineOrders() {
             <Banner tone="warning">The dose record is not available right now, so recorded doses cannot be shown.</Banner>
           </div>
         ) : (
+          <>
+          {doseTable.total ? <TableToolbar table={doseTable} label="doses" refresh={{ updatedAt: doses.dataUpdatedAt, onRefresh: () => void doses.refetch(), fetching: doses.isFetching }} /> : null}
           <DataTable<Administration>
             caption="Doses recorded by nurses"
-            rows={doses.data?.administrations ?? []}
+            rows={doseTable.shown}
             rowKey={(dose) => dose.event_id}
             loading={doses.isLoading}
             empty={<EmptyState icon="clock" title="No dose has been recorded yet.">A nurse records each dose from the current orders above.</EmptyState>}
@@ -196,6 +207,7 @@ export default function MedicineOrders() {
               { key: "note", header: "Note", cell: (dose) => <span className="small">{dose.note}</span> },
             ]}
           />
+          </>
         )}
       </Panel>
     </section>

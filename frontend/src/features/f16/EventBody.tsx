@@ -36,7 +36,7 @@ function StoredDocument({ documentId, label }: { documentId: string; label: stri
         <button type="button" className="btn btn-sm" onClick={() => openStoredFile(documentId).catch((e) => setError(String(e?.message || e)))}>Print / open</button>
       </div>
       {error ? <div className="error-box mt-1" role="alert">{error}</div> : null}
-      {open && url ? <iframe className="evb-frame" src={url} title={label} sandbox="allow-modals allow-same-origin allow-scripts" /> : null}
+      {open && url ? <iframe className="evb-frame" src={url} title={label} sandbox="allow-modals allow-scripts" /> : null}
     </div>
   );
 }

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import re
 import uuid
 from pathlib import Path
@@ -19,7 +20,9 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from ..config import settings
-from . import file_store
+from . import file_store, outside_ai
+
+log = logging.getLogger("medibytes.intake")
 
 DOC_TYPES = ("prescription", "discharge_summary")
 FIELDS = ("name", "age", "sex", "phone", "address", "allergies", "problems")
@@ -204,13 +207,18 @@ def _live(text: str, image: tuple[bytes, str] | None, kind: str) -> dict[str, An
     return fields if isinstance(fields, dict) and fields else None
 
 
-def extract(kind: str, text: str, image: tuple[bytes, str] | None = None) -> tuple[dict[str, Any], str]:
-    """(fields, method). Model first when live, else the rule reader."""
+def extract(kind: str, text: str, image: tuple[bytes, str] | None = None, db: Session | None = None) -> tuple[dict[str, Any], str]:
+    """(fields, method). Model first when live, else the rule reader. Given the session, a model call is audited."""
     if settings.effective_llm_mode == "live" and (text or image):
+        fields = None
         try:
             fields = _live(text, image, kind)
-            if fields:
-                return {k: v for k, v in fields.items() if isinstance(v, dict) and "value" in v}, "model"
-        except Exception:
-            pass
+        except Exception as exc:
+            log.warning("Live intake read failed (%s); using the rule reader", exc.__class__.__name__)
+        outside_ai.record_call(
+            db, service=outside_ai.llm_service(), purpose="intake_read", outcome="sent" if fields else "fell_back_to_rules",
+            model=settings.active_model, characters=len(text or ""), bytes=len(image[0]) if image else 0,
+        )
+        if fields:
+            return {k: v for k, v in fields.items() if isinstance(v, dict) and "value" in v}, "model"
     return (parse_transcript(text) if kind == "audio" else parse_document(text)), "rules"

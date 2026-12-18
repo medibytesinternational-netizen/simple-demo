@@ -32,7 +32,7 @@ router = APIRouter()
 # --------------------------------------------------------------------------
 # Revenue (F12, F13)
 # --------------------------------------------------------------------------
-@router.get("/revenue/claim-prep")
+@router.get("/revenue/claim-prep", dependencies=[Depends(require("revenue_work"))])
 def revenue_claim_prep(encounter_id: str | None = None, db: Session = Depends(get_db)):
     patient, encounter, state = _state(db, encounter_id)
     prep = claim_prep(db, patient, encounter, state)
@@ -92,7 +92,7 @@ def prepare_claim(db: Session = Depends(get_db)):
     return {"review": {"id": review.id, "status": review.status}, "prep": prep}
 
 
-@router.get("/revenue/claim-prep/pack.html")
+@router.get("/revenue/claim-prep/pack.html", dependencies=[Depends(require("revenue_work"))])
 def claim_pack(encounter_id: str | None = None, db: Session = Depends(get_db)):
     patient, encounter, state = _state(db, encounter_id)
     prep = claim_prep(db, patient, encounter, state)
@@ -118,7 +118,7 @@ def explain_claim(db: Session = Depends(get_db)):
     return {"draft": draft_to_dict(draft), "llm": {"mode": llm_call.mode}}
 
 
-@router.get("/revenue/leakage")
+@router.get("/revenue/leakage", dependencies=[Depends(require("revenue_work"))])
 def revenue_leakage(encounter_id: str | None = None, db: Session = Depends(get_db)):
     patient, encounter, state = _state(db, encounter_id)
     return leakage(db, patient, encounter, state)

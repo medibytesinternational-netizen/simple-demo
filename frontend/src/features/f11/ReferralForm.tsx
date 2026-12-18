@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { generateVoiceDraft, get, openStoredFile, patch, post } from "../../api";
 import { VoiceInput } from "../../components/VoiceInput";
-import { currentRole } from "../../components/roles";
+import { useCan } from "../../session";
 import type { Draft } from "../../types";
 import { referralStatusLabel } from "./rules";
 
@@ -29,8 +29,8 @@ async function dictate(audio: Blob, filename?: string): Promise<Draft> {
 export function ReferralForm() {
   const queryClient = useQueryClient();
   // Known from the signed-in role straight away, so the voice box never flashes away while loading.
-  const canRefer = ["admin", "senior"].includes(currentRole());
-  const canRecordConsent = currentRole() === "admin";
+  const canRefer = useCan("refer");
+  const canRecordConsent = useCan("consent");
   const meta = useQuery<{ patient: { id: string }; encounter: { id: string } }>({ queryKey: ["meta"], queryFn: () => get("/meta") });
   const consents = useQuery<{ consents: Array<{ granted: boolean; consent_type: string }> }>({
     queryKey: ["consents", "referral", meta.data?.patient.id, meta.data?.encounter.id],
@@ -48,12 +48,15 @@ export function ReferralForm() {
   const referrals = useQuery({ queryKey: ["referrals"], queryFn: () => get<{ referrals: any[] }>("/referrals") });
   const draft = latest.data?.draft || null;
   const pending = draft && draft.status !== "approved" && draft.status !== "rejected" ? draft : null;
+  // Kept here, not in the form: once the referral is approved the form is gone, and this message must stay.
+  const [openError, setOpenError] = useState("");
 
   return (
     <div className="progress-notes">
+      {openError ? <div className="error-box" role="alert">{openError}</div> : null}
       {canRefer ? (
         pending ? (
-          <FormReview draft={pending} />
+          <FormReview draft={pending} onOpenError={setOpenError} />
         ) : (
           <div className="card">
             <div className="card-header"><h2>New referral</h2></div>
@@ -107,7 +110,7 @@ export function ReferralForm() {
   );
 }
 
-function FormReview({ draft }: { draft: Draft }) {
+function FormReview({ draft, onOpenError }: { draft: Draft; onOpenError: (message: string) => void }) {
   const queryClient = useQueryClient();
   const c = draft.content || {};
   const initial = {
@@ -141,7 +144,11 @@ function FormReview({ draft }: { draft: Draft }) {
     onSuccess: async (done) => {
       setError("");
       await queryClient.invalidateQueries();
-      if (done.document_id) openStoredFile(done.document_id).catch(() => undefined);
+      onOpenError("");
+      if (done.document_id) {
+        openStoredFile(done.document_id).catch((err: any) =>
+          onOpenError(`The referral was approved and saved to the timeline, but it could not be opened: ${String(err?.message || err)} Open it from the timeline (Print / open).`));
+      }
     },
     onError: (err: any) => setError(String(err?.message || err)),
   });

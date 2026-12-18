@@ -27,10 +27,11 @@ TITLE = {"doctor": "Doctor's progress note", "nurse": "Nurse's progress note"}
 TABLE_TITLE = {"doctor": "Doctor's progress notes", "nurse": "Nurse's progress notes", None: "Progress notes"}
 REPORT_TYPE = "progress_report"
 
-# Who may write which table (Admin may write both until the role lists are set).
+# Who may write which table. Nurses sign their own table; doctors' rows need the Senior's approval
+# (services.drafts.may_act_on_draft). Admin writes neither.
 WRITERS = {
-    "doctor": {"doctor", "senior_doctor", "junior_doctor"},
-    "nurse": {"doctor", "nurse"},
+    "doctor": {"senior_doctor", "junior_doctor"},
+    "nurse": {"nurse"},
 }
 
 HEADER_FIELDS: list[tuple[str, str]] = [

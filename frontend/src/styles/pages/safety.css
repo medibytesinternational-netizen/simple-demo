@@ -6,7 +6,7 @@
 .pg-safety .alert-id { margin-left: auto; font-size: var(--fs-xs); color: var(--muted-2); }
 .pg-safety .alert-card .alert-title { margin: 6px 0 0; line-height: 1.35; }
 .pg-safety .alert-card .alert-explanation { margin: 4px 0 8px; }
-.pg-safety .alert-action-label { display: block; margin-bottom: 2px; font-size: 11.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.pg-safety .alert-action-label { display: block; margin-bottom: 2px; font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
 .pg-safety .alert-buttons { margin-top: 12px; }
 
 /* rail */

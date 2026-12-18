@@ -1,4 +1,5 @@
-"""New patient flow: register, record the consultation, upload old reports, all on the patient's own timeline.
+"""New patient flow: the Admin registers, can record the consultation (with consent) and upload old reports
+to pre-fill the form; a senior doctor signs the OPD note. All on the patient's own timeline.
 
 The signed OPD note is stored as a document that the timeline can open and print.
 """
@@ -7,15 +8,15 @@ from __future__ import annotations
 
 import pytest
 
-from .helpers import ASTHMA, FakeMediBytesHTTP, text_pdf
+from .helpers import ADMIN, ASTHMA, FakeMediBytesHTTP, JUNIOR, NURSE as NURSE_ID, SENIOR, acting_as, text_pdf, user, WEBM_AUDIO
 
-NURSE = {"X-User-Id": "u_anita"}
+NURSE = user(NURSE_ID)
 LAB = ["CITY LAB REPORT", "Collected: 03 Sep 2026 07:40", "Creatinine 1.0 mg/dL (0.7-1.3)", "Potassium 4.1 mmol/L (3.5-5.1)"]
 NEW = {"name": "Priya Nair", "age": 34, "sex": "Female", "allergies": ["Penicillin - rash"], "problems": ["Asthma"]}
 
 
 def _register(client, body=None):
-    response = client.post("/api/patients", json=body or NEW)
+    response = client.post("/api/patients", json=body or NEW, headers=user(ADMIN))
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -57,12 +58,14 @@ def test_mrns_are_unique_and_duplicates_and_missing_allergy_answers_are_refused(
     first = _register(client)["patient"]["mrn"]
     second = _register(client, {**NEW, "name": "Rahul Verma", "allergies": [], "no_known_allergies": True})["patient"]["mrn"]
     assert first != second
-    assert client.post("/api/patients", json=NEW).status_code == 409
-    assert client.post("/api/patients", json={**NEW, "name": "No Answer", "allergies": []}).status_code == 422
+    with acting_as(client, ADMIN):
+        assert client.post("/api/patients", json=NEW).status_code == 409
+        assert client.post("/api/patients", json={**NEW, "name": "No Answer", "allergies": []}).status_code == 422
 
 
-def test_a_role_without_register_patient_is_refused(client):
-    assert client.post("/api/patients", json=NEW, headers=NURSE).status_code == 403
+@pytest.mark.parametrize("staff", [SENIOR, JUNIOR, NURSE_ID])
+def test_a_role_without_register_patient_is_refused(client, staff):
+    assert client.post("/api/patients", json=NEW, headers=user(staff)).status_code == 403
 
 
 def test_signed_consult_lands_on_the_new_patient_only_with_a_stored_note_document(client):
@@ -79,7 +82,7 @@ def test_signed_consult_lands_on_the_new_patient_only_with_a_stored_note_documen
     stored = client.get(f"/api/documents/{doc_id}/file", headers=_as(pid))
     assert stored.status_code == 200
     assert "text/html" in stored.headers["content-type"]
-    assert "Priya Nair" in stored.text and "OPD consultation note" in stored.text and "Signed by Dr. Meera Shah" in stored.text
+    assert "Priya Nair" in stored.text and "OPD consultation note" in stored.text and "Signed by Dr. Arjun Rao" in stored.text
     # The hospital OPD format, in its order, with the record headings filled from registration.
     order = ["Patient name", "Age and sex", "Date of admission", "Hospital number", "Department",
              "Unit and consultant", "History and physical recorded by", "Mode of admission", "Referring physician",
@@ -181,12 +184,12 @@ RX = [
 ]
 
 
-def _intake_doc(client, lines=RX, **headers):
+def _intake_doc(client, lines=RX, headers=None):
     return client.post(
         "/api/intake/document",
         files={"file": ("old-rx.pdf", text_pdf(lines), "application/pdf")},
         data={"doc_type": "prescription"},
-        headers=headers,
+        headers=headers or user(ADMIN),
     )
 
 
@@ -208,41 +211,48 @@ def test_registering_with_the_document_attaches_it_to_the_new_patient(client):
     intake_id = _intake_doc(client).json()["intake_id"]
     reg = client.post("/api/patients", json={
         "name": "Lakshmi Iyer", "age": 52, "sex": "Female", "allergies": ["Sulfa drugs"], "intake_ids": [intake_id],
-    })
+    }, headers=user(ADMIN))
     assert reg.status_code == 200, reg.text
     pid = reg.json()["patient"]["id"]
     doc_id = reg.json()["attached"][0]["document_id"]
     docs = client.get("/api/documents", headers=_as(pid)).json()["documents"]
     assert [d["id"] for d in docs] == [doc_id]
     assert docs[0]["doc_type"] == "prescription"
+    # The document waits for a doctor: the Admin who registered cannot confirm it into the record.
+    assert docs[0]["ocr_status"] != "confirmed"
+    assert client.post(f"/api/documents/{doc_id}/commit", headers={**_as(pid), **user(ADMIN)}).status_code == 403
     # Ravi does not get it, and the same intake cannot be attached twice.
     assert doc_id not in [d["id"] for d in client.get("/api/documents").json()["documents"]]
-    again = client.post("/api/patients", json={**NEW, "name": "Someone Else", "intake_ids": [intake_id]})
+    again = client.post("/api/patients", json={**NEW, "name": "Someone Else", "intake_ids": [intake_id]}, headers=user(ADMIN))
     assert again.status_code == 409
 
 
 def test_intake_needs_the_registration_permission_and_a_known_type(client):
-    assert _intake_doc(client, **NURSE).status_code == 403
-    bad = client.post("/api/intake/document", files={"file": ("x.pdf", text_pdf(RX), "application/pdf")}, data={"doc_type": "lab_report"})
+    for staff in (SENIOR, JUNIOR, NURSE_ID):
+        assert _intake_doc(client, headers=user(staff)).status_code == 403
+    bad = client.post("/api/intake/document", files={"file": ("x.pdf", text_pdf(RX), "application/pdf")}, data={"doc_type": "lab_report"},
+                      headers=user(ADMIN))
     assert bad.status_code == 422
 
 
 def test_the_document_type_is_worked_out_when_not_given(client):
-    rx = client.post("/api/intake/document", files={"file": ("scan.pdf", text_pdf(RX), "application/pdf")}).json()
-    assert rx["doc_type"] == "prescription"
-    dc = client.post("/api/intake/document", files={"file": ("old.pdf", text_pdf([
-        "DISCHARGE SUMMARY", "Name: Ramesh Kumar   Age: 61   Sex: Male", "Final diagnosis: Pneumonia",
-    ]), "application/pdf")}).json()
-    assert dc["doc_type"] == "discharge_summary"
-    assert dc["fields"]["name"]["value"] == "Ramesh Kumar" and dc["fields"]["problems"]["value"] == ["Pneumonia"]
-    assert client.post("/api/patients", json={**NEW, "intake_ids": ["itk_000000000000"]}).status_code == 404
+    with acting_as(client, ADMIN):
+        rx = client.post("/api/intake/document", files={"file": ("scan.pdf", text_pdf(RX), "application/pdf")}).json()
+        assert rx["doc_type"] == "prescription"
+        dc = client.post("/api/intake/document", files={"file": ("old.pdf", text_pdf([
+            "DISCHARGE SUMMARY", "Name: Ramesh Kumar   Age: 61   Sex: Male", "Final diagnosis: Pneumonia",
+        ]), "application/pdf")}).json()
+        assert dc["doc_type"] == "discharge_summary"
+        assert dc["fields"]["name"]["value"] == "Ramesh Kumar" and dc["fields"]["problems"]["value"] == ["Pneumonia"]
+        assert client.post("/api/patients", json={**NEW, "intake_ids": ["itk_000000000000"]}).status_code == 404
 
 
 def test_intake_recording_is_sorted_into_sections_and_becomes_an_opd_draft_after_registration(client, monkeypatch):
+    client.headers["X-User-Id"] = ADMIN  # recording at registration is Admin work
     fake = FakeMediBytesHTTP().install(monkeypatch)
-    refused = client.post("/api/intake/audio", files={"file": ("visit.webm", b"abc", "audio/webm")})
+    refused = client.post("/api/intake/audio", files={"file": ("visit.webm", WEBM_AUDIO, "audio/webm")})
     assert refused.status_code == 403  # consent first
-    sent = client.post("/api/intake/audio", files={"file": ("visit.webm", b"abc", "audio/webm")}, data={"consent": "true"})
+    sent = client.post("/api/intake/audio", files={"file": ("visit.webm", WEBM_AUDIO, "audio/webm")}, data={"consent": "true"})
     assert sent.status_code == 200, sent.text
     intake_id = sent.json()["intake_id"]
     # Registering before the recording is read is refused.
@@ -269,7 +279,8 @@ def test_intake_recording_is_sorted_into_sections_and_becomes_an_opd_draft_after
     assert drafts[0]["content"]["needs_review"] == status["needs_review"]
     types = {e["type"] for e in _timeline(client, pid)}
     assert {"registration", "consent"} <= types and "consult_note" not in types
-    signed = client.post(f"/api/drafts/{drafts[0]['id']}/approve", json={}, headers=_as(pid))
+    # Signing the OPD note stays with the senior doctor.
+    signed = client.post(f"/api/drafts/{drafts[0]['id']}/approve", json={}, headers={**_as(pid), **user(SENIOR)})
     assert signed.status_code == 200, signed.text
     assert signed.json()["event"]["document_id"]
 
@@ -277,6 +288,7 @@ def test_intake_recording_is_sorted_into_sections_and_becomes_an_opd_draft_after
 def test_an_intake_recording_keeps_patient_keys_real_in_the_clinical_schema(client, monkeypatch):
     """Before registration the job has no patient: patient_id NULL and an intake_captures row, never a
     placeholder id the patients foreign key would refuse. Removing the patient removes both."""
+    client.headers["X-User-Id"] = ADMIN  # recording at registration is Admin work
     from sqlalchemy import text
 
     from app.config import settings
@@ -286,7 +298,7 @@ def test_an_intake_recording_keeps_patient_keys_real_in_the_clinical_schema(clie
     if not settings.clinical_pg_schema:
         pytest.skip("clinical PostgreSQL schema only")
     fake = FakeMediBytesHTTP().install(monkeypatch)
-    sent = client.post("/api/intake/audio", files={"file": ("visit.webm", b"abc", "audio/webm")}, data={"consent": "true"})
+    sent = client.post("/api/intake/audio", files={"file": ("visit.webm", WEBM_AUDIO, "audio/webm")}, data={"consent": "true"})
     assert sent.status_code == 200, sent.text
     intake_id = sent.json()["intake_id"]
     fake.set_success(next(iter(fake.jobs)), "My name is Arjun Menon. I am 45 years old. Cough for two weeks.")

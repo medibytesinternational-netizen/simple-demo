@@ -24,7 +24,7 @@
 .pg-patients .pt-panel { padding: 0; overflow: hidden; }
 .pg-patients .pt-panel .toolbar { padding: 14px 18px; border-bottom: 1px solid var(--border); }
 .pg-patients .pt-panel .search-input input, .pg-patients .pt-panel .toolbar .btn, .pg-patients .pt-panel .segmented { border-radius: 999px; }
-.pg-patients .pt-panel table th, .pg-patients .pt-panel table th button { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.pg-patients .pt-panel table th, .pg-patients .pt-panel table th button { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
 .pg-patients .pt-panel table td { padding-top: 11px; padding-bottom: 11px; }
 .pg-patients .pt-panel tbody tr { transition: background var(--dur-1) var(--ease-out); }
 .pg-patients .pt-panel tbody tr:hover { background: var(--surface-2); }

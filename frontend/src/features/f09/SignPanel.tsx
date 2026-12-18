@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { get, post } from "../../api";
-import { useCan } from "../../session";
+import { onlyHolderCan, useCan } from "../../session";
+import { CharCounter, WhoNote } from "../../components/ux";
 import { Banner, Field, Panel } from "../../components/ui";
 import type { Draft, Meta } from "../../types";
 import type { Readiness } from "./types";
@@ -10,7 +11,7 @@ import { MIN_REASON, reasonOk, warningCount } from "./types";
 /** Approve (with a reason when there are open alerts or tasks) or reject a discharge summary draft. */
 export function SignPanel({ draft, readiness }: { draft: Draft; readiness: Readiness | undefined }) {
   const queryClient = useQueryClient();
-  const canApprove = useCan("approve_draft");
+  const canApprove = useCan("sign_discharge");
   const meta = useQuery<Meta>({ queryKey: ["meta"], queryFn: () => get<Meta>("/meta") });
   const [reason, setReason] = useState("");
   const [rejecting, setRejecting] = useState(false);
@@ -22,8 +23,8 @@ export function SignPanel({ draft, readiness }: { draft: Draft; readiness: Readi
 
   const approve = useMutation({
     mutationFn: () =>
+      // The server records the signer as the acting user and the time from its own clock.
       post<any>(`/drafts/${draft.id}/approve`, {
-        approved_by: meta.data?.user.name || "Dr. Meera Shah",
         ...(needsReason ? { override: { reason: reason.trim() } } : {}),
       }),
     onSuccess: () => {
@@ -44,7 +45,19 @@ export function SignPanel({ draft, readiness }: { draft: Draft; readiness: Readi
     onError: (err: any) => setError(String(err?.message || err)),
   });
 
-  if (draft.status === "approved" || draft.status === "rejected") return null;
+  // Only the senior doctor signs the discharge; other roles see the summary without a Sign button.
+  // UX-29: a role that cannot sign is told who does, instead of seeing nothing (only once the role is known).
+  const closed = draft.status === "approved" || draft.status === "rejected";
+  if (!canApprove || draft.status === "approved" || draft.status === "rejected") {
+    return !canApprove && !closed && meta.data ? <WhoNote>{onlyHolderCan("sign_discharge", "sign this discharge summary")}</WhoNote> : null;
+  }
+
+  // UX-25: the same conditions that disable Approve, said in words.
+  const whyDisabled = blocked
+    ? "Approve is unavailable: required documentation is missing."
+    : needsReason && !reasonOk(reason)
+      ? `Approve is unavailable until the reason has at least ${MIN_REASON} characters.`
+      : "";
 
   return (
     <Panel
@@ -65,9 +78,10 @@ export function SignPanel({ draft, readiness }: { draft: Draft; readiness: Readi
               id="discharge-override-reason"
               className="input"
               value={reason}
-              placeholder={`At least ${MIN_REASON} characters`}
+              aria-describedby="discharge-override-count"
               onChange={(event) => setReason(event.target.value)}
             />
+            <CharCounter id="discharge-override-count" value={reason} min={MIN_REASON} />
           </Field>
         ) : null}
         {error ? <Banner tone="warning" role="alert">{error}</Banner> : null}
@@ -84,6 +98,7 @@ export function SignPanel({ draft, readiness }: { draft: Draft; readiness: Readi
             Reject
           </button>
         </div>
+        {whyDisabled ? <p className="why-disabled" role="status">{whyDisabled}</p> : null}
         {rejecting ? (
           <div className="form-row">
             <Field label="Why reject this summary?" htmlFor="discharge-reject-reason">
@@ -91,9 +106,10 @@ export function SignPanel({ draft, readiness }: { draft: Draft; readiness: Readi
                 id="discharge-reject-reason"
                 className="input"
                 value={rejectReason}
-                placeholder={`At least ${MIN_REASON} characters`}
+                aria-describedby="discharge-reject-count"
                 onChange={(event) => setRejectReason(event.target.value)}
               />
+              <CharCounter id="discharge-reject-count" value={rejectReason} min={MIN_REASON} />
             </Field>
             <button
               className="btn btn-danger btn-sm"

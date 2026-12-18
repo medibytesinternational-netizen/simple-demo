@@ -4,11 +4,12 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..repositories.work_items import AlertRepository
+
 from ..services.identity import require
-from ..services.identity import acting_name
+from ..services.identity import acting_name, can
 from ..db import get_db, utcnow
 from ..models import (
     Alert,
@@ -18,7 +19,9 @@ from ..services.timeline import (
     add_audit,
 )
 from .common import (
+    _patient_encounter,
     _state,
+    owned_record,
 )
 
 router = APIRouter()
@@ -39,13 +42,9 @@ class AlertDismissRequest(BaseModel):
 # --------------------------------------------------------------------------
 @router.get("/alerts")
 def alerts(encounter_id: str | None = None, db: Session = Depends(get_db)):
-    stmt = select(Alert).order_by(Alert.created_at.desc())
-    if encounter_id:
-        stmt = stmt.where(Alert.encounter_id == encounter_id)
-    else:
-        _, current, _ = _state(db)
-        stmt = stmt.where(Alert.encounter_id == current.id)
-    rows = list(db.scalars(stmt))
+    # A named consultation must be the open patient's (404 otherwise), as when none is named.
+    _, encounter = _patient_encounter(db, encounter_id)
+    rows = AlertRepository(db).for_encounter(encounter.id)
     return {
         "alerts": [
             {
@@ -74,7 +73,7 @@ def alerts(encounter_id: str | None = None, db: Session = Depends(get_db)):
 @router.get("/alerts/quality")
 def alert_quality(db: Session = Depends(get_db)):
     """How often each rule's alerts are useful, from clinician dismissals. Hospital-wide, all patients."""
-    rows = list(db.scalars(select(Alert)))
+    rows = AlertRepository(db).all()
     rules = []
     sample = 0
     for rule_id in RULE_IDS:
@@ -110,9 +109,9 @@ def evaluate_alerts(db: Session = Depends(get_db)):
 
 @router.post("/alerts/{alert_id}/acknowledge", dependencies=[Depends(require("acknowledge_alert"))])
 def acknowledge_alert(alert_id: str, db: Session = Depends(get_db)):
-    alert = db.get(Alert, alert_id)
-    if not alert:
-        raise HTTPException(404, "Alert not found")
+    alert = owned_record(db, Alert, alert_id, "Alert")
+    if alert.severity == "critical" and not can("acknowledge_critical_alert"):
+        raise HTTPException(403, f"{acting_name()} may not acknowledge a critical alert; a senior doctor must")
     alert.status = "acknowledged"
     alert.acknowledged_by = acting_name()
     alert.resolved_at = utcnow()
@@ -130,9 +129,7 @@ def acknowledge_alert(alert_id: str, db: Session = Depends(get_db)):
 
 @router.post("/alerts/{alert_id}/dismiss", dependencies=[Depends(require("dismiss_alert"))])
 def dismiss_alert(alert_id: str, body: AlertDismissRequest, db: Session = Depends(get_db)):
-    alert = db.get(Alert, alert_id)
-    if not alert:
-        raise HTTPException(404, "Alert not found")
+    alert = owned_record(db, Alert, alert_id, "Alert")
     alert.status = "dismissed"
     alert.dismissed_by = acting_name()
     alert.dismissal_reason = body.reason.strip()

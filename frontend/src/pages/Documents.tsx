@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import { get, post } from "../api";
+import { apiObjectUrl, get, post } from "../api";
+import { DEMO_MODE } from "../demo/config";
 import { formatHospitalDate, formatHospitalDateTime } from "../dates";
 import type { DocumentRequest, DocumentSummary, Draft, InvestigationRequest } from "../types";
 import { DraftReview } from "../components/DraftReview";
@@ -19,6 +20,7 @@ import {
   type UploadResult,
 } from "../features/f08/types";
 import { PageHeader } from "../components/PageHeader";
+import { RefreshBar } from "../components/RefreshBar";
 import { Icon } from "../components/icons";
 import {
   Banner,
@@ -44,6 +46,32 @@ const DOC_ICON: Record<string, string> = {
 };
 
 /** Same status colours as before: amber needs a person, green is saved, the rest neutral. */
+/** A stored file as a local URL: an <img> or <iframe> cannot send the session headers the server needs. */
+function useApiFileUrl(url: string | undefined): string | undefined {
+  const [local, setLocal] = useState<string>();
+  useEffect(() => {
+    if (!url || DEMO_MODE) {
+      setLocal(url);
+      return;
+    }
+    let cancelled = false;
+    let objectUrl: string | undefined;
+    setLocal(undefined);
+    apiObjectUrl(url).then(
+      (made) => {
+        if (cancelled) URL.revokeObjectURL(made);
+        else { objectUrl = made; setLocal(made); }
+      },
+      () => { if (!cancelled) setLocal(undefined); },
+    );
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [url]);
+  return local;
+}
+
 function statusTone(status: string): Tone {
   return status === "needs_confirmation" ? "warning" : status === "confirmed" ? "success" : "neutral";
 }
@@ -60,6 +88,9 @@ export function DocumentsPage() {
   const [docType, setDocType] = useState<DocType>("lab_report");
   const canUpload = useCan("upload_document");
   const canConfirm = useCan("confirm_document");
+  const canDraft = useCan("clinical_draft");
+  const canSend = useCan("send_request");
+  const canRecordsRequest = useCan("records_request");
 
   const documents = useQuery<{ documents: DocumentSummary[] }>({
     queryKey: ["documents"],
@@ -178,6 +209,7 @@ export function DocumentsPage() {
   const latestRequest = drafts.data?.drafts?.[0];
   const confirmedDocs = documents.data?.documents.filter((item) => ["confirmed", "reviewed"].includes(item.ocr_status)) || [];
   const loadedFields = document.data?.extracted?.fields || [];
+  const scanUrl = useApiFileUrl(document.data?.image_url);
   const confidentCount = loadedFields.filter((field) => field.confidence >= 0.8).length;
   const reqRows = investigations.data?.requests || [];
   const tabItems = [
@@ -214,7 +246,7 @@ export function DocumentsPage() {
               <DocTypeSelect value={docType} onChange={setDocType} />
               <span className="toolbar-spacer" />
               <label
-                className="btn btn-primary btn-sm doc-upload"
+                className="btn btn-primary btn-sm doc-upload" data-quick="upload"
                 style={canUpload ? undefined : { opacity: 0.5, pointerEvents: "none" }}
                 title={canUpload ? undefined : "Your role cannot upload documents."}
                 aria-busy={upload.isPending || undefined}
@@ -223,7 +255,7 @@ export function DocumentsPage() {
                 Upload report
                 <input
                   type="file"
-                  accept="image/*,application/pdf"
+                  accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
                   className="sr-only"
                   disabled={!canUpload}
                   onChange={(event) => {
@@ -241,6 +273,7 @@ export function DocumentsPage() {
                   <Skeleton variant="rows" count={1} />
                 </>
               ) : null}
+              <RefreshBar updatedAt={documents.dataUpdatedAt} fetching={documents.isFetching} onRefresh={() => void documents.refetch()} />
               {documents.isLoading ? (
                 <Skeleton variant="rows" count={4} />
               ) : documents.data?.documents.length ? (
@@ -282,9 +315,9 @@ export function DocumentsPage() {
             >
               <div className="scan-frame">
                 {document.data.mime === "application/pdf" ? (
-                  <iframe src={document.data.image_url} title="Original PDF report" className="doc-pdf" />
+                  <iframe src={scanUrl} title="Original PDF report" className="doc-pdf" />
                 ) : (
-                  <img src={document.data.image_url} alt="Scanned source document" />
+                  scanUrl ? <img src={scanUrl} alt="Scanned source document" /> : null
                 )}
               </div>
             </Panel>
@@ -317,6 +350,9 @@ export function DocumentsPage() {
                       tone={confidentCount === loadedFields.length ? "success" : "warning"}
                     />
                   ) : null}
+                  {document.data.extracted?.warnings?.map((warning) => (
+                    <Banner tone="warning" key={warning}>{warning}</Banner>
+                  ))}
                   {document.data.ocr_status === "needs_manual_entry" ? (
                     <Banner tone="warning">
                       No text could be read from this file. Nothing was filled in. Read the original beside this panel and type the values below.
@@ -420,14 +456,16 @@ export function DocumentsPage() {
             <Toolbar label="Requisition actions">
               <span className="small muted">{reqRows.length} requests</span>
               <span className="toolbar-spacer" />
-              <button
-                className="btn btn-primary btn-sm"
-                onClick={() => generateInvestigation.mutate()}
-                disabled={generateInvestigation.isPending}
-                aria-busy={generateInvestigation.isPending || undefined}
-              >
-                {generateInvestigation.isPending ? <><span className="spinner" /> Drafting…</> : <><Icon name="plus" size={15} /> Draft requisition</>}
-              </button>
+              {canDraft ? (
+                <button
+                  className="btn btn-primary btn-sm"
+                  onClick={() => generateInvestigation.mutate()}
+                  disabled={generateInvestigation.isPending}
+                  aria-busy={generateInvestigation.isPending || undefined}
+                >
+                  {generateInvestigation.isPending ? <><span className="spinner" /> Drafting…</> : <><Icon name="plus" size={15} /> Draft requisition</>}
+                </button>
+              ) : null}
             </Toolbar>
             <DataTable<InvestigationRequest>
               caption="Investigation requests"
@@ -484,11 +522,11 @@ export function DocumentsPage() {
                   header: "Action",
                   align: "right",
                   cell: (request) =>
-                    request.status !== "exported" ? (
+                    request.status !== "exported" ? (canSend ? (
                       <button className="btn btn-sm" onClick={() => exportInvestigation.mutate(request.id)} disabled={exportInvestigation.isPending}>
                         {request.status === "requested" ? "Send request" : "Mark exported"}
                       </button>
-                    ) : <span className="small muted">Export complete</span>,
+                    ) : null) : <span className="small muted">Export complete</span>,
                 },
               ]}
             />
@@ -511,14 +549,16 @@ export function DocumentsPage() {
             <Toolbar label="Follow-up actions">
               <span className="small muted">{requests.data?.requests.length || 0} requests</span>
               <span className="toolbar-spacer" />
-              <button
-                className="btn btn-primary btn-sm"
-                onClick={() => generateRequest.mutate()}
-                disabled={generateRequest.isPending}
-                aria-busy={generateRequest.isPending || undefined}
-              >
-                {generateRequest.isPending ? <><span className="spinner" /> Drafting…</> : <><Icon name="plus" size={15} /> Create follow-up request</>}
-              </button>
+              {canRecordsRequest ? (
+                <button
+                  className="btn btn-primary btn-sm"
+                  onClick={() => generateRequest.mutate()}
+                  disabled={generateRequest.isPending}
+                  aria-busy={generateRequest.isPending || undefined}
+                >
+                  {generateRequest.isPending ? <><span className="spinner" /> Drafting…</> : <><Icon name="plus" size={15} /> Create follow-up request</>}
+                </button>
+              ) : null}
             </Toolbar>
             <DataTable<DocumentRequest>
               caption="Records follow-up requests"
@@ -566,10 +606,10 @@ export function DocumentsPage() {
                   align: "right",
                   cell: (request) => (
                     <div className="doc-row-actions">
-                      {["approved", "overdue"].includes(request.status) ? (
+                      {canRecordsRequest && ["approved", "overdue"].includes(request.status) ? (
                         <button className="btn btn-sm" onClick={() => exportRequest.mutate(request.id)}>Mark exported</button>
                       ) : null}
-                      {request.status !== "matched" ? (
+                      {canRecordsRequest && request.status !== "matched" ? (
                         <>
                           <select
                             className="select select-sm doc-match-select"

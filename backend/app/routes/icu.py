@@ -4,12 +4,13 @@ from datetime import datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..dates import parse_hospital_datetime
-from ..models import Encounter
+from ..models import Encounter, TimelineEvent
 from ..services.cached.f07_icu import (
     ALL_CATEGORIES,
     assemble_entries,
@@ -40,13 +41,21 @@ Chart = Literal["icu", "ward"]
 
 
 class ReadingRequest(BaseModel):
-    category: str
-    label: str
+    category: str = Field(max_length=50)
+    label: str = Field(max_length=200)
     value: str | int | float
-    unit: str = ""
-    device: str = ""
-    recorded_at: str
-    encounter_id: str | None = None
+    unit: str = Field(default="", max_length=50)
+    device: str = Field(default="", max_length=100)
+    recorded_at: str = Field(max_length=64)
+    encounter_id: str | None = Field(default=None, max_length=100)
+
+    @field_validator("value")
+    @classmethod
+    def _short_value(cls, value):
+        # A long digit string would otherwise slip in as an int, past the string limit.
+        if len(str(value)) > 500:
+            raise ValueError("value is too long")
+        return value
 
 
 def _resolve_encounter(db: Session, encounter_id: str | None, default_icu: bool) -> Encounter:
@@ -65,7 +74,7 @@ def _resolve_encounter(db: Session, encounter_id: str | None, default_icu: bool)
 
 
 def _sheet(db: Session, encounter: Encounter, chart: str | None) -> dict[str, Any]:
-    events = list_events(db, encounter.patient_id, encounter.id, limit=1000)
+    events = list_events(db, encounter.patient_id, encounter.id, device_limit=1000)
     entries = assemble_entries(events, encounter.ward, chart)
     return {
         "chart": chart,
@@ -143,11 +152,18 @@ def record_reading(body: ReadingRequest, db: Session = Depends(get_db)):
     recorded_text = recorded.isoformat()
     device = body.device.strip()
 
-    for event in list_events(db, encounter.patient_id, encounter.id, limit=1000):
+    # A reading is stored at the time it was taken, so look only at readings of that moment, however old.
+    same_moment = select(TimelineEvent).where(
+        TimelineEvent.patient_id == encounter.patient_id,
+        TimelineEvent.encounter_id == encounter.id,
+        TimelineEvent.type == "device_reading",
+        TimelineEvent.occurred_at == recorded,
+        TimelineEvent.status.in_(["approved", "superseded"]),
+    )
+    for event in db.scalars(same_moment):
         payload = event.payload or {}
         if (
-            event.type == "device_reading"
-            and payload.get("device", "") == device
+            payload.get("device", "") == device
             and payload.get("label") == label
             and payload.get("recorded_at") == recorded_text
         ):

@@ -7,18 +7,20 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
-from ..services import credits, file_store
+from ..errors import UserFacingError
+from ..services import credits, file_store, uploads
 from ..services.identity import acting_name, current_patient_id, require
 from ..db import get_db, utcnow
 from ..models import (
     Document,
     TimelineEvent,
 )
+from ..services.lab_values import lab_flag
 from ..services.note_document import GENERATED_KIND
 from ..services.ocr import DOC_TYPES, new_document, run_ocr, sample_svg
 from ..services.rules import evaluate_rules
@@ -50,11 +52,11 @@ CREDIT_OPERATION = {
 
 
 class ManualFieldRequest(BaseModel):
-    name: str
-    value: str
-    unit: str = ""
-    reference_range: str = ""
-    collected_at: str = ""
+    name: str = Field(max_length=200)
+    value: str = Field(max_length=5000)
+    unit: str = Field(default="", max_length=50)
+    reference_range: str = Field(default="", max_length=200)
+    collected_at: str = Field(default="", max_length=64)
 
 
 def _get_document(db: Session, document_id: str) -> Document:
@@ -65,22 +67,8 @@ def _get_document(db: Session, document_id: str) -> Document:
 
 
 def _lab_flag(value: Any, reference: str) -> str:
-    """high / low / normal from a range like '0.7 - 1.3', '> 90' or '< 5'; unknown when it cannot be told."""
-    try:
-        numeric = float(str(value).lstrip("<>").strip())
-    except (TypeError, ValueError):
-        return "unknown"
-    text = reference.strip()
-    numbers = [float(n) for n in re.findall(r"\d+(?:\.\d+)?", text)]
-    if len(numbers) >= 2:
-        low, high = numbers[0], numbers[1]
-        return "low" if numeric < low else "high" if numeric > high else "normal"
-    if len(numbers) == 1:
-        if text.startswith(">"):
-            return "normal" if numeric > numbers[0] else "low"
-        if text.startswith("<"):
-            return "normal" if numeric < numbers[0] else "high"
-    return "unknown"
+    """high / low / normal from a range like '0.7 - 1.3', '> 90' or '< 5'; unknown when it cannot be told (AUD-10)."""
+    return lab_flag(value, reference)
 
 
 # --------------------------------------------------------------------------
@@ -108,7 +96,7 @@ def documents_list(encounter_id: str | None = None, include_generated: bool = Fa
 
 
 @router.post("/documents/upload", dependencies=[Depends(require("upload_document"))])
-async def document_upload(
+def document_upload(
     file: UploadFile = File(...),
     doc_type: str = Form("lab_report"),
     db: Session = Depends(get_db),
@@ -116,19 +104,21 @@ async def document_upload(
     if doc_type not in DOC_TYPES:
         raise HTTPException(400, f"Document type must be one of: {', '.join(DOC_TYPES)}")
     patient, encounter, _ = _state(db)
-    contents = await file.read()
+    contents = file.file.read(12 * 1024 * 1024 + 1)
     if len(contents) > 12 * 1024 * 1024:
         raise HTTPException(400, "File too large (max 12 MB)")
+    # PDF, JPEG, PNG or WEBP by name and by content; the stored type is the one read from the bytes.
+    mime = uploads.document_type(file.filename, contents)
     credits.charge(db, CREDIT_OPERATION[doc_type], feature="F8")
     safe = re.sub(r"[^A-Za-z0-9_.-]", "_", file.filename or "upload.png")
-    key = file_store.put(db, f"{uuid.uuid4().hex[:10]}_{safe}", contents, file.content_type)
+    key = file_store.put(db, f"{uuid.uuid4().hex[:10]}_{safe}", contents, mime)
     document = new_document(
         db,
         patient_id=patient.id,
         encounter_id=encounter.id,
         filename=safe,
         path=key,
-        mime=file.content_type or "image/png",
+        mime=mime,
         image_kind="file",
         doc_type=doc_type,
     )
@@ -193,7 +183,15 @@ def document_image(document_id: str, db: Session = Depends(get_db)):
     data = file_store.get(db, document.path)
     if data is None:
         raise HTTPException(404, "Stored image missing")
-    return Response(data, media_type=document.mime or "application/octet-stream")
+    # The app's own pages (signed notes, reports) and allowed upload types open in the browser.
+    # Anything else, such as a file stored before uploads were checked, is only ever a download.
+    if document.image_kind == GENERATED_KIND or document.mime in uploads.DOCUMENT_TYPES:
+        return Response(data, media_type=document.mime or "application/octet-stream")
+    return Response(
+        data,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": 'attachment; filename="document"'},
+    )
 
 
 @router.get("/documents/{document_id}/file")
@@ -205,10 +203,13 @@ def document_file(document_id: str, db: Session = Depends(get_db)):
 @router.post("/documents/{document_id}/confirm-field", dependencies=[Depends(require("confirm_document"))])
 def document_confirm_field(document_id: str, body: ConfirmFieldRequest, db: Session = Depends(get_db)):
     document = _get_document(db, document_id)
+    if document.ocr_status == "confirmed":
+        raise HTTPException(409, "This document is already on the timeline")
     extracted = document.extracted or {}
     fields = extracted.get("fields", [])
     if body.index < 0 or body.index >= len(fields):
         raise HTTPException(400, "Field index out of range")
+    before = {"field": fields[body.index].get("name"), "value": fields[body.index].get("value")}
     if body.value is not None:
         fields[body.index]["value"] = body.value
     fields[body.index]["confidence"] = 1.0
@@ -224,6 +225,8 @@ def document_confirm_field(document_id: str, body: ConfirmFieldRequest, db: Sess
         document.id,
         document.patient_id,
         actor_name=acting_name(),
+        # The value as read, so a correction can be told apart from a confirmation (MediBytes Performance).
+        before=before,
         after={"field": fields[body.index].get("name"), "value": fields[body.index].get("value")},
     )
     db.commit()
@@ -283,10 +286,10 @@ def _commit_document(db: Session, document: Document, actor: str, *, auto: bool 
         raise HTTPException(409, "This document is already on the timeline")
     fields = (document.extracted or {}).get("fields", [])
     if not fields:
-        raise ValueError("Nothing to commit. Type the values from the original first.")
+        raise UserFacingError("Nothing to commit. Type the values from the original first.")
     pending = [field for field in fields if float(field.get("confidence", 1)) < 0.8]
     if pending:
-        raise ValueError(
+        raise UserFacingError(
             "Confirm low-confidence fields before committing: "
             + ", ".join(str(field.get("name")) for field in pending)
         )

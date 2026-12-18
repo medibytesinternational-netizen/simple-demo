@@ -174,16 +174,19 @@ SET app.tenant_id = 'other_hospital';
 SELECT pg_temp.expect('another tenant sees 0 events, 0 facts, 0 rule results',
   (SELECT count(*) FROM timeline_events) = 0 AND (SELECT count(*) FROM medication_facts) = 0
   AND (SELECT count(*) FROM rule_results) = 0);
+SELECT pg_temp.expect('another tenant sees none of the hospitals in tenants', (SELECT count(*) FROM tenants) = 0);
 RESET app.tenant_id;
-SELECT pg_temp.expect('no tenant set sees nothing', (SELECT count(*) FROM patients) = 0);
+SELECT pg_temp.expect('no tenant set sees nothing', (SELECT count(*) FROM patients) = 0 AND (SELECT count(*) FROM tenants) = 0);
 SET app.tenant_id = 'demo_hospital';
 SELECT pg_temp.expect('the owning tenant sees all its rows (37 seeded events + 1 migrated patient-list event)',
   (SELECT count(*) FROM timeline_events) = 38 AND (SELECT count(*) FROM tasks) = 4 AND (SELECT count(*) FROM tariff_items) = 11);
+SELECT pg_temp.expect('...and sees only its own row in tenants', (SELECT count(*) FROM tenants) = 1 AND (SELECT id FROM tenants) = 'demo_hospital');
 RESET ROLE;
-SELECT pg_temp.expect('row-level security is enabled and forced on every table that has tenant_id',
+SELECT pg_temp.expect('row-level security is enabled and forced on every table that has tenant_id, and on tenants',
   NOT EXISTS (SELECT 1 FROM information_schema.columns c JOIN pg_class k ON k.relname = c.table_name AND k.relkind = 'r'
               WHERE c.table_schema = 'public' AND c.column_name = 'tenant_id'
-                AND NOT (k.relrowsecurity AND k.relforcerowsecurity)));
+                AND NOT (k.relrowsecurity AND k.relforcerowsecurity))
+  AND (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class WHERE relname = 'tenants' AND relkind = 'r'));
 
 \echo '── operational tables'
 DO $$
@@ -199,6 +202,42 @@ EXCEPTION WHEN raise_exception THEN
   IF SQLERRM <> 'rollback' THEN RAISE; END IF;                -- undo the environment change
 END $$;
 SELECT 'PASS  audit entries are append-only in a production tenant, deletable in a demo tenant';
+-- Phase 5: UPDATE and TRUNCATE are refused always; DELETE only when the tenant is explicitly demo.
+DO $$
+BEGIN
+  BEGIN
+    UPDATE audit_entries SET actor_name = 'changed' WHERE tenant_id = 'demo_hospital';
+    RAISE EXCEPTION 'FAIL: an audit entry was updated';
+  EXCEPTION WHEN integrity_constraint_violation THEN NULL;
+  END;
+  BEGIN
+    TRUNCATE audit_entries;
+    RAISE EXCEPTION 'FAIL: audit entries were truncated';
+  EXCEPTION WHEN integrity_constraint_violation THEN NULL;
+  END;
+END $$;
+SELECT 'PASS  audit entries cannot be updated or truncated, even in a demo tenant';
+DO $$
+DECLARE c text;
+BEGIN
+  ALTER TABLE tenants ALTER COLUMN environment DROP NOT NULL;
+  FOR c IN SELECT conname FROM pg_constraint WHERE conrelid = 'tenants'::regclass AND contype = 'c' LOOP
+    EXECUTE format('ALTER TABLE tenants DROP CONSTRAINT %I', c);
+  END LOOP;
+  UPDATE tenants SET environment = NULL WHERE id = 'demo_hospital';
+  BEGIN
+    DELETE FROM audit_entries WHERE tenant_id = 'demo_hospital';
+    RAISE EXCEPTION 'FAIL: audit entries were deleted with no environment on the tenant';
+  EXCEPTION WHEN integrity_constraint_violation THEN NULL;   -- refused: no environment fails closed
+  END;
+  RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'rollback';
+EXCEPTION WHEN raise_exception THEN
+  IF SQLERRM <> 'rollback' THEN RAISE; END IF;
+END $$;
+SELECT 'PASS  audit entries cannot be deleted when the tenant has no explicit demo environment';
+SELECT pg_temp.expect('the audit hash-chain columns and the sequence index exist',
+  (SELECT count(*) FROM information_schema.columns WHERE table_name = 'audit_entries' AND column_name IN ('seq', 'prev_hash', 'row_hash')) = 3
+  AND EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'ux_audit_seq'));
 SELECT pg_temp.expect('the demo tenant is still demo after that check', (SELECT environment FROM tenants WHERE id = 'demo_hospital') = 'demo');
 SELECT pg_temp.expect('an audio capture without consent is refused',
   NOT pg_temp.accepts($q$INSERT INTO intake_captures (tenant_id, id, kind) VALUES ('demo_hospital', 'itk_0123456789ab', 'audio')$q$));

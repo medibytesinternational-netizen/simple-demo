@@ -1,3 +1,4 @@
+import { CopyId } from "../../components/ux";
 import { useState } from "react";
 import { DraftReview } from "../../components/DraftReview";
 import { EvidenceChip } from "../../components/Evidence";
@@ -415,7 +416,7 @@ export function ClaimReviewView({
                 {data.reviews.slice(0, 4).map((review) => (
                   <div className="check-row" key={review.id}>
                     <span className="check-label">
-                      <span className="mono small">{review.id}</span>
+                      <CopyId value={review.id} />
                       {review.prepared_at ? <span className="small muted cr-when"> · {new Date(review.prepared_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}</span> : null}
                     </span>
                     <Pill tone={review.status === "review_ready" ? "success" : "warning"}>{statusLabel(review.status)}</Pill>

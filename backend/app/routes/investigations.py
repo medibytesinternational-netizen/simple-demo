@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..errors import UserFacingError
 from ..db import get_db, utcnow
 from ..models import (
     InvestigationRequest,
@@ -25,7 +26,9 @@ from ..services.timeline import (
 )
 from .common import (
     _investigation_dict,
+    _patient_encounter,
     _state,
+    owned_record,
 )
 
 router = APIRouter()
@@ -41,12 +44,13 @@ class InvestigationGenerateRequest(BaseModel):
 # --------------------------------------------------------------------------
 @router.get("/investigation-requests")
 def investigation_requests(encounter_id: str | None = None, db: Session = Depends(get_db)):
-    stmt = select(InvestigationRequest).order_by(InvestigationRequest.created_at.desc())
-    if encounter_id:
-        stmt = stmt.where(InvestigationRequest.encounter_id == encounter_id)
-    else:
-        _, current, _ = _state(db)
-        stmt = stmt.where(InvestigationRequest.encounter_id == current.id)
+    # A named consultation must be the open patient's (404 otherwise), as when none is named.
+    _, encounter = _patient_encounter(db, encounter_id)
+    stmt = (
+        select(InvestigationRequest)
+        .where(InvestigationRequest.encounter_id == encounter.id)
+        .order_by(InvestigationRequest.created_at.desc())
+    )
     rows = list(db.scalars(stmt))
     return {"requests": [_investigation_dict(request) for request in rows]}
 
@@ -62,7 +66,7 @@ def generate_investigation_request(
     context = build_context(db, patient, encounter, state, "F10")
     try:
         study, request_type = resolve_study(context, body.study, body.request_type)
-    except ValueError as exc:
+    except UserFacingError as exc:
         raise HTTPException(422, str(exc)) from exc
     context["requested_study"] = study
     context["requested_type"] = request_type
@@ -77,9 +81,7 @@ def generate_investigation_request(
 
 @router.post("/investigation-requests/{request_id}/export", dependencies=[Depends(require("send_request"))])
 def export_investigation_request(request_id: str, db: Session = Depends(get_db)):
-    request = db.get(InvestigationRequest, request_id)
-    if not request:
-        raise HTTPException(404, "Investigation request not found")
+    request = owned_record(db, InvestigationRequest, request_id, "Investigation request")
     if request.status == "exported":
         raise HTTPException(409, "This request has already been exported")
     if request.status not in ("approved", "requested"):

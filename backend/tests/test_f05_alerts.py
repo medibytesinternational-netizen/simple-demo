@@ -11,9 +11,9 @@ import pytest
 from app.db import SessionLocal
 from app.models import Alert, AuditEntry, Patient
 
-from .helpers import generate_note, inject_event, inject_lab
+from .helpers import SYSTEM, generate_note, inject_event, inject_lab
 
-DOCTOR = {"X-User-Id": "u_meera"}
+# Running the rules by hand is the hospital system link's job (run_rules); people get them automatically.
 DISMISS = {"category": "known_and_accepted", "reason": "Reviewed and accepted by the team"}
 
 
@@ -77,11 +77,11 @@ def test_alert_keys_are_stable_and_name_the_problem(client):
 
 
 def test_one_open_alert_per_problem_after_two_evaluations(client):
-    client.post("/api/alerts/evaluate")
+    client.post("/api/alerts/evaluate", headers=SYSTEM)
     first = _rows()
     created_before = _audits("alert_created")
     updated_before = _audits("alert_updated")
-    assert client.post("/api/alerts/evaluate").json()["created"] == []
+    assert client.post("/api/alerts/evaluate", headers=SYSTEM).json()["created"] == []
     second = _rows()
     assert second == first
     assert _audits("alert_created") == created_before
@@ -92,7 +92,7 @@ def test_one_open_alert_per_problem_after_two_evaluations(client):
 def test_new_result_updates_the_open_alert_in_place_and_audits_the_change(client):
     before = _rows()["rule:R1:metformin"]
     lab_id = inject_lab("eGFR", "15", "mL/min/1.73m²", "> 90", "low", datetime(2026, 10, 20, 11, 0))
-    created = client.post("/api/alerts/evaluate").json()["created"]
+    created = client.post("/api/alerts/evaluate", headers=SYSTEM).json()["created"]
     assert [a for a in created if a["rule_id"] == "R1"] == []  # updated in place, not created or reopened
     after = _rows()["rule:R1:metformin"]
     assert after["id"] == before["id"] and after["status"] == "open"
@@ -104,12 +104,12 @@ def test_new_result_updates_the_open_alert_in_place_and_audits_the_change(client
 def test_dismissed_alert_stays_dismissed_until_a_newer_result_arrives(client):
     alert_id = _rows()["rule:R1:metformin"]["id"]
     assert client.post(f"/api/alerts/{alert_id}/dismiss", json=DISMISS).status_code == 200
-    client.post("/api/alerts/evaluate")
+    client.post("/api/alerts/evaluate", headers=SYSTEM)
     assert _api_alerts(client)[alert_id]["status"] == "dismissed"
     assert _audits("alert_reopened", alert_id) == 0
 
     inject_lab("eGFR", "15", "mL/min/1.73m²", "> 90", "low", datetime(2026, 10, 20, 11, 0))
-    reopened = client.post("/api/alerts/evaluate").json()["created"]
+    reopened = client.post("/api/alerts/evaluate", headers=SYSTEM).json()["created"]
     assert [a["id"] for a in reopened if a["rule_id"] == "R1"] == [alert_id]
     row = _api_alerts(client)[alert_id]
     assert row["status"] == "open"
@@ -119,7 +119,7 @@ def test_dismissed_alert_stays_dismissed_until_a_newer_result_arrives(client):
 
 def test_two_different_labs_make_two_result_alerts(client):
     inject_lab("Sodium", "126", "mmol/L", "135-145", "low", datetime(2026, 10, 20, 9, 0))
-    client.post("/api/alerts/evaluate")
+    client.post("/api/alerts/evaluate", headers=SYSTEM)
     keys = [key for key in _rows() if key.startswith("rule:R3:")]
     assert "rule:R3:creatinine" in keys and "rule:R3:sodium" in keys
     open_r3 = [a for a in _by_rule(client, "R3", "open")]
@@ -130,7 +130,7 @@ def test_two_different_labs_make_two_result_alerts(client):
 def test_second_result_for_the_same_lab_does_not_add_a_result_alert(client):
     count = len(_by_rule(client, "R3"))
     inject_lab("Creatinine", "3.4", "mg/dL", "0.7-1.3", "high", datetime(2026, 10, 20, 12, 0))
-    client.post("/api/alerts/evaluate")
+    client.post("/api/alerts/evaluate", headers=SYSTEM)
     assert len(_by_rule(client, "R3")) == count
 
 
@@ -139,7 +139,7 @@ def test_second_result_for_the_same_lab_does_not_add_a_result_alert(client):
 def test_alert_closes_with_a_reason_when_the_drug_is_stopped(client):
     ids = {key: _rows()[key]["id"] for key in ("rule:R1:metformin", "rule:R6:metformin")}
     _stop_metformin()
-    client.post("/api/alerts/evaluate")
+    client.post("/api/alerts/evaluate", headers=SYSTEM)
     shown = _api_alerts(client)
     for key, alert_id in ids.items():
         assert shown[alert_id]["status"] == "resolved", key
@@ -152,10 +152,10 @@ def test_alert_closes_with_a_reason_when_the_drug_is_stopped(client):
 
 def test_a_closed_alert_is_left_alone_when_nothing_changed(client):
     _stop_metformin()
-    client.post("/api/alerts/evaluate")
+    client.post("/api/alerts/evaluate", headers=SYSTEM)
     snapshot = _rows()
     resolved_audits = _audits("alert_auto_resolved")
-    client.post("/api/alerts/evaluate")
+    client.post("/api/alerts/evaluate", headers=SYSTEM)
     assert _rows() == snapshot
     assert _audits("alert_auto_resolved") == resolved_audits
 
@@ -169,13 +169,13 @@ def test_alert_without_the_rule_prefix_is_never_auto_resolved(client):
     ))
     db.commit()
     db.close()
-    client.post("/api/alerts/evaluate")
+    client.post("/api/alerts/evaluate", headers=SYSTEM)
     assert _rows()["R1:metformin:evt_old"]["status"] == "open"
 
 
 def test_reviewing_a_result_acknowledges_only_that_labs_alert(client):
     inject_lab("Sodium", "126", "mmol/L", "135-145", "low", datetime(2026, 10, 20, 9, 0))
-    client.post("/api/alerts/evaluate")
+    client.post("/api/alerts/evaluate", headers=SYSTEM)
     rows = _rows()
     assert rows["rule:R3:creatinine"]["status"] == "open" and rows["rule:R3:sodium"]["status"] == "open"
     assert client.post("/api/labs/evt_seed_lab_creatinine/review").status_code == 200
@@ -183,7 +183,7 @@ def test_reviewing_a_result_acknowledges_only_that_labs_alert(client):
     assert rows["rule:R3:creatinine"]["status"] == "acknowledged"
     assert rows["rule:R3:sodium"]["status"] == "open"
     # The reviewed alert is not recreated by the next run.
-    client.post("/api/alerts/evaluate")
+    client.post("/api/alerts/evaluate", headers=SYSTEM)
     assert _rows()["rule:R3:creatinine"]["status"] == "acknowledged"
 
 
@@ -337,6 +337,11 @@ def test_quality_counts_every_patient(client):
 
 # ---------- the model never decides ----------
 
+@pytest.mark.parametrize("person", ["u_meera", "u_arjun", "u_kiran", "u_anita"])
+def test_no_person_runs_the_rules_by_hand(client, person):
+    assert client.post("/api/alerts/evaluate", headers={"X-User-Id": person}).status_code == 403
+
+
 def test_rules_never_call_a_model(client, monkeypatch):  # guard
     import app.services.llm as llm
     import app.services.rules as rules
@@ -355,9 +360,9 @@ def test_rules_never_call_a_model(client, monkeypatch):  # guard
     for name, value in vars(llm).items():
         if inspect.isfunction(value) and value.__module__ == llm.__name__:
             monkeypatch.setattr(llm, name, refuse)
-    assert client.post("/api/alerts/evaluate").status_code == 200
+    assert client.post("/api/alerts/evaluate", headers=SYSTEM).status_code == 200
     _stop_metformin()
-    assert client.post("/api/alerts/evaluate").status_code == 200
+    assert client.post("/api/alerts/evaluate", headers=SYSTEM).status_code == 200
 
 
 def test_every_alert_names_its_evidence(client):  # guard (PRD rule 3)

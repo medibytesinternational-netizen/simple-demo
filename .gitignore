@@ -26,3 +26,5 @@ backend/.vite/
 
 # MediBytes pipeline job files
 runs/
+
+backend/file_objects/

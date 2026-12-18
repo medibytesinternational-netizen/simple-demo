@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ...errors import UserFacingError
 from ...db import utcnow
 from ...models import Referral
 from ..timeline import new_id
@@ -16,12 +17,12 @@ def refuse_placeholder_question(ctx: ApprovalContext) -> None:
 
         gaps = missing(ctx.payload)
         if gaps:
-            raise ValueError("Fill these before approving the referral: " + ", ".join(gaps) + ".")
+            raise UserFacingError("Fill these before approving the referral: " + ", ".join(gaps) + ".")
         return
     question = ctx.payload.get("question") or {}
     text = question.get("text", "") if isinstance(question, dict) else str(question)
     if not text.strip() or " ".join(text.split()).casefold() == PLACEHOLDER_QUESTION.casefold():
-        raise ValueError("Write the referral question before approving; it is still the placeholder.")
+        raise UserFacingError("Write the referral question before approving; it is still the placeholder.")
 
 
 @payload_builder("F11")

@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { sentenceCase } from "../components/sentenceCase";
 import { Link } from "react-router-dom";
 import { ALERT_TARGET } from "../components/nextStep";
 import { get } from "../api";
@@ -21,7 +22,7 @@ const LIVE = { refetchInterval: 30_000, refetchOnWindowFocus: true } as const;
 const ATTENTION_LIMIT = 5;
 const MEDS_LIMIT = 6;
 
-const VITALS: { key: string; label: string; unit: string }[] = [
+export const VITALS: { key: string; label: string; unit: string }[] = [
   { key: "temperature_c", label: "Temp", unit: "°C" },
   { key: "heart_rate", label: "Pulse", unit: "/min" },
   { key: "bp", label: "BP", unit: "mmHg" },
@@ -36,7 +37,7 @@ function when(value?: string | null) {
   return formatHospitalDateTime(value, "en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }
 
-function vitalValue(payload: Record<string, unknown>, key: string) {
+export function vitalValue(payload: Record<string, unknown>, key: string) {
   if (key === "bp") return payload.systolic != null && payload.diastolic != null ? `${payload.systolic}/${payload.diastolic}` : null;
   return payload[key] != null ? String(payload[key]) : null;
 }
@@ -52,7 +53,7 @@ function gist(value: unknown): string {
   return "";
 }
 
-function firstGist(payload: Record<string, unknown> | undefined, keys: string[]) {
+export function firstGist(payload: Record<string, unknown> | undefined, keys: string[]) {
   for (const key of keys) {
     const text = gist(payload?.[key]);
     if (text && text.toLowerCase() !== "none") return text;
@@ -63,6 +64,8 @@ function firstGist(payload: Record<string, unknown> | undefined, keys: string[])
 const clip = (text: string, max = 110) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
 export function PatientOverviewPage() {
+  const role = currentRole();
+  const canSeeConsult = !!role && canSee(role, "consult");
   const patientId = usePatientId();
   const state = useQuery<AppState>({
     queryKey: ["state", patientId],
@@ -150,11 +153,11 @@ export function PatientOverviewPage() {
     <div className="page his-dash">
       <header className="page-header">
         <div className="page-header-text">
-          <h1 className="page-h1">Patient Dashboard</h1>
+          <h1 className="page-h1">{sentenceCase("Patient Dashboard")}</h1>
           <p className="page-desc">Everything about this patient at a glance. Updates as notes, results and orders are added.</p>
         </div>
         <div className="page-header-actions button-row">
-          {canSee(currentRole(), "consult") ? <Link className="btn btn-primary" to="/notes?tab=consult">Start consultation</Link> : null}
+          {canSeeConsult ? <Link className="btn btn-primary" to="/notes?tab=consult">Start consultation</Link> : null}
           <Link className="btn" to="/timeline">Open chart</Link>
         </div>
       </header>

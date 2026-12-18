@@ -18,10 +18,10 @@ from ..services.timeline import (
     add_audit,
     add_event,
     event_to_dict,
-    get_event,
 )
 from .common import (
     _state,
+    owned_record,
 )
 
 router = APIRouter()
@@ -39,7 +39,7 @@ def investigations(encounter_id: str | None = None, db: Session = Depends(get_db
 
 @router.post("/labs/{event_id}/review", dependencies=[Depends(require("review_lab"))])
 def review_lab(event_id: str, db: Session = Depends(get_db)):
-    event = get_event(db, event_id)
+    event = owned_record(db, TimelineEvent, event_id, "Event")
     if event.type != "lab_result":
         raise HTTPException(400, "Event is not a laboratory result")
     before = dict(event.payload or {})

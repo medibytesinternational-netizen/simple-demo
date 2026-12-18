@@ -10,9 +10,10 @@ import { session } from "../api";
 export function useOpenChart() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  return (patientId: string) => {
+  // `to` opens a page other than the patient dashboard (for example /discharge or /revenue?tab=leakage).
+  return (patientId: string, to = "/patient") => {
     session.setPatient(patientId);
     queryClient.clear();
-    navigate("/patient");
+    navigate(to);
   };
 }

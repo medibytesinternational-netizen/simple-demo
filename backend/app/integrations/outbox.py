@@ -22,6 +22,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import background
+from ..dates import HOSPITAL_TIMEZONE
 from ..db import utcnow
 from ..models import Referral, TimelineEvent
 from ..models_ext.s17_integration import IntegrationSync, OutboundMessage
@@ -101,7 +102,8 @@ def urllib_transport(url: str, body: bytes, headers: dict[str, str], timeout: fl
 
 # ---------------------------------------------------------------- building messages
 def _stamp() -> str:
-    return utcnow().isoformat() + "Z"
+    # Record times are hospital wall time (clock.now), so the message states that offset: +05:30.
+    return utcnow().replace(tzinfo=HOSPITAL_TIMEZONE).isoformat()
 
 
 def _subject(patient) -> dict[str, Any]:

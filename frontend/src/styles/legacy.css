@@ -42,7 +42,7 @@
   --shadow-sm: none; --shadow: none; --shadow-lg: 0 6px 20px rgb(11 61 145 / .25);
   --focus: 0 0 0 2px rgb(31 95 191 / .35);
   --font-sans: Tahoma, "Segoe UI", Verdana, system-ui, sans-serif;
-  --fs-xs: 11.5px; --fs-sm: 12.5px; --fs-md: 13px; --fs-lg: 14px; --fs-xl: 17px; --fs-2xl: 20px;
+  --fs-xs: 12px; --fs-sm: 13px; --fs-md: 13px; --fs-lg: 14px; --fs-xl: 17px; --fs-2xl: 20px;
   --dur-1: 0ms; --dur-2: 0ms; --dur-3: 0ms;
 }
 body { font-size: var(--fs-md); line-height: 1.4; }
@@ -87,13 +87,13 @@ body { font-size: var(--fs-md); line-height: 1.4; }
   border: 1px solid var(--his-line); background: #fff; box-shadow: none;
 }
 .input:focus, .select:focus, .textarea:focus { border-color: var(--his-blue); box-shadow: var(--focus); }
-.field-label { font-size: 11.5px; font-weight: 600; text-transform: uppercase; color: var(--text-2); }
+.field-label { font-size: 12px; font-weight: 600; text-transform: uppercase; color: var(--text-2); }
 .badge, .tag, .pill, .chip, .meta-chip, .count-pill { border-radius: 2px !important; }
 
 /* 3-column label:input grid, as on the reference discharge screen */
 .field-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 18px; }
 .field-grid-3 > label, .field-grid-3 > .gf { display: grid; grid-template-columns: 110px 1fr; align-items: center; gap: 8px; }
-.field-grid-3 .gf-label { text-align: right; font-size: 11.5px; text-transform: uppercase; color: var(--text-2); }
+.field-grid-3 .gf-label { text-align: right; font-size: 12px; text-transform: uppercase; color: var(--text-2); }
 @media (max-width: 900px) { .field-grid-3 { grid-template-columns: 1fr; } }
 
 /* ---------- classic tabs ---------- */
@@ -128,6 +128,9 @@ body { font-size: var(--fs-md); line-height: 1.4; }
 .modal, .drawer { border-radius: 0 !important; border: 1px solid var(--his-navy); }
 .modal-head, .drawer-head { background: var(--his-navy); color: #fff; padding: 6px 10px; }
 .modal-head *, .drawer-head * { color: #fff; }
+/* .content h2 (navy) would otherwise hide drawer titles on the navy header; the avatar keeps its own colours. */
+.content .drawer-head .drawer-title { color: #fff; }
+.drawer-head .avatar-soft { color: var(--his-navy); }
 
 /* Page-level styles hard-code soft radii and shadows; flatten them inside the work area.
    Round markers (dots, avatars, spinners, step numbers) keep their shape. */
@@ -167,8 +170,6 @@ body { font-size: var(--fs-md); line-height: 1.4; }
 .dc-radios input, .dc-checks input { accent-color: var(--his-blue); width: 15px; height: 15px; margin: 0; }
 .dc-form-title { margin: 0; font-size: 17px !important; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; color: var(--his-navy-deep) !important; text-align: center; }
 .dc-form-tools { justify-self: end; display: flex; gap: 6px; align-items: center; }
-.dc-mic { width: 34px; height: 30px; display: grid; place-items: center; background: #fff; border: 1px solid var(--border-strong); color: var(--his-blue); border-radius: 2px !important; }
-.dc-mic:hover { border-color: var(--his-blue); }
 .dc-checks { margin-top: 12px; padding-left: 4px; }
 .field-grid-3 .gf-wide { grid-column: span 2; grid-template-columns: 110px 1fr; }
 .field-grid-3 .input { width: 100%; }
@@ -204,9 +205,9 @@ body { font-size: var(--fs-md); line-height: 1.4; }
 .dk-kpi { background: #fff !important; border: 1px solid var(--his-line) !important; padding: 6px 10px !important; min-height: 0 !important; color: var(--text) !important; }
 .dk-kpi.is-feature { background: #fff !important; }
 .dk-kpi.is-on { border-color: var(--his-blue) !important; box-shadow: inset 0 3px 0 var(--his-blue) !important; }
-.dk-kpi-label { font-size: 11.5px !important; text-transform: uppercase; color: var(--text-2) !important; }
+.dk-kpi-label { font-size: 12px !important; text-transform: uppercase; color: var(--text-2) !important; }
 .dk-kpi-value { font-size: 18px !important; color: var(--his-navy) !important; }
-.dk-kpi-note { font-size: 11.5px !important; color: var(--muted) !important; }
+.dk-kpi-note { font-size: 12px !important; color: var(--muted) !important; }
 .dk-kpi-arrow, .dk-item-icon { display: none !important; }
 
 /* patient chart: full width, no side rail */
@@ -227,16 +228,16 @@ body { font-size: var(--fs-md); line-height: 1.4; }
 .tk-submit .btn { justify-self: start; }
 .tk-bar { display: flex; align-items: flex-end; gap: 10px; margin-bottom: -10px; }
 .tk-bar .tabs { flex: 1; margin-bottom: 0; }
-.tk-filter { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 700; color: var(--text-2); padding-bottom: 4px; }
+.tk-filter { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: var(--text-2); padding-bottom: 4px; }
 .tk-filter .select { width: auto; }
-.tk-tag { display: inline-block; min-width: 64px; text-align: center; padding: 1px 6px; font-size: 11px; font-weight: 700; color: #fff; }
+.tk-tag { display: inline-block; min-width: 64px; text-align: center; padding: 1px 6px; font-size: 12px; font-weight: 700; color: #fff; }
 .tk-tag.green { background: #15803d; }
 .tk-tag.red { background: #dc2626; }
 .tk-grid tr.tk-row-urgent td { background: #fff3f3 !important; }
 .tk-grid tr.tk-row-urgent td:first-child { box-shadow: inset 3px 0 0 #dc2626; }
 .tk-grid td:first-child { color: var(--muted) !important; font-weight: 400 !important; }
 .tk-title { font-weight: 700; color: var(--text); }
-.tk-status { font-size: 11px; font-weight: 700; color: var(--text-2); }
+.tk-status { font-size: 12px; font-weight: 700; color: var(--text-2); }
 .tk-status.s-completed { color: var(--success); }
 .tk-status.s-in_progress { color: var(--warning); }
 .tk-actions { display: inline-flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
@@ -249,7 +250,7 @@ body { font-size: var(--fs-md); line-height: 1.4; }
 .pr-day { display: flex; gap: 4px; align-items: center; }
 .pr-day .select { width: auto; }
 .pr-bar { display: flex; gap: 2px; margin-top: 2px; }
-.pr-seg { flex: 1; min-width: 0; padding: 3px 4px; font-size: 10.5px; font-weight: 700; text-align: center; text-transform: uppercase; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pr-seg { flex: 1; min-width: 0; padding: 3px 4px; font-size: 12px; font-weight: 700; text-align: center; text-transform: uppercase; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pr-seg.s-done { background: #15803d; }
 .pr-seg.s-pending { background: #d97706; }
 .pr-seg.s-missing { background: #dc2626; }
@@ -261,7 +262,7 @@ body { font-size: var(--fs-md); line-height: 1.4; }
 .pr-daily .his-box-title { border-top: 1px solid var(--his-line); }
 .pr-summary { margin: 0; padding: 8px 12px; font-size: 13px; font-weight: 700; color: var(--his-navy); background: #fffbea; border-bottom: 1px solid var(--his-line); }
 .pr-summary.ok { background: #effaf2; color: #15803d; }
-.pr-urgent { color: var(--critical); font-size: 11px; font-weight: 700; }
+.pr-urgent { color: var(--critical); font-size: 12px; font-weight: 700; }
 .pr-link { color: var(--his-blue); text-align: left; }
 .pr-strip { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; padding: 6px 12px; background: #fff; border: 1px solid var(--his-line); font-size: 12.5px; color: var(--text-2); }
 .pr-strip b { color: var(--his-navy); }
@@ -272,7 +273,7 @@ body { font-size: var(--fs-md); line-height: 1.4; }
 .pr-meter-head { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--text-2); margin-bottom: 4px; }
 .pr-meter-head b { color: var(--his-navy); }
 .pr-meter-track { height: 18px; background: #e6eef9; border: 1px solid var(--his-line); }
-.pr-meter-fill { height: 100%; color: #fff; font-size: 11px; font-weight: 700; line-height: 16px; text-align: right; padding-right: 6px; transition: width .3s; }
+.pr-meter-fill { height: 100%; color: #fff; font-size: 12px; font-weight: 700; line-height: 16px; text-align: right; padding-right: 6px; transition: width .3s; }
 .pr-meter-fill.t-full { background: #15803d; }
 .pr-meter-fill.t-mid { background: var(--his-blue); }
 .pr-meter-fill.t-low { background: #d97706; }

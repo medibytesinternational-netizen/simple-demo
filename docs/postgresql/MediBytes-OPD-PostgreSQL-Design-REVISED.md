@@ -71,7 +71,7 @@
 | `note_items`, `note_item_sources` | Optional evidence tables; nothing needs them yet; rebuildable from the payload later **[D14]**. |
 | `transcript_sections` / generated section columns | One CHECK enforces the six sections (section 7); no demonstrated query need. |
 | `consents` table | The consent timeline event is authoritative after registration (section 9). |
-| `encounter_care_team` **[D1]**, `user_sessions` (login phase), review / co-sign columns **[D2, D5]** | Depend on decisions or later phases. |
+| `encounter_care_team` **[D1]**, review / co-sign columns **[D2, D5]** | Depend on decisions or later phases. (`user_sessions` was added with the login phase: migration 0009.) |
 | Diagnosis / prescription tables | The OPD pipeline does not produce structured diagnoses or prescriptions. |
 
 ---
@@ -684,6 +684,8 @@ CREATE TRIGGER audit_guard_stmt BEFORE TRUNCATE         ON audit_entries FOR EAC
 
 Audit rows can **never** be updated in any environment; they can be deleted only in a database marked `demo`.
 
+**As built (Phase 5, `alembic/sql/0011_audit_integrity.sql`).** The marker is the hospital's `tenants.environment` rather than a `deployment_info` table: `UPDATE` and `TRUNCATE` are refused always, `DELETE` unless the environment is explicitly `'demo'` (a missing or unreadable `tenants` row refuses it). A new hospital's environment is set from `MEDIBYTES_ENV`; an existing one is never flipped, and a start-up whose `MEDIBYTES_ENV` conflicts with it is refused. `audit_entries` also carries a per-hospital SHA-256 hash chain (`seq`, `prev_hash`, `row_hash`; unique on `(tenant_id, seq)`), written under `pg_advisory_xact_lock`. Rows written before it are *legacy, unchained*: not backfilled, but summarised by a baseline digest that the first chained row's `prev_hash` carries. `app/audit_chain.py` verifies the chain (Admin `GET /api/audit/verify`, `python -m app.audit_verify`) and signs/checks checkpoints with `AUDIT_CHECKPOINT_KEY`, which stay outside the database and the repository. The application login holds only `SELECT` and `INSERT` on `audit_entries` (plus `DELETE` for the demo login).
+
 ### 6.5 `deployment_info` is immutable
 
 ```sql
@@ -832,7 +834,7 @@ END $$;
 - `ensure_seed()` (`seed.py:793`) runs `reset_demo()` at **every startup** if `pat_ravi` is missing — which is always the case in a new production database, so without a guard it would seed demo patients into production.
 - `purge_legacy_cohort()` (startup) and `purge_patients_except()` (used by `tests/test_patient_registration.py`) delete patients.
 - `purge_patients_except()` deletes **files on disk before** its database deletes and commit (`seed.py:769-784`, commit at 789): if the database step fails, the files are already gone.
-- Identity comes from the `X-User-Id` request header (`main.py:57`); there is no authentication, so any caller can claim any user.
+- Identity comes from the signed sign-in session (B4, database plan Phase 2): staff sign in with a password (Argon2id), and the middleware in `main.py` takes the acting user from the signed `mb_session` cookie, whose random session id must match an open, unexpired `user_sessions` row of an active user. `X-User-Id` is accepted only in the automated tests (`MEDIBYTES_ENV=test`, refused outside pytest); everywhere else it is ignored.
 
 **Four locks — each protects only against specific operations**
 
@@ -842,26 +844,26 @@ The locks are layers, not interchangeable copies. No single lock prevents every 
 |---|---|---|---|
 | **1. `deployment_info` + database triggers** (6.3, 6.4, 6.5, 6.6) | **Database** | Any `DELETE` / `TRUNCATE` on the 24 tables with `trg_block_delete_in_production` when the marker is `production` (or missing); any change to `deployment_info` in **every** environment (6.5). Triggers fire for every login and every code path; only a login that can disable triggers (the table owner or a superuser) can get around them. | Inserts (demo seeding into production); file deletion; an owner or superuser disabling triggers. |
 | **2. `MEDIBYTES_DEMO=1` + startup comparison** | **Application** | Registration of `/demo/reset`; running `ensure_seed()`, `reset_demo()`, `purge_legacy_cohort()`, `purge_patients_except()` and `credits.reset()`; therefore demo **seeding** and demo-only operations. At startup the app compares the setting with `deployment_info` and **refuses to start** on a mismatch. | Arbitrary SQL `DELETE` / `TRUNCATE` issued by other code or tools. It is the **only** lock that prevents demo seeding. |
-| **3. Production login privileges** (section 11) | **Database** | `DELETE` / `TRUNCATE` on all 25 tables, and DDL on the application schema (no ownership, no `CREATE` on any schema), for `medibytes_app_prod`. | Operations by other logins (owner, superuser); inserts; file deletion. |
-| **4. Route permission on `/demo/reset`** **[D11]** | **Application — authorization** | Calls to the route by users whose role lacks the permission — **but only once B4 provides real authentication**. Until then `X-User-Id` is untrusted and the check can be bypassed by sending another user's id. | Startup paths (`ensure_seed()`, purges); arbitrary SQL. |
+| **3. Production login privileges** (section 11) | **Database** | `DELETE` / `TRUNCATE` on all 25 tables, and DDL on the application schema (no ownership, no `CREATE` on any schema), for `medibytes_app`. | Operations by other logins (owner, superuser); inserts; file deletion. |
+| **4. Route permission on `/demo/reset`** **[D11]** | **Application — authorization** | Calls to the route by users whose role lacks the permission. Since B4 the acting user comes from the signed sign-in session, so the check cannot be bypassed by naming another user in `X-User-Id`. | Startup paths (`ensure_seed()`, purges); arbitrary SQL. |
 | **Filesystem** (not a database lock) | **Application + OS** | `purge_patients_except()` deletes files only **after** the database commit succeeds (B1); only the application account can write to `UPLOADS_DIR` (section 8). | — |
 
 **Requirements derived from the above (part of B1 / section 11)**
-1. `medibytes_app_prod` has **no `DELETE` or `TRUNCATE` on any of the 25 tables** (no production code path deletes rows).
+1. `medibytes_app` has **no `DELETE` or `TRUNCATE` on any of the 25 tables** (no production code path deletes rows).
 2. `trg_block_delete_in_production` (6.6) on the 24 tables, plus the `deployment_info` guard (6.5); a missing marker counts as production.
 3. `deployment_info.environment` is set once by the migration owner; the migration requires an explicit value and **defaults to `production`**; the application login has SELECT only.
 4. `ensure_seed()` and `purge_legacy_cohort()` run **only when `MEDIBYTES_DEMO=1`**; `/demo/reset`, `reset_demo()`, `purge_patients_except()` and `credits.reset()` likewise.
 5. `purge_patients_except()` collects the file paths, commits the database deletion, and only then deletes the files. If the commit fails, no file is touched; if a file deletion fails after commit, the orphan is logged for clean-up.
-6. `X-User-Id` (and `X-Patient-Id`) are treated as **untrusted** until B4; lock 4 is not counted as a security boundary before then.
+6. Since B4 the acting user comes from the signed session, so lock 4 is a security boundary. `X-User-Id` is ignored outside the automated tests. `X-Patient-Id` only names the open patient and is chosen by the browser, so it stays **untrusted**. Since database plan Phase 3, every by-id record (drafts, alerts, referrals, tasks, discharge print, document and investigation requests, lab review, events) must belong to that patient, or the route answers 404 exactly as for an unknown id; this prevents wrong-patient actions and id probing, but any signed-in user may still open any registered patient, so it is **not** care-team confidentiality (a separate decision). Since Phase 4 the database side is proved with the real application login (`app/db_roles.py`, `tests/test_phase4_rls.py`): the app runs as a non-superuser, no-`BYPASSRLS`, non-owner login (`DATABASE_URL`), migrations run as the owner (`MIGRATION_DATABASE_URL`), and production refuses to start otherwise.
 
-**Safeguard tests (B2 / B3)** — each lock is tested only against what it is designed to prevent. Database tests connect as the real **`medibytes_app_prod`** login, never as the owner or a superuser (those bypass privileges, and can bypass triggers).
+**Safeguard tests (B2 / B3)** — each lock is tested only against what it is designed to prevent. Database tests connect as the real **`medibytes_app`** login, never as the owner or a superuser (those bypass privileges, and can bypass triggers).
 
 | # | Lock tested | Setup | Action | Expected |
 |---|---|---|---|---|
 | T1 | 1 (triggers) | Production-marked test DB; a test login that **has** DELETE/TRUNCATE grants (so privileges don't mask the result) and SELECT on `deployment_info`, but is not owner/superuser | `DELETE` one row on each of the 24 tables; `TRUNCATE … CASCADE` on each of the 24 tables | Every statement refused by `trg_block_delete_in_production`. (A plain `TRUNCATE` without `CASCADE` on a table that other tables reference fails first with PostgreSQL's foreign-key error, before any BEFORE TRUNCATE trigger runs, so it would not test the trigger.) |
 | T2 | 1 (triggers) | Same DB, marker row absent (fresh schema before insert) | `DELETE` on `patients` | Refused (missing marker = production) |
 | T3 | 1 (6.5) | Production-marked DB | `UPDATE` / `DELETE` / `TRUNCATE` on `deployment_info` | Refused |
-| T4 | 3 (privileges) | Production-marked DB, connected as `medibytes_app_prod` | `DELETE` / `TRUNCATE` on each of the 25 tables | Refused with permission denied |
+| T4 | 3 (privileges) | Production-marked DB, connected as `medibytes_app` | `DELETE` / `TRUNCATE` on each of the 25 tables | Refused with permission denied |
 | T5 | 3 (privileges) | Same login | `SELECT`, `INSERT`, `UPDATE` on application tables; `INSERT`/`UPDATE` on `deployment_info` | First three allowed; `deployment_info` writes refused |
 | T6 | 2 (demo guard) | Empty production-marked DB, `MEDIBYTES_DEMO` unset | Start the application | Starts; **no demo data** inserted (no `pat_ravi`, no seeded encounters, events, drafts or demo audit entries); `/demo/reset` returns 404 (not registered) |
 | T7 | 2 (startup comparison) | Production-marked DB, `MEDIBYTES_DEMO=1` | Start the application | Refuses to start |
@@ -869,8 +871,8 @@ The locks are layers, not interchangeable copies. No single lock prevents every 
 | T9 | Demo behaviour | Demo-marked DB, `MEDIBYTES_DEMO=1`, `medibytes_app_demo` | `POST /demo/reset` (as an allowed role); `purge_patients_except()` | Both succeed; data reseeded; audit `UPDATE` still refused |
 | T10 | Filesystem | Demo DB; force the database step of `purge_patients_except()` to fail (e.g. inject an exception before commit) | Run the purge | Transaction rolled back; every file's SHA-256 identical before and after |
 | T11 | Filesystem | Demo DB; normal purge | Run the purge | Files deleted only after commit; rows and files of kept patients untouched |
-| T12 | 4 (route), before B4 | Demo DB | `POST /demo/reset` with a spoofed `X-User-Id` of an allowed role | **Documents the gap:** the call succeeds — proving lock 4 is not a security boundary until B4 |
-| T13 | 4 (route), **part of B4** (cannot run before real authentication exists) | Demo DB with real authentication | Same request from an authenticated user without the permission, and with a forged header | Refused (403 / 401) |
+| T12 | 4 (route) | Demo DB | `POST /demo/reset` with a spoofed `X-User-Id` of an allowed role and no session | Refused (401) since B4; before B4 the call succeeded. Covered by `test_phase2_auth.py::test_outside_test_mode_x_user_id_is_ignored` |
+| T13 | 4 (route), part of B4 | Demo DB with real authentication | Same request from an authenticated user without the permission, and with a forged header | Refused (403 / 401). Covered by `test_phase2_auth.py` (signed-in Nurse with `X-User-Id` of the Admin; roles through real sessions) |
 
 **Making reset and purge work on PostgreSQL (demo only)**
 - `_clear()`, `purge_legacy_cohort()` and `purge_patients_except()` each commit **once**, at the end. Deferred foreign keys are checked at that commit, so the existing deletion order works.
@@ -889,10 +891,12 @@ The locks are layers, not interchangeable copies. No single lock prevents every 
 
 | Login | Rights |
 |---|---|
-| `medibytes_owner` | Owns the schema; used only by migrations; inserts `deployment_info`; installs triggers. |
-| `medibytes_app_prod` | `SELECT, INSERT, UPDATE` on the 24 application tables; `SELECT` only on `deployment_info`. **No `DELETE` or `TRUNCATE` on any of the 25 tables.** No DDL: no `CREATE` on any schema, no `TRIGGER` or `REFERENCES` privilege, and `TEMPORARY` revoked on the database (`REVOKE TEMPORARY ON DATABASE … FROM PUBLIC`, then not granted); **not** the owner of any table and **not** a superuser (owners and superusers can bypass triggers). |
-| `medibytes_app_demo` | As `medibytes_app_prod` **plus `DELETE`** on the tables reset and purge touch. Exists only in the demo database. |
+| `medibytes_migrator` | Owns the schema; used only by migrations; inserts `deployment_info`; installs triggers. |
+| `medibytes_app` | `SELECT, INSERT, UPDATE` on the 24 application tables; `SELECT` only on `deployment_info`. **No `DELETE` or `TRUNCATE` on any of the 25 tables.** No DDL: no `CREATE` on any schema, no `TRIGGER` or `REFERENCES` privilege, and `TEMPORARY` revoked on the database (`REVOKE TEMPORARY ON DATABASE … FROM PUBLIC`, then not granted); **not** the owner of any table and **not** a superuser (owners and superusers can bypass triggers). |
+| `medibytes_app_demo` | As `medibytes_app` **plus `DELETE`** on the tables reset and purge touch. Exists only in the demo database. |
 | `medibytes_readonly` | `SELECT` for reporting. |
+
+Phase 4 (decided): `medibytes_migrator` is the owner (`MIGRATION_DATABASE_URL`); `medibytes_app` is the runtime login (`DATABASE_URL`) and **has no `DELETE` or `TRUNCATE`**; the demo reset, demo seed and purge run only as `medibytes_app_demo` on a demo database. The production application refuses to start if its login could delete or bypass row-level security (`app/db_roles.py`). `tenants` has row-level security too (migration 0010). Credentials are generated and managed by the deployment administrator and never committed.
 
 General: `REVOKE ALL ON SCHEMA public FROM PUBLIC`; `scram-sha-256` password authentication; TLS (`verify-full`) whenever the database is not on the same host; credentials only in environment configuration, never in code.
 
@@ -903,7 +907,7 @@ General: `REVOKE ALL ON SCHEMA public FROM PUBLIC`; `scram-sha-256` password aut
 | **Database** | Valid values and shapes (keys, CHECKs); same-patient / same-visit links; typed links (consent, consult note); one current note per visit; single stored supersede link; intake/job/consent invariants (deferred triggers); append-only audit; immutable signed notes; immutable `deployment_info`; production deletion block (6.6); least-privilege logins. |
 | **Application (backend API)** | Input validation (Pydantic, including trimmed non-blank `name` / `sex`, section 14); demo guard `MEDIBYTES_DEMO` and startup comparison (section 10); MRN allocation with retry (section 14); safe error messages (no SQL details); SQL-injection prevention (below). |
 | **Filesystem** | File-path containment and relative storage (section 8); purge deletes files only after the database commit (section 10); OS write permission on `UPLOADS_DIR` limited to the application account. |
-| **Authentication / authorization** | Who is acting — **today an untrusted `X-User-Id` header**; real login in B4. What they may do — `require()` permissions, effective as a security boundary only after B4. Which patients they may open **[D1]**. |
+| **Authentication / authorization** | Who is acting — the signed sign-in session (B4): password sign-in, `HttpOnly` / `SameSite=Strict` cookie holding only a session id checked against `user_sessions` on every request, 8-hour absolute expiry, revoked on logout / password change / deactivation, CSRF header on writes, sign-in throttling. What they may do — `require()` permissions, a security boundary since B4. Which patients they may open **[D1]**. |
 
 **SQL-injection prevention (application rules)**
 1. **All SQL values are bound parameters**: ORM expressions, `bindparam()`, or `text()` with named parameters and a parameters dictionary — e.g. `db.execute(text("UPDATE timeline_events SET occurred_at = :t WHERE id = :id"), {"t": t, "id": event_id})`, as `seed.py:744` already does. Such `text()` calls are **permitted**.
@@ -1056,7 +1060,7 @@ Every item must show zero unexplained differences.
 12. Path-pattern suite (the 53 cases in section 8) passes on the test database; the backend resolver passes the same cases.
 13. Users: exactly the 5 code identities; only exact name matches mapped.
 14. Demo database: `/demo/reset` and purges succeed; audit UPDATE refused (section 10, T9–T11).
-15. Safeguard tests of section 10 pass, each lock tested only against what it is designed to prevent: T1–T8 on a production-marked test database (privilege tests as the real `medibytes_app_prod` login); T12 on a demo database (documents the pre-B4 gap); T13 once B4 exists.
+15. Safeguard tests of section 10 pass, each lock tested only against what it is designed to prevent: T1–T8 on a production-marked test database (privilege tests as the real `medibytes_app` login); T12 and T13 on a demo database (both now refused, since B4).
 16. Full backend test suite passes on PostgreSQL 18; the F12/F13 26-case oracle matches SQLite.
 17. The original SQLite file's hash and modification time are unchanged.
 18. Patient data preflight (section 12, step 1): every count is 0.
@@ -1100,9 +1104,9 @@ D8, D9 and D13 should be confirmed before the first data migration; D11 and D12 
 | # | Blocker | Status |
 |---|---|---|
 | B1 | **Code prerequisites** (section 15): placeholder → NULL and job patient/visit on attachment; path helper (`rel.as_posix()`) and the `documents.py` resolver; intake state in the table; reset/purge cover new tables; demo guards (`MEDIBYTES_DEMO`, `deployment_info` startup check, route permission); `consultation_notes` writer; consent link including `consent_event_type` for every attached audio intake; failed-intake write in its own transaction. **Added by the seven-issue review:** **(A)** trim `name`/`sex` and return 422 when blank; **(B)** MRN allocation with savepoint + bounded retry on `uq_patients_mrn` conflicts; **(C)** `purge_patients_except()` deletes files only after a successful database commit; **(D)** `ensure_seed()` and `purge_legacy_cohort()` run only when `MEDIBYTES_DEMO=1`; **(E)** the SQL-construction CI check (section 11). | Open |
-| B2 | **Execute the DDL on a PostgreSQL 18 test database:** all tables, CHECKs (including the corrected `ck_tj_six_sections` and its section 7 tests), FKs, triggers (including the consent invariant tests in 6.1 and the production deletion trigger 6.6), deferred constraints, `IS JSON`, the `event_status` cascade, reset/purge, privileges, and the safeguard tests T1–T12 (privilege tests as the real `medibytes_app_prod` login; T13 belongs to B4). (Only the path patterns have been executed so far.) | Open |
+| B2 | **Execute the DDL on a PostgreSQL 18 test database:** all tables, CHECKs (including the corrected `ck_tj_six_sections` and its section 7 tests), FKs, triggers (including the consent invariant tests in 6.1 and the production deletion trigger 6.6), deferred constraints, `IS JSON`, the `event_status` cascade, reset/purge, privileges, and the safeguard tests T1–T12 (privilege tests as the real `medibytes_app` login; T13 belongs to B4). (Only the path patterns have been executed so far.) | Open |
 | B3 | **Tests on PostgreSQL:** full backend suite, the F12/F13 oracle, the registration tests (section 14) and the SQL-injection tests (section 11). | Open |
-| B4 | **Before production only:** real staff accounts **[D12]** and the login phase (today identity is an untrusted `X-User-Id` header; route permissions are not a security boundary until this is done). Includes safeguard test T13 (section 10). | Open |
+| B4 | **Before production only:** real staff accounts **[D12]** and the login phase. Done on `feat/admin-tabs` (database plan Phase 2): password sign-in (Argon2id), signed session cookie, server-side sessions (`user_sessions`, migration 0009: revoked on logout, password change and deactivation), `X-User-Id` only in the automated tests, CSRF header, sign-in throttling, system link needs its secret on every system route, start-up refuses unsafe settings; T12 and T13 pass. Still open: step-up at signing, and the first passwords for real staff (`python -m app.set_password`). | Partly done |
 | B5 | **Migration tooling:** data preflight → stage → compare → insert-new-only, with run ledger and mismatch report; fails on any missing consent link (section 12). | Designed; to be built |
 
 ---

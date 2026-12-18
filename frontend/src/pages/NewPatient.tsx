@@ -15,7 +15,7 @@ type Registered = {
   encounter: { id: string };
   attached: { intake_id: string; kind: "audio" | "document"; draft_id?: string; document_id?: string }[];
 };
-type Saved = { patientId: string; name: string; mrn: string; noteDocumentId?: string | null; toCheck: string[] };
+type Saved = { patientId: string; name: string; mrn: string; noteDocumentId?: string | null; notePending: boolean; toCheck: string[] };
 
 type Details = { name: string; age: string; sex: string; phone: string; allergies: string; nkda: boolean; problems: string };
 const EMPTY: Details = { name: "", age: "", sex: "", phone: "", allergies: "", nkda: false, problems: "" };
@@ -70,6 +70,9 @@ function validate(d: Details) {
 export function NewPatientPage() {
   const queryClient = useQueryClient();
   const canRegister = useCan("register_patient");
+  // Signing the OPD note and confirming document values stay with the roles that hold these permissions.
+  const canSign = useCan("approve_draft");
+  const canConfirm = useCan("confirm_document");
   const meta = useQuery<Meta>({ queryKey: ["meta"], queryFn: () => get<Meta>("/meta") });
   const [intakes, setIntakes] = useState<Intake[]>([]);
   const [details, setDetails] = useState<Details>(EMPTY);
@@ -139,21 +142,23 @@ export function NewPatientPage() {
       // Everything after this is about the new patient.
       session.setPatient(result.patient.id);
       let noteDocumentId: string | null | undefined;
+      let notePending = false;
       const toCheck: string[] = [];
       for (const item of result.attached) {
-        if (item.kind === "audio" && item.draft_id) {
+        if (item.kind === "audio" && item.draft_id && !canSign) notePending = true;
+        else if (item.kind === "audio" && item.draft_id) {
           // The clinician has read the report on this screen; Sign and save signs it.
           const signed = await post<{ event: { document_id?: string | null } }>(`/drafts/${item.draft_id}/approve`, {});
           noteDocumentId = signed.event?.document_id;
         }
         if (item.kind === "document" && item.document_id) {
           const doc = await get<{ ocr_status: string; filename: string }>(`/documents/${item.document_id}`);
-          if (doc.ocr_status === "reviewed") await post(`/documents/${item.document_id}/commit`);
+          if (doc.ocr_status === "reviewed" && canConfirm) await post(`/documents/${item.document_id}/commit`);
           else toCheck.push(doc.filename);
         }
       }
       queryClient.clear();
-      setSaved({ patientId: result.patient.id, name: result.patient.name, mrn: result.patient.mrn, noteDocumentId, toCheck });
+      setSaved({ patientId: result.patient.id, name: result.patient.name, mrn: result.patient.mrn, noteDocumentId, notePending, toCheck });
     } catch (err: any) {
       setError(err instanceof ApiError && err.status === 409 ? err.message : String(err?.message || err));
     } finally {
@@ -177,10 +182,10 @@ export function NewPatientPage() {
         <section className="his-box">
           <h2 className="his-box-title">Saved</h2>
           <div className="npf-body">
-            <p style={{ marginTop: 0 }}><strong>{saved.name}</strong> ({saved.mrn}) is registered. The OPD report is signed and everything is on the timeline.</p>
+            <p style={{ marginTop: 0 }}><strong>{saved.name}</strong> ({saved.mrn}) is registered. {saved.notePending ? "The OPD report waits in Drafts for a senior doctor to check and sign." : saved.noteDocumentId ? "The OPD report is signed and everything is on the timeline." : "Everything is on the timeline."}</p>
             {saved.toCheck.length ? (
               <div className="banner warning mb-3">
-                Some values in {saved.toCheck.join(", ")} were unclear. Check them in <Link to="/documents?tab=inbound">Reports</Link> before they are added.
+                {saved.toCheck.join(", ")} still need{saved.toCheck.length === 1 ? "s" : ""} a doctor to check the values in <Link to="/documents?tab=inbound">Reports</Link> before they are added.
               </div>
             ) : null}
             <div className="button-row">
@@ -240,7 +245,7 @@ export function NewPatientPage() {
               <div className="npf-capture-title">Previous documents</div>
               <label className={`btn btn-sm${busy || !canRegister || saving ? " is-disabled" : ""}`}>
                 Upload documents
-                <input type="file" multiple accept="image/*,application/pdf" style={{ display: "none" }} disabled={!!busy || !canRegister || saving}
+                <input type="file" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp" style={{ display: "none" }} disabled={!!busy || !canRegister || saving}
                   onChange={(e) => { void readDocuments(e.target.files); e.target.value = ""; }} />
               </label>
               <div className="small muted mt-1">Old prescriptions, discharge summaries or reports. PDF or photo; choose several at once.</div>
@@ -323,9 +328,9 @@ export function NewPatientPage() {
           <div className="button-row mt-3">
             <Link className="btn" to="/patients">Cancel</Link>
             <button className="btn btn-primary" onClick={save} disabled={!canRegister || saving || !!busy}>
-              {saving ? <><span className="spinner" /> Saving...</> : report ? "Sign and save to record" : "Save to record"}
+              {saving ? <><span className="spinner" /> Saving...</> : report && canSign ? "Sign and save to record" : "Save to record"}
             </button>
-            <span className="small muted">{report ? "Saving registers the patient and signs this OPD report as you." : "Registers the patient and keeps the documents."}</span>
+            <span className="small muted">{report ? (canSign ? "Saving registers the patient and signs this OPD report as you." : "Saving registers the patient; a senior doctor signs this OPD report.") : "Registers the patient and keeps the documents."}</span>
           </div>
         </div>
       </section>

@@ -50,7 +50,7 @@ def test_a_record_opens_for_registered_patients_only(client):
     assert identity.is_browsable(identity.DEFAULT_PATIENT_ID)
     assert not any(identity.is_browsable(pid) for pid in COHORT)
     assert not identity.is_browsable(None)
-    new = client.post("/api/patients", json={"name": "Scope Test", "age": 40, "sex": "Male", "no_known_allergies": True}).json()
+    new = client.post("/api/patients", json={"name": "Scope Test", "age": 40, "sex": "Male", "no_known_allergies": True}, headers={"X-User-Id": "u_meera"}).json()
     assert identity.is_browsable(new["patient"]["id"])
 
 
@@ -81,18 +81,23 @@ def test_an_unknown_patient_id_is_refused_too(client):
 
 
 def test_hospital_level_routes_work_whichever_patient_is_open(client):
-    new = client.post("/api/patients", json={"name": "Header Test", "age": 61, "sex": "Male", "no_known_allergies": True}).json()
+    # Acting as the Admin, who may read the dashboard and the audit log.
+    admin = {"X-User-Id": "u_meera"}
+    new = client.post("/api/patients", json={"name": "Header Test", "age": 61, "sex": "Male", "no_known_allergies": True}, headers=admin).json()
     for patient_id in ("pat_ravi", new["patient"]["id"]):
-        header = {"X-Patient-Id": patient_id}
+        header = {"X-Patient-Id": patient_id, **admin}
         # /audit is hospital-wide too (it lives in the hospital module and lists every patient's writes).
         for path in (
-            "/api/hospital/dashboard", "/api/dashboard", "/api/demo/status", "/api/audit", "/api/users", "/api/patients", "/api/credits",
+            "/api/hospital/dashboard", "/api/hospital/patients", "/api/dashboard", "/api/demo/status", "/api/audit", "/api/users", "/api/patients", "/api/credits",
+            "/api/insights/overview", "/api/insights/comparison", "/api/insights/records?kind=admissions",
+            "/api/insights/doctors", "/api/insights/performance", "/api/insights/credits", "/api/insights/health",
         ):
             assert client.get(path, headers=header).status_code == 200, (patient_id, path)
 
 
 def test_exempt_modules_are_exactly_the_hospital_level_ones():
-    assert HOSPITAL_LEVEL_MODULES == {"hospital", "platform", "integration"}
+    # auth: sign-in, sign-out and who is signed in need no open patient.
+    assert HOSPITAL_LEVEL_MODULES == {"hospital", "platform", "integration", "insights", "auth"}
 
 
 
@@ -111,9 +116,9 @@ def test_the_seeded_cohort_is_gone(client):
 
 @pytest.mark.parametrize("mode", ["start", "rehearsal"])
 def test_demo_reset_works_in_both_modes(client, mode):
-    assert client.post(f"/api/demo/reset?mode={mode}").json() == {"ok": True, "mode": mode}
+    assert client.post(f"/api/demo/reset?mode={mode}", headers={"X-User-Id": "u_meera"}).json() == {"ok": True, "mode": mode}
     # even when a stale browser still names a cohort patient
-    assert client.post(f"/api/demo/reset?mode={mode}", headers={"X-Patient-Id": "pat_joseph"}).status_code == 200
+    assert client.post(f"/api/demo/reset?mode={mode}", headers={"X-Patient-Id": "pat_joseph", **{"X-User-Id": "u_meera"}}).status_code == 200
     assert [p["id"] for p in client.get("/api/patients").json()["patients"]] == ["pat_ravi"]
     rows = client.get("/api/hospital/dashboard").json()["patients"]
     assert [row["patient_id"] for row in rows] == ["pat_ravi"]

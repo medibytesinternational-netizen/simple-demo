@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from ..db import utcnow
 from ..models import Encounter, Patient, TimelineEvent
 from ..models_ext.s17_integration import IntegrationSync
+from ..services.row_lock import lock_row
 from ..services.rules import evaluate_rules
 from ..services.timeline import add_audit, add_event, get_state, new_id
 from .fhir import bundle_to_events, source_label
@@ -67,6 +68,7 @@ def ingest_bundle(
 
     def events_for(patient: Patient) -> dict[str, list[TimelineEvent]]:
         if patient.id not in known:
+            lock_row(db, patient)  # a delivery of the same bundle at the same moment waits, then sees these events
             found: dict[str, list[TimelineEvent]] = {}
             rows = db.scalars(
                 select(TimelineEvent).where(TimelineEvent.patient_id == patient.id, TimelineEvent.source == source)

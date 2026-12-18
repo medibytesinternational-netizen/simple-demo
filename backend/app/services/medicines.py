@@ -17,12 +17,14 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..errors import UserFacingError
 from .. import clock
 from ..models import Encounter, Patient, TimelineEvent
 from ..dates import parse_hospital_datetime
 from ..models_ext.f06_decisions import ReconciliationDecision
 from .identity import acting_name
 from .reconciliation import reconciliation
+from .row_lock import lock_row
 from .timeline import add_audit, add_event, get_encounter, get_patient, get_state, new_id, require_open_encounter
 
 DECISIONS = ("continue", "hold", "stop", "change")
@@ -34,7 +36,8 @@ ORDER_FIELDS = ("dose", "route", "frequency", "indication")
 # --------------------------------------------------------------------------
 def load_decisions(db: Session, patient: Patient, encounter: Encounter) -> list[dict[str, Any]]:
     """Decisions for this encounter, oldest first (the newest one wins when merged)."""
-    rows = db.scalars(
+    cache = db.info.get("prefetch")  # set by timeline.prefetched while a hospital-wide view runs
+    rows = cache["decisions"].get((patient.id, encounter.id), []) if cache is not None and "decisions" in cache else db.scalars(
         select(ReconciliationDecision)
         .where(
             ReconciliationDecision.patient_id == patient.id,
@@ -189,28 +192,29 @@ def place_order(
     fields: dict[str, str | None],
 ) -> TimelineEvent:
     """Start, stop or change an inpatient medicine. The caller must be allowed to order."""
+    lock_row(db, encounter)  # orders for one stay go one at a time, so two starts cannot both find no active order
     require_open_encounter(encounter)
     state = get_state(db, patient, encounter)
     active = _active_order(state, drug)
     given = {key: (fields.get(key) or "").strip() for key in ORDER_FIELDS}
     if action == "start":
         if active:
-            raise ValueError(f"{active['drug']} is already active. Use change to alter the order.")
+            raise UserFacingError(f"{active['drug']} is already active. Use change to alter the order.")
         values = given
         name = drug
     elif action == "stop":
         if not active:
-            raise ValueError(f"There is no active order for {drug} to stop.")
+            raise UserFacingError(f"There is no active order for {drug} to stop.")
         values = {key: str(active.get(key, "") or "") for key in ORDER_FIELDS}
         name = active["drug"]
     else:  # change
         if not active:
-            raise ValueError(f"There is no active order for {drug} to change. Use start.")
+            raise UserFacingError(f"There is no active order for {drug} to change. Use start.")
         if not any(given.values()):
-            raise ValueError("Give at least one of dose, route, frequency or indication to change.")
+            raise UserFacingError("Give at least one of dose, route, frequency or indication to change.")
         values = {key: given[key] or str(active.get(key, "") or "") for key in ORDER_FIELDS}
         if all(_norm(values[key]) == _norm(str(active.get(key, "") or "")) for key in ORDER_FIELDS):
-            raise ValueError("The change is the same as the active order.")
+            raise UserFacingError("The change is the same as the active order.")
         name = active["drug"]
 
     actor = acting_name()
@@ -264,7 +268,7 @@ def _parse_time(value: str | None) -> datetime:
         return clock.now()
     parsed = parse_hospital_datetime(value)
     if parsed is None:
-        raise ValueError("given_at must be an ISO date and time, for example 2026-10-20T09:30:00")
+        raise UserFacingError("given_at must be an ISO date and time, for example 2026-10-20T09:30:00")
     return parsed
 
 
@@ -282,13 +286,13 @@ def record_administration(
     if not order or order.patient_id != patient.id:
         raise LookupError(order_event_id)
     if order.type != "med_order":
-        raise ValueError("That event is not a medicine order, so no dose can be recorded against it.")
+        raise UserFacingError("That event is not a medicine order, so no dose can be recorded against it.")
     encounter = get_encounter(db, order.encounter_id)
     require_open_encounter(encounter)
     state = get_state(db, patient, encounter)
     active = next((med for med in state["active_meds"] if med["event_id"] == order.id), None)
     if active is None:
-        raise ValueError("That is not the current active order for this medicine, so no dose can be recorded against it.")
+        raise UserFacingError("That is not the current active order for this medicine, so no dose can be recorded against it.")
     when = _parse_time(given_at)
     actor = acting_name()
     event = add_event(
