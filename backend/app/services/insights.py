@@ -18,6 +18,7 @@ from typing import Any, Callable
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..errors import UserFacingError
 from ..db import utcnow
 from ..integrations import outbox
 from ..models import (
@@ -132,7 +133,7 @@ class Window:
 def window(period: str, now: datetime | None = None, first: date | None = None) -> Window:
     """``first`` is the first day with records, the start of All time."""
     if period not in PERIOD_DAYS and period != ALL_TIME:
-        raise ValueError(f"Period must be one of {', '.join([*PERIOD_DAYS, ALL_TIME])}")
+        raise UserFacingError(f"Period must be one of {', '.join([*PERIOD_DAYS, ALL_TIME])}")
     now = now or utcnow()
     if period == ALL_TIME:
         # shortcut: one chart point per day; group by week if the history grows past a few hundred days.
@@ -837,7 +838,7 @@ def records(
     rule: str | None, offset: int, limit: int,
 ) -> dict[str, Any]:
     if kind not in RECORD_KINDS:
-        raise ValueError(f"Unknown record list {kind}")
+        raise UserFacingError(f"Unknown record list {kind}")
     if day:
         start, end = _day_bounds(day, d.now)
     else:

@@ -55,7 +55,7 @@ def claim_prep(
     encounter: Encounter,
     state: dict[str, Any],
 ) -> dict[str, Any]:
-    all_events = list_events(db, patient.id, encounter.id, approved_only=True, limit=1000)
+    all_events = list_events(db, patient.id, encounter.id, approved_only=True, device_limit=1000)
     # A superseded note no longer speaks for the record, so it cannot raise a contradiction.
     events = [event for event in all_events if event.status == "approved"]
     bill = list(

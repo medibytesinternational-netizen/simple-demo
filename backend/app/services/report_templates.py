@@ -19,6 +19,8 @@ from ..models import LLMCall
 from ..schemas import ADMISSION_HEARD_SECTIONS, OPD_HEARD_SECTIONS
 from . import llm
 from .medibytes_note import NOTE_FIELDS, NOTE_SECTIONS, note_segments
+from . import outside_ai
+from .identity import current_patient_id
 from .timeline import new_id
 
 # key, rule, source fields, example sentence, example item, allow_many
@@ -366,6 +368,7 @@ def generate_report_template(
     errors: list[str] = []
     usage = {"latency_ms": 0, "input_tokens": 0, "output_tokens": 0}
     sections: dict[str, list[dict[str, Any]]]
+    went_live = mode == "live"
 
     if mode == "live":
         try:
@@ -379,6 +382,17 @@ def generate_report_template(
     else:
         sections = _cached_sections(feature, normalized)
 
+    if went_live:
+        outside_ai.record_call(
+            db,
+            service=outside_ai.llm_service(),
+            purpose=f"report_template:{feature}",
+            patient_id=current_patient_id() or None,
+            outcome="sent" if mode == "live" else "fell_back_to_cached",
+            feature=feature,
+            model=settings.active_model,
+            characters=len(str(context)),
+        )
     content = _content(feature, sections, normalized, event_id, review)
     context_hash = llm.context_hash(context)
     call = LLMCall(

@@ -4,6 +4,7 @@
     python -m app.migrate_files --copy          encrypt each file into the object store, read it back and check it
     python -m app.migrate_files --switch        start reading the files whose copy is verified from the object store
     python -m app.migrate_files --revert        read them from the database again (their database bytes are still there)
+    python -m app.migrate_files --orphans       list encrypted objects no file row points at (read only; deletes nothing)
 
 Add --prefix=intake/ to limit any of these to keys starting with that, and --limit=N to stop after N files.
 
@@ -158,8 +159,34 @@ def run(mode: str = "dry-run", limit: int | None = None, confirm_production: boo
     return report
 
 
+def orphans() -> dict:
+    """Objects of this hospital in the store that no file row points at. Read only, nothing is deleted (AUD-23).
+
+    A failed or interrupted write can leave an encrypted object behind: wasted space, never exposed. An object
+    written a moment ago whose row is not committed yet also shows here, so run this when the app is quiet and
+    delete only what is still listed on a second run. The listed keys are random ids, not file names."""
+    cfg = file_store.settings
+    store = object_store.store_for(cfg)
+    if store is None:
+        raise StorageError("Set STORAGE_BACKEND to filesystem or s3 (and its settings) first")
+    with SessionLocal() as db:
+        known = set(db.scalars(select(StoredFile.object_key).where(StoredFile.object_key.isnot(None))))
+    stored = [key for key in store.keys() if key.startswith(cfg.tenant_id + "/")]
+    lost = [key for key in stored if key not in known]
+    missing = sorted(known - set(stored))
+    return {"tenant": cfg.tenant_id, "objects_in_store": len(stored), "orphans": lost, "rows_with_no_object": missing}
+
+
 def main(argv: list[str]) -> int:
     flags = set(argv)
+    if "--orphans" in flags:
+        try:
+            report = orphans()
+        except StorageError as exc:
+            print(f"{exc}. Nothing was changed.", file=sys.stderr)
+            return 1
+        print(json.dumps(report, indent=2))
+        return 1 if report["rows_with_no_object"] else 0
     mode = "dry-run"
     for name in ("copy", "switch", "revert"):
         if f"--{name}" in flags:

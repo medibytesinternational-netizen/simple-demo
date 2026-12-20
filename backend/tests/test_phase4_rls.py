@@ -66,7 +66,7 @@ def test_production_on_postgresql_needs_a_separate_owner_login_for_migrations():
 
 def test_sqlite_and_development_need_no_migration_login():
     sqlite = dataclasses.replace(_production(), database_url="sqlite:///x.db", clinical_pg_schema=False,
-                                 migration_database_url="")
+                                 migration_database_url="", demo_sqlite_ok=True)  # production on SQLite needs the demo opt-in (AUD-05)
     assert startup_problems(sqlite, under_pytest=False) == []
     development = dataclasses.replace(_production(migration_database_url=""), medibytes_env="development")
     assert startup_problems(development, under_pytest=False) == []

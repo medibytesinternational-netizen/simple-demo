@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { sentenceCase } from "../components/sentenceCase";
 import { Link } from "react-router-dom";
 import { ALERT_TARGET } from "../components/nextStep";
 import { get } from "../api";
@@ -152,7 +153,7 @@ export function PatientOverviewPage() {
     <div className="page his-dash">
       <header className="page-header">
         <div className="page-header-text">
-          <h1 className="page-h1">Patient Dashboard</h1>
+          <h1 className="page-h1">{sentenceCase("Patient Dashboard")}</h1>
           <p className="page-desc">Everything about this patient at a glance. Updates as notes, results and orders are added.</p>
         </div>
         <div className="page-header-actions button-row">

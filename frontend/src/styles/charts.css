@@ -21,14 +21,14 @@ a.bar-row:hover, button.bar-row:hover { background: var(--surface-2); border-col
 .bar-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .bar-label { font-size: var(--fs-sm); font-weight: 600; min-width: 0; }
 .bar-value { font-size: var(--fs-sm); font-weight: 750; color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.bar-unit { font-size: 11px; font-weight: 600; color: var(--muted); }
+.bar-unit { font-size: 12px; font-weight: 600; color: var(--muted); }
 .bar-track { height: 7px; border-radius: 999px; background: var(--surface-3); overflow: hidden; }
 .bar-fill { display: block; height: 100%; border-radius: 999px; background: var(--chart-2); transform-origin: left; animation: bar-reveal var(--dur-chart) var(--ease-out) both; }
 .bar-fill.tone-accent { background: linear-gradient(90deg, var(--chart-1), var(--chart-2)); }
 .bar-fill.tone-critical { background: var(--critical); }
 .bar-fill.tone-warning { background: var(--warning-solid); }
 .bar-fill.tone-neutral { background: var(--muted-2); }
-.bar-note { font-size: 11.5px; color: var(--muted); line-height: 1.35; }
+.bar-note { font-size: 12px; color: var(--muted); line-height: 1.35; }
 @keyframes bar-reveal { from { transform: scaleX(0); } to { transform: scaleX(1); } }
 
 /* ICU / observations trend */
@@ -54,8 +54,8 @@ a.bar-row:hover, button.bar-row:hover { background: var(--surface-2); border-col
 .ref-band { position: absolute; top: 0; bottom: 0; border-radius: 999px; background: var(--chart-4); }
 .ref-marker { position: absolute; top: -2px; width: 4px; height: 12px; margin-left: -2px; border-radius: 2px; background: var(--chart-1); box-shadow: 0 0 0 2px var(--surface); }
 .ref-marker.is-out { background: var(--warning-solid); }
-.ref-bounds { display: flex; justify-content: space-between; font-size: 10px; color: var(--muted-2); font-variant-numeric: tabular-nums; }
-.ref-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11.5px; color: var(--muted); }
+.ref-bounds { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted-2); font-variant-numeric: tabular-nums; }
+.ref-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--muted); }
 .ref-flag { color: var(--warning); font-weight: 650; }
 
 @media (prefers-reduced-motion: reduce) {
@@ -78,11 +78,11 @@ a.bar-row:hover, button.bar-row:hover { background: var(--surface-2); border-col
 .pill-bar-fill.tone-warning { background: linear-gradient(180deg, #fbbf24, #d97706); }
 .pill-bar-tip {
   position: absolute; left: 50%; top: -30px; transform: translateX(-50%); white-space: nowrap; z-index: 1;
-  padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; background: var(--surface); color: var(--text); border: 1px solid var(--accent-line, var(--border)); box-shadow: var(--shadow-sm);
+  padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; background: var(--surface); color: var(--text); border: 1px solid var(--accent-line, var(--border)); box-shadow: var(--shadow-sm);
 }
 .pill-bar.is-highlight .pill-bar-track { box-shadow: 0 0 0 3px var(--accent-soft); }
 .pill-bar-value { font-size: var(--fs-xs); font-weight: 700; font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
-.pill-bar-label { font-size: 11px; color: var(--muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: -4px; }
+.pill-bar-label { font-size: 12px; color: var(--muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: -4px; }
 @keyframes pill-grow { from { transform: scaleY(0); } to { transform: none; } }
 
 /* semicircle gauge */

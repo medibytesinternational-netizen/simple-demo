@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from sqlalchemy import event, select, text
 from sqlalchemy.orm import Session
 
+from .errors import UserFacingError
 from .config import MIN_SECRET_LENGTH, settings
 from .dates import HOSPITAL_TIMEZONE
 from .db import utcnow
@@ -196,7 +197,7 @@ def _sign(payload: dict, key: str) -> str:
 def _usable_key(key: str | None) -> str:
     key = key if key is not None else settings.audit_checkpoint_key
     if len(key) < MIN_SECRET_LENGTH:
-        raise ValueError(f"AUDIT_CHECKPOINT_KEY must be set, at least {MIN_SECRET_LENGTH} characters, to sign or check a checkpoint")
+        raise UserFacingError(f"AUDIT_CHECKPOINT_KEY must be set, at least {MIN_SECRET_LENGTH} characters, to sign or check a checkpoint")
     return key
 
 
@@ -205,9 +206,9 @@ def make_checkpoint(db: Session, key: str | None = None) -> dict:
     key = _usable_key(key)
     report = verify_chain(db)
     if not report["ok"]:
-        raise ValueError(f"The chain does not verify (first break at entry {report['first_break_seq']}); not signing it")
+        raise UserFacingError(f"The chain does not verify (first break at entry {report['first_break_seq']}); not signing it")
     if not report["chained_entries"]:
-        raise ValueError("No chained audit entries yet; nothing to checkpoint")
+        raise UserFacingError("No chained audit entries yet; nothing to checkpoint")
     payload = {
         "version": 1, "hospital": report["hospital"], "seq": report["head_seq"], "row_hash": report["head_hash"],
         "chained_entries": report["chained_entries"], "legacy_entries": report["legacy_entries"],

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -10,10 +11,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
+from starlette.routing import compile_path
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import background, clock
 from .api import router
+from .routes import MODULE_ROUTERS
+from .errors import UserFacingError
+from .request_limits import BodyLimitMiddleware
+from .security_headers import security_headers
+from . import local_demo
 from .config import settings, startup_problems
 from .db import SessionLocal, init_db
 from .seed import ensure_seed, latest_recorded_time
@@ -41,7 +48,9 @@ async def lifespan(app: FastAPI):
         await background.stop(tasks)
 
 
-app = FastAPI(title="MediBytes ARD Demo", version="1.0.0", lifespan=lifespan)
+# The interactive API documentation lists every route and field; it is for development only (AUD-19).
+_DOCS = {} if settings.medibytes_env != "production" else {"docs_url": None, "redoc_url": None, "openapi_url": None}
+app = FastAPI(title="MediBytes ARD Demo", version="1.0.0", lifespan=lifespan, **_DOCS)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -104,7 +113,7 @@ async def identity_middleware(request: Request, call_next):
         else:
             tokens = identity.set_context(None, patient_id)
     except ValueError as exc:
-        return JSONResponse(status_code=400, content={"detail": str(exc)})
+        return JSONResponse(status_code=400, content={"detail": _error_text(exc)})
     try:
         response = await call_next(request)
     finally:
@@ -128,7 +137,7 @@ def _csrf_ok(request: Request) -> bool:
     return request.method in SAFE_METHODS or request.headers.get(CSRF_HEADER) == CSRF_VALUE
 
 
-PUBLIC_API_PATHS = {"/api/health", "/api/auth/login", "/api/auth/logout"}
+PUBLIC_API_PATHS = {"/api/health", "/api/auth/login", "/api/auth/logout", "/api/auth/demo"}
 
 
 def _needs_actor(request: Request) -> bool:
@@ -146,9 +155,11 @@ def _is_system_route(request: Request) -> bool:
     """
     global _system_route_paths
     if _system_route_paths is None:
+        # The feature routers are read as written: a route's path there lacks only the /api prefix.
         _system_route_paths = [
-            route.path_regex
-            for route in app.routes
+            compile_path(router.prefix + route.path)[0]
+            for module_router in MODULE_ROUTERS
+            for route in module_router.routes
             if isinstance(route, APIRoute)
             and any(getattr(dep.call, "system_only", False) for dep in route.dependant.dependencies)
         ]
@@ -160,6 +171,13 @@ def _is_system_route(request: Request) -> bool:
 _problems = startup_problems(settings, under_pytest="pytest" in sys.modules)
 if _problems:
     raise RuntimeError("Refusing to start:\n- " + "\n- ".join(_problems))
+if settings.outside_ai_notice():
+    logging.getLogger("medibytes.startup").warning(settings.outside_ai_notice())
+if settings.local_demo_login:  # said once at start-up, so nobody wonders why the one-click sign-in is (not) there
+    _why_off = local_demo.environment_problem(settings)
+    logging.getLogger("medibytes.startup").warning(
+        f"LOCAL_DEMO_LOGIN is OFF: {_why_off}" if _why_off else "LOCAL DEMO SIGN-IN IS ON: anyone on this computer can sign in as any of the four demo roles without a password. Development only; use synthetic data."
+    )
 
 # Added after the identity middleware so it wraps it: the session is read before identity runs.
 app.add_middleware(
@@ -172,9 +190,37 @@ app.add_middleware(
 )
 
 
+# Inside the security headers (so a 413 carries them) and outside the session and sign-in checks.
+app.add_middleware(BodyLimitMiddleware)
+
+_SECURITY_HEADERS = security_headers(production=settings.medibytes_env == "production")
+
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    """Outermost, so refusals (401, 403, 400) and static files carry the headers too."""
+    response = await call_next(request)
+    for name, value in _SECURITY_HEADERS.items():
+        response.headers[name] = value
+    return response
+
+
+GENERIC_ERROR = "The request could not be processed. Check what was entered and try again."
+_log = logging.getLogger("medibytes.errors")
+
+
+def _error_text(exc: ValueError) -> str:
+    """A message written for the user is shown as written. Any other ValueError may come from a library or a
+    parsing mistake and carry internal detail or data: the user gets a fixed message and the log gets the class (AUD-21)."""
+    if isinstance(exc, UserFacingError):
+        return str(exc)
+    _log.warning("Unexpected %s answered with the fixed message", exc.__class__.__name__)
+    return GENERIC_ERROR
+
+
 @app.exception_handler(ValueError)
 async def value_error_handler(request: Request, exc: ValueError):
-    return JSONResponse(status_code=400, content={"detail": str(exc)})
+    return JSONResponse(status_code=400, content={"detail": _error_text(exc)})
 
 
 @app.exception_handler(EncounterLocked)
@@ -204,12 +250,31 @@ def health():
 
 
 FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
-if FRONTEND_DIST.exists():
-    app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")
 
-    @app.get("/{full_path:path}")
+
+def frontend_file(dist: Path, requested: str) -> Path:
+    """The file to serve for a requested path: a real file inside ``dist``, else the app's index page.
+
+    The path is resolved first, so ``..``, an absolute path, a backslash and a symlink are all followed to where
+    they really point, and the file is served only if that is still inside ``dist``. The route is public (it
+    sits outside /api/), so nothing outside ``dist`` may ever be reachable through it."""
+    root = dist.resolve()
+    try:
+        candidate = (root / requested).resolve()
+        if candidate.is_relative_to(root) and candidate.is_file():
+            return candidate
+    except (OSError, ValueError):  # a NUL byte, or a path the system cannot read
+        pass
+    return root / "index.html"
+
+
+def mount_frontend(application: FastAPI, dist: Path) -> None:
+    application.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
+
+    @application.get("/{full_path:path}")
     def spa(full_path: str):
-        candidate = FRONTEND_DIST / full_path
-        if candidate.is_file():
-            return FileResponse(candidate)
-        return FileResponse(FRONTEND_DIST / "index.html")
+        return FileResponse(frontend_file(dist, full_path))
+
+
+if FRONTEND_DIST.exists():
+    mount_frontend(app, FRONTEND_DIST)

@@ -66,7 +66,7 @@ def _add_document(doc_id, doc_type, patient_id="pat_ravi", status="reviewed"):
 
 
 def _prep(client):
-    return client.get("/api/revenue/claim-prep").json()
+    return client.get("/api/revenue/claim-prep", headers={"X-User-Id": "u_meera"}).json()  # billing: the Admin's
 
 
 def _pre_auth_present(prep):

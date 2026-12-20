@@ -15,6 +15,8 @@ from ..prompts import VERSIONS, load_prompt
 from ..schemas import FEATURE_MODELS
 from .cached import cached_draft
 from .context import allowed_evidence_ids, context_hash
+from . import outside_ai
+from .identity import current_patient_id
 from .timeline import new_id
 
 NUMBER_UNIT_RE = re.compile(
@@ -290,6 +292,7 @@ def generate_draft(
     errors: list[str] = []
 
     reason: str | None = None
+    went_live = mode == "live"
 
     if mode == "live":
         release_if_read_only(db)  # the model call (up to ~45 s, twice with a repair) needs no connection
@@ -340,6 +343,17 @@ def generate_draft(
             errors.append(FALLBACK_PREFIX + reason)
     else:
         content = cached_draft(feature, context)
+    if went_live:
+        outside_ai.record_call(
+            db,
+            service=outside_ai.llm_service(),
+            purpose=f"note_draft:{feature}",
+            patient_id=current_patient_id() or None,
+            outcome="sent" if mode == "live" else "fell_back_to_cached",
+            feature=feature,
+            model=settings.active_model,
+            characters=len(json.dumps(context, default=str)),
+        )
 
     if feature == "F3":
         from .cached.f03_round import normalize_round_tasks
@@ -393,7 +407,8 @@ def generate_draft(
         )
         db.add(call)
         db.flush()
-        raise DraftGenerationError(f"Draft failed schema validation: {exc}", call.id) from exc
+        # The validator's text (field names, values from the draft) stays in the call log above, not in the answer.
+        raise DraftGenerationError("The draft did not match the required format, so it was not saved. Try again.", call.id) from exc
 
     evidence_errors = validate_evidence(content, context)
     number_errors = validate_numbers(content, context)

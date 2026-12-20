@@ -1,13 +1,17 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiError, get, post, session, signOut } from "../api";
+import { ApiError, demoSignIn, get, localDemoRoles, post, session, signOut } from "../api";
 import { useCan } from "../session";
 import type { AppState, Credits, Meta } from "../types";
 import { EvidenceDrawer } from "./Evidence";
 import { Modal } from "./Modal";
 import { Launchpad } from "./Launchpad";
 import { NotForRole, PatientBar, Sidebar, TopBar } from "./Chrome";
+import { Toaster } from "./Toaster";
+import { ShortcutHelp, useShortcuts } from "./shortcuts";
+import { rememberPatient } from "./recents";
+import { Tour, tourSeen } from "./Tour";
 import { findActive, isPatientRoute } from "./modules";
 import { ROLES, STAFF, canSee, previewStaff, type AppRole } from "./roles";
 import { DEMO_MODE, PREVIEW_LABEL } from "../demo/config";
@@ -39,9 +43,13 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
   const [resetOpen, setResetOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [role, setRole] = useState<AppRole>(initialRole);
   const canReset = useCan("reset_workspace");
+  // Only the server can say yes (local development); otherwise null and nothing about it shows.
+  const demoRoles = useQuery({ queryKey: ["local-demo-roles"], queryFn: localDemoRoles, staleTime: Infinity, enabled: !DEMO_MODE }).data;
 
   const meta = useQuery<Meta>({ queryKey: ["meta"], queryFn: () => get<Meta>("/meta"), refetchInterval: 30000 });
   const patientId = meta.data?.patient.id;
@@ -74,6 +82,24 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // UX-09/10: G-key navigation, J/K rows, "/" to the table filter, "?" for the list. Keys never act on a clinical record.
+  const go = useCallback((to: string) => navigate(to), [navigate]);
+  const openHelp = useCallback(() => setHelpOpen(true), []);
+  useShortcuts({ role, go, openHelp });
+
+  // UX-11: a quick action opens an existing page and focuses its existing form (best effort, for about 3 seconds).
+  useEffect(() => {
+    const target = (location.state as { quick?: string } | null)?.quick;
+    if (!target) return;
+    let tries = 0;
+    const timer = window.setInterval(() => {
+      const el = document.querySelector<HTMLElement>(`[data-quick="${target}"]`);
+      if (el) { el.scrollIntoView({ block: "center" }); el.focus(); window.clearInterval(timer); }
+      else if (++tries > 15) window.clearInterval(timer);
+    }, 200);
+    return () => window.clearInterval(timer);
+  }, [location.key]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // A page change closes the phone navigation drawer.
   useEffect(() => setNavOpen(false), [location.pathname, location.search]);
 
@@ -96,13 +122,22 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
   const documents = state.data?.documents.filter((d) => AWAITING_REVIEW.has(d.ocr_status)).length || 0;
   const labs = state.data?.unreviewed_labs.length || 0;
   const counts = { alerts: openAlerts, overdue, documents, labs };
+  // Status chip beside the patient's name: only what is already known (open alerts, a discharged stay); never "stable".
+  const openCritical = state.data?.alerts.filter((a) => a.status === "open" && a.severity === "critical").length || 0;
+  const patientStatus = meta.data?.encounter?.status === "discharged" ? { tone: "neutral" as const, text: "Discharged" }
+    : openCritical ? { tone: "critical" as const, text: "Critical" }
+    : openAlerts ? { tone: "warning" as const, text: "Alert" } : undefined;
   // Admin's Billing without a chosen patient is the hospital overview: no patient bar.
   const billingOverview = role === "admin" && location.pathname === "/revenue" && !new URLSearchParams(location.search).get("patient");
   const inPatient = isPatientRoute(location.pathname) && !billingOverview;
+  // UX-01: the patient on screen goes into this session's recent list (the ID only).
+  useEffect(() => { if (inPatient && patientId) rememberPatient(patientId); }, [inPatient, patientId]);
   const allowed = !active || canSee(role, active.id);
   const me = DEMO_MODE ? previewStaff(session.user()) : session.signedIn();
   const userId = me?.id ?? "";
   const userName = me?.name ?? "";
+  // UX-33: the tour opens once for a user who has not seen it; it can be skipped and replayed from Workspace settings.
+  useEffect(() => { if (userId && !tourSeen(userId)) setTourOpen(true); }, [userId]);
 
   const toggleNav = () => {
     if (isNarrow()) { setNavOpen((v) => !v); return; }
@@ -122,6 +157,7 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
         userName={userName}
         counts={counts}
         preview={DEMO_MODE ? PREVIEW_LABEL : undefined}
+        demoRoles={demoRoles}
         onMenu={toggleNav}
         onSearch={() => setSearchOpen(true)}
         onControls={() => setResetOpen(true)}
@@ -132,6 +168,10 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
           queryClient.clear();
           navigate(ROLES[next.app].home);
         }}
+        onSwitchDemoRole={(key) => {
+          // A fresh page load is the cleanest way to forget everything read as the last role.
+          void demoSignIn(key).then(() => { queryClient.clear(); window.location.assign("/"); }, () => { window.location.assign("/"); });
+        }}
         onSignOut={() => { void signOut().then(() => navigate("/")); }}
       />
 
@@ -140,6 +180,7 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
           role={role}
           counts={counts}
           patientName={meta.data?.patient.name}
+          patientPlace={[meta.data?.encounter?.ward, meta.data?.encounter?.bed].filter(Boolean).join(" / ")}
           inPatient={inPatient}
           open={navOpen}
           collapsed={collapsed}
@@ -149,13 +190,14 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
 
         <div className="app-main">
           {inPatient && meta.data ? (
-            <PatientBar patient={{
+            <PatientBar crumb={{ listTo: canSee(role, "patients") ? "/patients" : undefined, page: active && active.to !== "/patient" ? active.label : undefined }} patient={{
               name: meta.data.patient.name,
               mrn: meta.data.patient.mrn,
               age: meta.data.patient.age,
               sex: meta.data.patient.sex,
               place: [meta.data.encounter?.ward, meta.data.encounter?.bed].filter(Boolean).join(" / "),
               allergies: meta.data.patient.allergies || [],
+              status: patientStatus,
             }} />
           ) : null}
 
@@ -167,6 +209,9 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
         </div>
       </div>
 
+      <Toaster />
+      {tourOpen && userId ? <Tour role={role} userId={userId} onClose={() => setTourOpen(false)} /> : null}
+      {helpOpen ? <ShortcutHelp role={role} onClose={() => setHelpOpen(false)} /> : null}
       {searchOpen ? <Launchpad role={role} counts={counts} onClose={() => setSearchOpen(false)} /> : null}
       <EvidenceDrawer />
 
@@ -189,6 +234,7 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
               {credits.data ? ` ${credits.data.balance.toLocaleString()} of ${credits.data.pack_size.toLocaleString()} credits remaining.` : ""}
             </p>
           ) : null}
+          {canReset ? <p className="small mt-3 mb-0"><span className="demo-only">Demo only</span> Resetting replaces the demo patient's records. It is not a clinical action.</p> : null}
           {canReset ? <div className="grid-2 mt-3">
             <button className="choice-card" onClick={() => reset.mutate("start")} disabled={reset.isPending || DEMO_MODE}>
               <span className="card-title">Fresh start</span>
@@ -200,6 +246,7 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
             </button>
           </div> : null}
           <div className="button-row mt-3">
+            <button className="btn" onClick={() => { setResetOpen(false); setTourOpen(true); }}>Take the tour</button>
             <button className="btn" onClick={() => {
               if (document.fullscreenElement) void document.exitFullscreen();
               else void document.documentElement.requestFullscreen?.();

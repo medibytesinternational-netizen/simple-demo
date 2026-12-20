@@ -70,9 +70,12 @@ def pytest_runtest_teardown(item):
 
     db = SessionLocal()
     try:
+        # A test that never touches the database can run before the app has created its tables (an empty
+        # database, as in CI): there is nothing to record for it.
+        present = set(inspect(db.get_bind()).get_table_names())
         _final[item.nodeid] = {t.name: {str(i): {k: _plain(v) for k, v in r._mapping.items()}
                                         for i, r in enumerate(db.execute(select(t)))}
-                               for t in Base.metadata.sorted_tables}
+                               for t in Base.metadata.sorted_tables if t.name in present}
     finally:
         db.close()
 

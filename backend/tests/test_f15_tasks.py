@@ -205,6 +205,9 @@ def test_unassigned_task_cannot_be_acknowledged(client):
 def test_overdue_task_escalates_without_a_manual_sweep(client):
     task = _make(client, due_in_hours=-6)
     assert _row(task["id"])["level"] == 0  # nothing has swept yet
+    client.get("/api/tasks")  # reading the board does not sweep (AUD-22); the background job does
+    assert _row(task["id"])["level"] == 0
+    background.run_job("task-escalation")
     listed = {t["id"]: t for t in client.get("/api/tasks").json()["tasks"]}
     assert listed[task["id"]]["escalation_level"] == 1
     assert listed[task["id"]]["escalation_reason"].startswith("Automatically escalated after")

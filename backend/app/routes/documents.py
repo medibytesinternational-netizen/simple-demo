@@ -7,11 +7,12 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
+from ..errors import UserFacingError
 from ..services import credits, file_store, uploads
 from ..services.identity import acting_name, current_patient_id, require
 from ..db import get_db, utcnow
@@ -19,6 +20,7 @@ from ..models import (
     Document,
     TimelineEvent,
 )
+from ..services.lab_values import lab_flag
 from ..services.note_document import GENERATED_KIND
 from ..services.ocr import DOC_TYPES, new_document, run_ocr, sample_svg
 from ..services.rules import evaluate_rules
@@ -50,11 +52,11 @@ CREDIT_OPERATION = {
 
 
 class ManualFieldRequest(BaseModel):
-    name: str
-    value: str
-    unit: str = ""
-    reference_range: str = ""
-    collected_at: str = ""
+    name: str = Field(max_length=200)
+    value: str = Field(max_length=5000)
+    unit: str = Field(default="", max_length=50)
+    reference_range: str = Field(default="", max_length=200)
+    collected_at: str = Field(default="", max_length=64)
 
 
 def _get_document(db: Session, document_id: str) -> Document:
@@ -65,22 +67,8 @@ def _get_document(db: Session, document_id: str) -> Document:
 
 
 def _lab_flag(value: Any, reference: str) -> str:
-    """high / low / normal from a range like '0.7 - 1.3', '> 90' or '< 5'; unknown when it cannot be told."""
-    try:
-        numeric = float(str(value).lstrip("<>").strip())
-    except (TypeError, ValueError):
-        return "unknown"
-    text = reference.strip()
-    numbers = [float(n) for n in re.findall(r"\d+(?:\.\d+)?", text)]
-    if len(numbers) >= 2:
-        low, high = numbers[0], numbers[1]
-        return "low" if numeric < low else "high" if numeric > high else "normal"
-    if len(numbers) == 1:
-        if text.startswith(">"):
-            return "normal" if numeric > numbers[0] else "low"
-        if text.startswith("<"):
-            return "normal" if numeric < numbers[0] else "high"
-    return "unknown"
+    """high / low / normal from a range like '0.7 - 1.3', '> 90' or '< 5'; unknown when it cannot be told (AUD-10)."""
+    return lab_flag(value, reference)
 
 
 # --------------------------------------------------------------------------
@@ -108,7 +96,7 @@ def documents_list(encounter_id: str | None = None, include_generated: bool = Fa
 
 
 @router.post("/documents/upload", dependencies=[Depends(require("upload_document"))])
-async def document_upload(
+def document_upload(
     file: UploadFile = File(...),
     doc_type: str = Form("lab_report"),
     db: Session = Depends(get_db),
@@ -116,7 +104,7 @@ async def document_upload(
     if doc_type not in DOC_TYPES:
         raise HTTPException(400, f"Document type must be one of: {', '.join(DOC_TYPES)}")
     patient, encounter, _ = _state(db)
-    contents = await file.read()
+    contents = file.file.read(12 * 1024 * 1024 + 1)
     if len(contents) > 12 * 1024 * 1024:
         raise HTTPException(400, "File too large (max 12 MB)")
     # PDF, JPEG, PNG or WEBP by name and by content; the stored type is the one read from the bytes.
@@ -215,6 +203,8 @@ def document_file(document_id: str, db: Session = Depends(get_db)):
 @router.post("/documents/{document_id}/confirm-field", dependencies=[Depends(require("confirm_document"))])
 def document_confirm_field(document_id: str, body: ConfirmFieldRequest, db: Session = Depends(get_db)):
     document = _get_document(db, document_id)
+    if document.ocr_status == "confirmed":
+        raise HTTPException(409, "This document is already on the timeline")
     extracted = document.extracted or {}
     fields = extracted.get("fields", [])
     if body.index < 0 or body.index >= len(fields):
@@ -296,10 +286,10 @@ def _commit_document(db: Session, document: Document, actor: str, *, auto: bool 
         raise HTTPException(409, "This document is already on the timeline")
     fields = (document.extracted or {}).get("fields", [])
     if not fields:
-        raise ValueError("Nothing to commit. Type the values from the original first.")
+        raise UserFacingError("Nothing to commit. Type the values from the original first.")
     pending = [field for field in fields if float(field.get("confidence", 1)) < 0.8]
     if pending:
-        raise ValueError(
+        raise UserFacingError(
             "Confirm low-confidence fields before committing: "
             + ", ".join(str(field.get("name")) for field in pending)
         )

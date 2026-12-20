@@ -12,6 +12,7 @@ import { usePatientDirectory } from "../components/patientDirectory";
 import type { DirectoryRow } from "../components/patientDirectory";
 import { useOpenChart } from "../components/openChart";
 import { Icon } from "../components/icons";
+import { RefreshBar } from "../components/RefreshBar";
 import { Banner, DataTable, EmptyState, Menu, MenuItem, Pill, SearchInput, Skeleton, Toolbar } from "../components/ui";
 import type { Column, SortState } from "../components/ui";
 
@@ -178,6 +179,7 @@ export function PatientsPage() {
       {notice ? (
         <Banner tone="success" role="status" actions={<button type="button" className="btn btn-ghost btn-sm" onClick={() => setNotice(null)}>Dismiss</button>}>{notice}</Banner>
       ) : null}
+      <RefreshBar updatedAt={directory.updatedAt} fetching={directory.isFetching} onRefresh={() => void directory.refetch()} />
       {directory.error ? <Banner tone="danger" role="alert">Could not load patients: {directory.error.message}</Banner> : null}
 
       <section className="dk-kpis" aria-label="Patients at a glance">

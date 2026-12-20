@@ -9,13 +9,15 @@ from typing import Any
 from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from .. import clock
 from ..integrations import medibytes_transcription
 from ..models import Draft, Encounter, Patient, TimelineEvent
 from ..models_ext.transcription import TranscriptionJob
-from . import credits
+from . import credits, outside_ai
 from .context import create_transcript_event
+from .row_lock import lock_row
 from .medibytes_note import format_note_sections, note_segments
 from .note_structure import transcript_to_note
 from .timeline import add_audit
@@ -103,7 +105,10 @@ def save_transcript(db: Session, job: TranscriptionJob, transcript: str | None) 
     if not text:
         _fail(job, "No speech was found in the recording.")
         return None
-    note, review = transcript_to_note(text)
+    note, review = transcript_to_note(text, db)  # slow (a model call): done before the lock is taken
+    lock_row(db, job)  # an overlapping poll that got here first has saved it; then this one stops
+    if job.job_status == "succeeded" and job.raw_response:
+        return db.get(TimelineEvent, job.transcript_event_id) if job.transcript_event_id else None
     job.raw_response = text
     job.note_content = json.dumps(note, ensure_ascii=False)
     job.needs_review = json.dumps(review, ensure_ascii=False)
@@ -245,6 +250,9 @@ def create_report_draft(db: Session, job: TranscriptionJob) -> Draft | None:
     )
     if job.feature == "F4" and job.role:
         content["role"] = job.role
+    lock_row(db, job)  # after the slow template call; an overlapping poll may have made the draft meanwhile
+    if job.draft_id:
+        return db.get(Draft, job.draft_id)
     draft = create_draft(
         db,
         feature=job.feature,
@@ -318,6 +326,9 @@ async def submit_transcription(
     try:
         acknowledgement = await medibytes_transcription.upload_audio(existing.upload_filename, content_type, audio)
     except medibytes_transcription.MediBytesRequestError as exc:
+        if not isinstance(exc, medibytes_transcription.NotApproved):  # a refused upload sent nothing
+            outside_ai.record_call(db, service="medibytes_transcription", purpose="transcription_upload", patient_id=patient_id,
+                                   entity_id=existing.audio_id, outcome=f"failed_{exc.status_code}", bytes=len(audio))
         existing.job_error = str(exc)
         # shortcut: a timed-out upload may still have created a job upstream (MediBytes has no idempotency key);
         # the retry makes a second job and the first is orphaned. Upgrade if MediBytes adds client-supplied ids.
@@ -326,6 +337,8 @@ async def submit_transcription(
         db.commit()
         raise HTTPException(exc.status_code, str(exc)) from exc
 
+    outside_ai.record_call(db, service="medibytes_transcription", purpose="transcription_upload", patient_id=patient_id,
+                           entity_id=existing.audio_id, bytes=len(audio))
     existing.job_id = acknowledgement["job_id"]
     existing.job_status = "queued"
     charge_once(db, existing)
@@ -344,7 +357,9 @@ async def refresh_transcription_status(db: Session, job: TranscriptionJob) -> st
         return None
     status_error = None
     try:
-        apply_api_status(db, job, await medibytes_transcription.get_job(job.job_id))
+        payload = await medibytes_transcription.get_job(job.job_id)
+        # Saving a finished transcript sorts it with the live model: run that off the event loop.
+        await run_in_threadpool(apply_api_status, db, job, payload)
     except medibytes_transcription.MediBytesRequestError as exc:
         status_error = str(exc)
         job.last_status_checked_at = clock.now()

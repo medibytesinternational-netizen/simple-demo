@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import httpx
 
+from .. import config as app_config
 from ..config import settings
 
 AUDIO_EXTENSIONS = {"wav", "flac", "mp3", "m4a", "ogg", "webm"}
@@ -40,6 +41,16 @@ class MediBytesRequestError(Exception):
         self.status_code = status_code
 
 
+class NotApproved(MediBytesRequestError):
+    """Production without OUTSIDE_AI_APPROVED: nothing was sent."""
+
+    def __init__(self):
+        super().__init__(
+            503,
+            "Outside AI services are not approved for this deployment (OUTSIDE_AI_APPROVED is not set). The recording was not sent.",
+        )
+
+
 def upload_filename(filename: str | None, content_type: str | None) -> str | None:
     """A file name whose extension MediBytes accepts, or None when the file is not a supported audio type."""
     name = (filename or "").rsplit("/", 1)[-1]
@@ -58,6 +69,8 @@ def _detail(response: httpx.Response) -> str:
 
 
 async def _request(method: str, path: str, *, files=None, timeout_seconds: float | None = None) -> tuple[int, dict]:
+    if not app_config.settings.outside_ai_allowed:  # read from the app settings, not the (patchable) names below
+        raise NotApproved()
     api_key = settings.medibytes_api_key
     if not api_key:
         # A key problem is server configuration, not the user's login: never pass 401 to the browser.

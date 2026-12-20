@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import logging
 import re
 from datetime import date
 from typing import Any
@@ -15,7 +16,13 @@ from ..config import settings
 from ..db import utcnow
 from ..models import Document
 from .cached import f11_investigation  # noqa: F401  (kept for context parity)
+from . import outside_ai
 from .timeline import add_audit, new_id
+
+log = logging.getLogger("medibytes.ocr")
+
+MAX_PDF_PAGES = 50  # AUD-12: a longer PDF is read to here, flagged, and never saved without a person
+LIVE_TEXT_LIMIT = 20000  # characters sent to the model
 
 
 def sample_svg(patient_name: str, mrn: str) -> str:
@@ -160,16 +167,23 @@ _RX_LINE = re.compile(
 _LABEL_LINE = re.compile(r"^\s*(" + "|".join(LABELS) + r")\s*:\s*(.*)$", re.I)
 
 
-def _pdf_pages(data: bytes | None) -> list[str]:
+def _pdf_read(data: bytes | None) -> tuple[list[str], int, str | None]:
+    """(text of each page read, pages in the file, error class name or None). Reads at most MAX_PDF_PAGES."""
     if not data:
-        return []
+        return [], 0, None
     try:
         from pypdf import PdfReader
 
         reader = PdfReader(io.BytesIO(data))
-        return [page.extract_text() or "" for page in reader.pages[:10]]
-    except Exception:
-        return []
+        total = len(reader.pages)
+        return [page.extract_text() or "" for page in reader.pages[:MAX_PDF_PAGES]], total, None
+    except Exception as exc:
+        log.warning("A PDF could not be read (%s)", exc.__class__.__name__)
+        return [], 0, exc.__class__.__name__
+
+
+def _pdf_pages(data: bytes | None) -> list[str]:
+    return _pdf_read(data)[0]
 
 
 def _pdf_text(data: bytes | None) -> str:
@@ -301,7 +315,7 @@ def _live_extract(document: Document, data: bytes | None, is_image: bool) -> dic
         pdf_text = _pdf_text(data)
         if not pdf_text:
             raise ValueError("PDF has no extractable text layer")
-        user_content = f"Extract the fields of this {label} from this PDF text. Treat the supplied text as the only source.\n\n" + pdf_text[:20000]
+        user_content = f"Extract the fields of this {label} from this PDF text. Treat the supplied text as the only source.\n\n" + pdf_text[:LIVE_TEXT_LIMIT]
     shape = {
         "prescription": "one field per drug: name = drug, value = dose, reference_range = frequency",
         "radiology_report": "one field per Impression/Findings/Conclusion statement: name = the label, value = the text",
@@ -337,21 +351,44 @@ def run_ocr(db: Session, document: Document) -> dict[str, Any]:
     is_image = bool(document.mime and document.mime.startswith("image/"))
     is_pdf = document.mime == "application/pdf" or (document.filename or "").lower().endswith(".pdf")
     used_model = False
+    live_error: str | None = None
     if mode == "live" and document.image_kind == "file" and (is_image or is_pdf):
         try:
             extracted = _live_extract(document, data, is_image)
             used_model = extracted is not None
-        except Exception:
+        except Exception as exc:
             extracted = None
+            live_error = exc.__class__.__name__  # the class only: the message can carry request details
+            log.warning("Live reading of document %s failed (%s); using the text layer", document.id, live_error)
+        outside_ai.record_call(
+            db, service=outside_ai.llm_service(), purpose="document_read", patient_id=document.patient_id, entity_id=document.id,
+            outcome="sent" if used_model else "fell_back_to_text_layer", model=settings.active_model, bytes=len(data or b""),
+        )
+    reading_pdf = is_pdf and document.image_kind == "file"
+    pages, pages_total, read_error = _pdf_read(data) if reading_pdf else ([], 0, None)
+    warnings: list[str] = []
+    truncated = pages_total > len(pages)
+    if truncated:
+        warnings.append(
+            f"Only the first {len(pages)} of {pages_total} pages were read. Check the rest of the file by hand before saving."
+        )
+    if used_model and reading_pdf and len("\n".join(pages).strip()) > LIVE_TEXT_LIMIT:
+        truncated = True
+        warnings.append(
+            f"The model was sent only the first {LIVE_TEXT_LIMIT} characters of the text. Check the rest of the file by hand before saving."
+        )
+    if read_error:
+        warnings.append(f"This PDF could not be read ({read_error}). Type the values from the original.")
     if extracted is None:
         # No key (or the model failed): read the PDF text layer. A scan or image has none, so no fields.
         fallback_date = (document.uploaded_at or utcnow()).date().isoformat()
-        pages = _pdf_pages(data) if (is_pdf and document.image_kind == "file") else []
         extracted = parse_report(doc_type, pages, fallback_date)
     extracted.setdefault("document_type", doc_type)
+    if warnings:
+        extracted["warnings"] = warnings
     document.extracted = extracted
     fields = extracted.get("fields", [])
-    low_confidence = any(float(field.get("confidence", 1)) < 0.8 for field in fields)
+    low_confidence = truncated or any(float(field.get("confidence", 1)) < 0.8 for field in fields)
     if not fields:
         document.ocr_status = "needs_manual_entry"
     else:
@@ -366,7 +403,13 @@ def run_ocr(db: Session, document: Document) -> dict[str, Any]:
         actor_type="model" if used_model else "system",
         actor_name=settings.openai_model if used_model else "Text-layer reader",
         after={"fields": len(fields), "needs_confirmation": low_confidence, "needs_manual_entry": not fields},
-        meta={"mode": mode, "doc_type": doc_type},
+        meta={
+            "mode": mode,
+            "doc_type": doc_type,
+            **({"pages_total": pages_total, "pages_read": len(pages), "truncated": truncated} if reading_pdf else {}),
+            **({"read_error": read_error} if read_error else {}),
+            **({"live_error": live_error} if live_error else {}),
+        },
     )
     return extracted
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from sqlalchemy import select
 
+from ...errors import UserFacingError
 from ...db import utcnow
 from ...models import InvestigationRequest
 from . import ApprovalContext, after_event, payload_builder, validator
@@ -13,18 +14,18 @@ def require_exam_and_plan(ctx: ApprovalContext) -> None:
     if payload.get("format") == "progress_v2":
         # A daily progress-notes row: only the notes as dictated, signed by who dictated them.
         if not [n for n in payload.get("notes") or [] if str((n or {}).get("text") or "").strip()]:
-            raise ValueError("Nothing was heard in this progress note.")
+            raise UserFacingError("Nothing was heard in this progress note.")
         return
     exam = (payload.get("exam") or {}).get("general") or {}
     plan = payload.get("plan") or {}
     if not str(exam.get("text", "")).strip() or not str(plan.get("text", "")).strip():
-        raise ValueError(
+        raise UserFacingError(
             "F4 cannot be approved: the examination and plan are required. "
             "Edit the draft to document them first."
         )
     # A model may never write the examination or plan that gets signed.
     if not exam.get("human_authored") or not plan.get("human_authored"):
-        raise ValueError(
+        raise UserFacingError(
             "F4 cannot be approved: the examination and plan must be written by the clinician, "
             "not generated."
         )

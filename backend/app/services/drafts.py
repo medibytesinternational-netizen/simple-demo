@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..errors import UserFacingError
 from .identity import TASK_ASSIGNEES, acting_name, can, current_patient_id
 from ..db import utcnow
 from ..models import (
@@ -18,6 +19,7 @@ from ..models import (
     TimelineEvent,
 )
 from ..schemas import FEATURE_MODELS
+from .row_lock import lock_row
 from .approval import AFTER_COMMIT, AFTER_EVENT, PAYLOAD_BUILDERS, VALIDATORS, ApprovalContext
 from .timeline import LOCKED_FEATURES, add_audit, add_event, new_id, require_open_encounter
 
@@ -260,6 +262,26 @@ def create_draft(
     return draft
 
 
+def _progress_table(content: dict[str, Any] | None) -> str:
+    """The table a daily progress note belongs to: "doctor" or "nurse". A missing or unknown role is the doctors'
+    table, the same reading approval uses to pick the timeline event, so the permission and the write agree."""
+    role = (content or {}).get("role")
+    return role if role in ("doctor", "nurse") else "doctor"
+
+
+def _keep_progress_table(draft: Draft, content: dict[str, Any]) -> dict[str, Any]:
+    """A daily progress note stays in the table and format it was made with.
+
+    Who may edit or approve it is decided from the draft as saved (may_act_on_draft): nurses sign the nurse table,
+    the doctors' table needs a Senior. An edit or an approval replaces the saved content, so the `role` and `format`
+    it sends must not be able to move the note to another table (a nurse signing into the doctors' table, which
+    also raises investigation requests) or out of the progress-note rules."""
+    saved = draft.content or {}
+    if draft.feature == "F4" and saved.get("format") == "progress_v2":
+        return {**content, "format": "progress_v2", "role": _progress_table(saved)}
+    return content
+
+
 def update_draft(
     db: Session,
     draft: Draft,
@@ -267,10 +289,11 @@ def update_draft(
     editor: str | None = None,
 ) -> Draft:
     if draft.status == "approved":
-        raise ValueError("Approved drafts cannot be edited")
+        raise UserFacingError("Approved drafts cannot be edited")
     model_cls = FEATURE_MODELS.get(draft.feature)
     if model_cls:
         content = model_cls.model_validate(content).model_dump(mode="json")
+    content = _keep_progress_table(draft, content)
     before = {"status": draft.status, "content": draft.content}
     draft.content = content
     draft.status = "human_edited"
@@ -296,11 +319,11 @@ def revise_draft(db: Session, draft: Draft) -> Draft:
     old entry (and, for F1, stores a newly formatted document). The old document is kept.
     """
     if draft.status != "approved":
-        raise ValueError("Only a signed note can be revised; edit the draft instead")
+        raise UserFacingError("Only a signed note can be revised; edit the draft instead")
     patient = db.get(Patient, draft.patient_id)
     encounter = db.get(Encounter, draft.encounter_id) if draft.encounter_id else None
     if not patient or not encounter:
-        raise ValueError("Patient or encounter missing")
+        raise UserFacingError("Patient or encounter missing")
     open_revision = db.scalars(
         select(Draft).where(
             Draft.idempotency_key == f"revision_of:{draft.id}",
@@ -344,9 +367,9 @@ def revise_draft(db: Session, draft: Draft) -> Draft:
 
 def reject_draft(db: Session, draft: Draft, reason: str, actor: str | None = None) -> Draft:
     if len(reason.strip()) < 10:
-        raise ValueError("A rejection reason of at least 10 characters is required")
+        raise UserFacingError("A rejection reason of at least 10 characters is required")
     if draft.status == "approved":
-        raise ValueError("Approved drafts cannot be rejected")
+        raise UserFacingError("Approved drafts cannot be rejected")
     draft.status = "rejected"
     draft.rejected_reason = reason.strip()
     draft.updated_at = utcnow()
@@ -388,7 +411,7 @@ def _validate_citations(db: Session, content: dict[str, Any], draft: Draft | Non
         )
         missing = [item for item in cited if item not in existing]
         if missing:
-            raise ValueError(f"Unknown evidence event ids: {', '.join(missing[:5])}")
+            raise UserFacingError(f"Unknown evidence event ids: {', '.join(missing[:5])}")
 
     # A segment id must exist in the transcript the draft was made from. Drafts that were not
     # made from a transcript (no created_from_event_ids) have none to check against.
@@ -403,7 +426,7 @@ def _validate_citations(db: Session, content: dict[str, Any], draft: Draft | Non
                 known.add(str(segment["segment_id"]))
     unknown = [item for item in segment_ids if item not in known]
     if unknown:
-        raise ValueError(f"Unknown transcript segment ids: {', '.join(unknown[:5])}")
+        raise UserFacingError(f"Unknown transcript segment ids: {', '.join(unknown[:5])}")
 
 
 def approve_draft(
@@ -412,11 +435,12 @@ def approve_draft(
     content: dict[str, Any] | None,
     override: dict[str, Any] | None = None,
 ) -> TimelineEvent | None:
+    lock_row(db, draft)  # a second simultaneous approval waits here, then finds the note already signed
     if draft.status == "approved" and draft.committed_event_id:
         event = db.get(TimelineEvent, draft.committed_event_id)
         return event
     if draft.status == "rejected":
-        raise ValueError("Rejected drafts cannot be approved")
+        raise UserFacingError("Rejected drafts cannot be approved")
 
     # Who signs is the acting user, never a name sent by the client; the sign time is the server clock.
     approver = acting_name()
@@ -428,13 +452,13 @@ def approve_draft(
         model_cls = FEATURE_MODELS.get(draft.feature)
         if model_cls:
             content = model_cls.model_validate(content).model_dump(mode="json")
-        draft.content = content
+        draft.content = _keep_progress_table(draft, content)
     payload = draft.content or {}
     _validate_citations(db, payload, draft)
     patient = db.get(Patient, draft.patient_id)
     encounter = db.get(Encounter, draft.encounter_id) if draft.encounter_id else None
     if not patient or not encounter:
-        raise ValueError("Patient or encounter missing")
+        raise UserFacingError("Patient or encounter missing")
     ctx = ApprovalContext(db=db, draft=draft, payload=payload, patient=patient, encounter=encounter, approver=approver, override=override)
     for validate in VALIDATORS.get(draft.feature, []):
         validate(ctx)
@@ -542,11 +566,11 @@ def accept_tasks(
     actor: str | None = None,
 ) -> list[Task]:
     if draft.feature != "F3":
-        raise ValueError("Only round drafts produce proposed tasks")
+        raise UserFacingError("Only round drafts produce proposed tasks")
     if draft.patient_id != current_patient_id():
-        raise ValueError("Draft not found")
+        raise UserFacingError("Draft not found")
     if draft.status != "approved":
-        raise ValueError("Approve the ward-round report before assigning its tasks")
+        raise UserFacingError("Approve the ward-round report before assigning its tasks")
     proposed = (draft.content or {}).get("proposed_tasks", [])
     actor = acting_name()
     created: list[Task] = []
@@ -624,7 +648,7 @@ def may_act_on_draft(draft: Draft, step: str) -> bool:
     if draft.feature == "F4" and content.get("format") == "progress_v2":
         from . import progress
 
-        table = content.get("role") or progress.default_role()
+        table = _progress_table(content)
         # Writers edit their own table; nurses also sign the nurse table; doctors' rows need the Senior's approval.
         if (step == "edit" or table == "nurse") and progress.may_write(table):
             return True

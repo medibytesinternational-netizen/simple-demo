@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from ..errors import UserFacingError
 from ..db import utcnow
 from ..models import (
     AuditEntry,
@@ -32,9 +33,9 @@ from ..services.timeline import (
 # --------------------------------------------------------------------------
 class NoteGenerateRequest(BaseModel):
     feature: Literal["F1", "F2", "F3", "F4", "F9", "F11"]
-    transcript: str = Field(min_length=10)
-    title: str | None = None
-    transcript_event_id: str | None = None
+    transcript: str = Field(min_length=10, max_length=200_000)
+    title: str | None = Field(default=None, max_length=300)
+    transcript_event_id: str | None = Field(default=None, max_length=100)
 
 
 class DraftPatchRequest(BaseModel):
@@ -295,7 +296,7 @@ def _document_to_labs(db: Session, document: Document, actor: str) -> list[Timel
     fields = (document.extracted or {}).get("fields", [])
     pending = [field for field in fields if float(field.get("confidence", 1)) < 0.8]
     if pending:
-        raise ValueError(
+        raise UserFacingError(
             "Confirm low-confidence fields before committing: "
             + ", ".join(str(field.get("name")) for field in pending)
         )

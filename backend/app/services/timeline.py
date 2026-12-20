@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..errors import UserFacingError
 from . import identity
 from .identity import acting_name, current_patient_id
 from .. import clock
@@ -30,18 +31,18 @@ def new_id(prefix: str) -> str:
 def get_patient(db: Session, patient_id: str | None = None) -> Patient:
     patient = db.get(Patient, patient_id or current_patient_id())
     if not patient:
-        raise ValueError("Patient not found")
+        raise UserFacingError("Patient not found")
     return patient
 
 
-def get_encounter(db: Session, encounter_id: str | None = None) -> Encounter:
+def get_encounter(db: Session, encounter_id: str | None = None, patient: Patient | None = None) -> Encounter:
     if encounter_id:
         encounter = db.get(Encounter, encounter_id)
         if not encounter:
-            raise ValueError("Encounter not found")
+            raise UserFacingError("Encounter not found")
         return encounter
-    # The app is patient-centric: the default encounter belongs to the open patient.
-    patient = get_patient(db)
+    # The app is patient-centric: the default encounter belongs to the open patient, or to the patient named.
+    patient = patient or get_patient(db)
     encounter = db.scalars(
         select(Encounter)
         .where(Encounter.patient_id == patient.id, Encounter.status == "active")
@@ -55,7 +56,7 @@ def get_encounter(db: Session, encounter_id: str | None = None) -> Encounter:
         ).first()
     # Never fall back to another patient's visit: a record without one is an error.
     if not encounter:
-        raise ValueError(f"No encounter found for {patient.name}")
+        raise UserFacingError(f"No encounter found for {patient.name}")
     return encounter
 
 
@@ -198,23 +199,41 @@ def list_events(
     *,
     approved_only: bool = True,
     limit: int = 300,
+    device_limit: int | None = None,
 ) -> list[TimelineEvent]:
+    """Newest first. ``limit`` caps all events. ``device_limit`` instead keeps every event except device readings
+    (a minute-by-minute feed that can bury orders, labs and notes) and only the newest ``device_limit`` readings."""
     cache = db.info.get("prefetch")
     if cache is not None and "events" in cache and patient_id and encounter_id and approved_only:
-        return cache["events"].get((patient_id, encounter_id), [])[:limit]
+        cached = cache["events"].get((patient_id, encounter_id), [])
+        if device_limit is None:
+            return cached[:limit]
+        readings = 0
+        kept = []
+        for event in cached:
+            if event.type == "device_reading":
+                readings += 1
+                if readings > device_limit:
+                    continue
+            kept.append(event)
+        return kept
     stmt = select(TimelineEvent).where(TimelineEvent.patient_id == (patient_id or current_patient_id()))
     if encounter_id:
         stmt = stmt.where(TimelineEvent.encounter_id == encounter_id)
     if approved_only:
         stmt = stmt.where(TimelineEvent.status.in_(["approved", "superseded"]))
-    stmt = stmt.order_by(TimelineEvent.occurred_at.desc()).limit(limit)
-    return list(db.scalars(stmt))
+    stmt = stmt.order_by(TimelineEvent.occurred_at.desc())
+    if device_limit is None:
+        return list(db.scalars(stmt.limit(limit)))
+    others = list(db.scalars(stmt.where(TimelineEvent.type != "device_reading")))
+    readings = list(db.scalars(stmt.where(TimelineEvent.type == "device_reading").limit(device_limit)))
+    return sorted(others + readings, key=lambda event: event.occurred_at or datetime.min, reverse=True)
 
 
 def get_event(db: Session, event_id: str) -> TimelineEvent:
     event = db.get(TimelineEvent, event_id)
     if not event:
-        raise ValueError("Event not found")
+        raise UserFacingError("Event not found")
     return event
 
 
@@ -289,7 +308,7 @@ def get_state(
     patient: Patient,
     encounter: Encounter,
 ) -> dict[str, Any]:
-    events = list_events(db, patient.id, encounter.id, approved_only=True, limit=1000)
+    events = list_events(db, patient.id, encounter.id, approved_only=True, device_limit=1000)
     home_meds = _medications(events, ("home",))
     current_meds = _medications(events, ("inpatient", "discharge"))
     labs = _latest_labs(events)

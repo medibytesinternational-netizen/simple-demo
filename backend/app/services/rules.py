@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from ..db import utcnow
 from ..models import Alert, Encounter, Patient, TimelineEvent
 from .claims import HOLD_VERBS, NEGATION_BEFORE_RE, _sentences
+from .lab_values import certainly_below, reading
 from .timeline import add_audit, new_id
 
 # Deterministic rules only. Nothing in this module calls a model.
@@ -167,18 +168,18 @@ def _findings(db: Session, patient: Patient, encounter: Encounter, state: dict[s
     egfr = labs.get("egfr")
     metformin = ordered.get("metformin")
     if egfr and metformin and egfr.get("value") is not None:
-        try:
-            value = float(egfr["value"])
-        except (TypeError, ValueError):
-            value = None
-        if value is not None and value < 30:
+        # A censored result ("<15") is below 30 whatever the exact number is; "<45" or "<=30" is not certain (AUD-10).
+        reported = egfr["value"]
+        exact = reading(reported)
+        shown = f"{exact.low:g}" if exact and exact.low == exact.high else str(reported).strip()
+        if certainly_below(reported, 30):
             found.append(
                 Finding(
                     "R1",
                     "rule:R1:metformin",
                     "critical",
                     "Metformin contraindicated at eGFR below 30",
-                    f"Metformin is active while the latest eGFR is {value:g} mL/min/1.73m² "
+                    f"Metformin is active while the latest eGFR is {shown} mL/min/1.73m² "
                     f"({egfr['event_id']}). Risk of lactic acidosis. Review and stop.",
                     "Stop metformin and document the rationale; consider an alternative agent.",
                     [metformin["event_id"], egfr["event_id"]],

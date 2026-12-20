@@ -14,7 +14,9 @@ import { Icon } from "./icons";
 import { Banner, Field, MetaChip, Pill } from "./ui";
 import type { Tone } from "./ui";
 import { formatHospitalDateTime } from "../dates";
-import { useCan } from "../session";
+import { onlyHolderCan, useCan } from "../session";
+import { CopyId, WhoNote } from "./ux";
+import { Frequency } from "./Abbr";
 
 const FEATURE_LABELS: Record<string, string> = {
   F1: "Consultation note",
@@ -361,19 +363,21 @@ export function DraftReview({ draft }: { draft: Draft }) {
                   <textarea
                     id={`f4-exam-${draft.id}`}
                     className="textarea small"
-                    placeholder="e.g. Right lower leg erythema reduced; chest clear; no pedal oedema."
+                    aria-describedby={`f4-exam-eg-${draft.id}`}
                     value={f4Exam}
                     onChange={(event) => setF4Exam(event.target.value)}
                   />
+                  <span className="field-example" id={`f4-exam-eg-${draft.id}`}>For example: Right lower leg erythema reduced; chest clear; no pedal oedema.</span>
                 </Field>
                 <Field label="Plan" htmlFor={`f4-plan-${draft.id}`}>
                   <textarea
                     id={`f4-plan-${draft.id}`}
                     className="textarea small"
-                    placeholder="e.g. Continue IV flucloxacillin; hold metformin; repeat renal panel tomorrow."
+                    aria-describedby={`f4-plan-eg-${draft.id}`}
                     value={f4Plan}
                     onChange={(event) => setF4Plan(event.target.value)}
                   />
+                  <span className="field-example" id={`f4-plan-eg-${draft.id}`}>For example: Continue IV flucloxacillin; hold metformin; repeat renal panel tomorrow.</span>
                 </Field>
                 <div className="button-row">
                   <button
@@ -397,7 +401,7 @@ export function DraftReview({ draft }: { draft: Draft }) {
           <div className="mb-3">
             <Banner tone="success">
               Committed to the timeline by {draft.approved_by || "clinician"}
-              {draft.committed_event_id ? <span className="mono"> · {draft.committed_event_id}</span> : null}
+              {draft.committed_event_id ? <> {"·"} <CopyId value={draft.committed_event_id} /></> : null}
             </Banner>
           </div>
         ) : null}
@@ -539,6 +543,7 @@ export function DraftReview({ draft }: { draft: Draft }) {
       {!isApproved && !isRejected && !canApprove && !canReject ? (
         <div className="draft-actions">
           <div className="small muted">Read-only. This draft is waiting for sign-off by the responsible role.</div>
+          <WhoNote>A senior doctor approves this draft.</WhoNote>
         </div>
       ) : null}
       {!isApproved && !isRejected && (canApprove || canReject) ? (
@@ -723,7 +728,7 @@ function DraftContent({
                       <tr key={index}>
                         <td>{med.drug}</td>
                         <td className="mono">{med.dose || <Blank />}</td>
-                        <td>{med.frequency || <Blank />}</td>
+                        <td>{med.frequency ? <Frequency text={med.frequency} /> : <Blank />}</td>
                         <td><EvidenceChip eventIds={med.source_event_ids} segmentIds={med.source_segment_ids} /></td>
                       </tr>
                     ))}
@@ -956,7 +961,7 @@ function DraftContent({
                         </td>
                         <td className="mono">{med.dose}</td>
                         <td>{med.route}</td>
-                        <td>{med.frequency}</td>
+                        <td><Frequency text={med.frequency} /></td>
                         <td>
                           <Pill tone={med.safety_status === "contraindicated" ? "critical" : med.safety_status === "review" ? "warning" : "success"}>
                             {med.safety_status === "contraindicated" ? "alert" : med.safety_status === "review" ? "review" : "clear"}

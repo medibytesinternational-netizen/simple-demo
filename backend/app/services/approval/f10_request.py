@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ...errors import UserFacingError
 from ...db import utcnow
 from ...models import InvestigationRequest
 from ..timeline import new_id
@@ -13,7 +14,7 @@ from .f02_allergy import unverified_allergies
 def require_verified_allergies_f10(ctx: ApprovalContext) -> None:
     unverified = unverified_allergies(ctx.payload)
     if unverified:
-        raise ValueError(
+        raise UserFacingError(
             "F10 cannot be approved: verify the documented allergies first "
             f"({', '.join(unverified)})."
         )

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ...errors import UserFacingError
 from .common import _claim, _events, _patient
 
 PLACEHOLDER_QUESTION = "Question to be written by the referring clinician"
@@ -90,7 +91,7 @@ def f11_referral(context: dict[str, Any]) -> dict[str, Any]:
     request = context.get("referral_request") or {}
     specialty = request.get("specialty") or infer_specialty(context)
     if not specialty:
-        raise ValueError("Choose a specialty")
+        raise UserFacingError("Choose a specialty")
     results = [_claim(_lab_text(lab), [lab["event_id"]]) for lab in abnormal_results(context)]
     history = _history(context)
     return {

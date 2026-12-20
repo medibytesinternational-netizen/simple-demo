@@ -9,6 +9,9 @@ from fastapi import APIRouter, Depends
 from ..services.identity import require_browsable_patient
 
 router = APIRouter(prefix="/api")
+# The feature routers as written (before they are included above). Newer FastAPI no longer lists included
+# routes in app.routes, so the system-link check in main.py reads them from here.
+MODULE_ROUTERS: list[APIRouter] = []
 
 # Hospital-level modules read the whole cohort (or no patient at all), so they skip the
 # "only a browsable patient" check that every clinical module gets:
@@ -24,6 +27,7 @@ for _info in sorted(pkgutil.iter_modules(__path__), key=lambda info: info.name):
         continue
     _module = importlib.import_module(f"{__name__}.{_info.name}")
     if hasattr(_module, "router"):
+        MODULE_ROUTERS.append(_module.router)
         if _info.name in HOSPITAL_LEVEL_MODULES:
             router.include_router(_module.router)
         else:

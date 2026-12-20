@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from sqlalchemy.orm import Session
 
+from ..errors import UserFacingError
 from ..db import utcnow
 from ..models import CreditAccount, CreditEntry
 from ..repositories.credits import ACCOUNT_ID, CreditRepository
@@ -107,11 +108,9 @@ def status(db: Session, recent: int = 20) -> dict:
 
 def add_pack(db: Session, size: int) -> dict:
     if size not in PACKS:
-        raise ValueError(f"Packs are {', '.join(str(p) for p in PACKS)} credits")
-    account = _account(db)
-    account.pack_size += size
-    account.balance += size
-    account.updated_at = utcnow()
+        raise UserFacingError(f"Packs are {', '.join(str(p) for p in PACKS)} credits")
+    _account(db)  # makes sure the account exists before the atomic update
+    CreditRepository(db).add(size)
     db.flush()
     return status(db)
 

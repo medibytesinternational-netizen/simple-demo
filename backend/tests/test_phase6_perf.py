@@ -191,6 +191,8 @@ def test_file_round_trips_exactly_and_resave_replaces():
         assert file_store.get(db, "perf/missing.bin") is None
         assert file_store.get(db, None) is None
     finally:
+        file_store.delete(db, "perf/round.bin")  # a demo reset keeps stored files; the PostgreSQL coverage capture copies leftovers into every later snapshot
+        db.commit()
         db.close()
 
 
@@ -207,4 +209,6 @@ def test_resave_does_not_load_the_old_bytes():
         assert selects and all("stored_files.content" not in s for s in selects), selects
         assert file_store.get(db, "perf/lazy.bin") == b"b" * 100_000
     finally:
+        file_store.delete(db, "perf/lazy.bin")  # same reason as above
+        db.commit()
         db.close()

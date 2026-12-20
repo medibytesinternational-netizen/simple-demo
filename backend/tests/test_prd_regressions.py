@@ -168,7 +168,10 @@ def _task(client, **body):
 
 
 def test_overdue_task_escalates_without_a_manual_sweep(client):
+    from app import background
+
     task = _task(client, due_in_hours=-6)
+    background.run_job("task-escalation")  # the job escalates; reading the board does not (AUD-22)
     listed = {t["id"]: t for t in client.get("/api/tasks").json()["tasks"]}
     assert listed[task["id"]]["escalation_level"] >= 1
 

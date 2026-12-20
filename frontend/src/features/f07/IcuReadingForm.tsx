@@ -6,6 +6,12 @@ import { useCan } from "../../session";
 import { READING_CATEGORIES, needsUnit, readingOk } from "./types";
 import type { ReadingBody, ReadingCategory, ReadingResult } from "./types";
 import { Panel } from "../../components/ui";
+import { DEMO_MODE } from "../../demo/config";
+
+const LAST_DEVICE = "mb.icu.lastDevice"; // cleared at sign-out with the recent patients (components/recents.ts)
+
+// Keypad hint only: categories whose values are numbers. Others (and vitals, which can be "120/80") keep the full keyboard.
+const NUMBER_ENTRY = new Set<string>(["ventilator", "infusion", "intake_output"]);
 
 function nowLocal(): string {
   return hospitalDateTimeInput();
@@ -28,6 +34,8 @@ export default function IcuReadingForm({
   const [device, setDevice] = useState("");
   const [recordedAt, setRecordedAt] = useState(nowLocal());
   const [notice, setNotice] = useState("");
+  // UX-24: the device of the last reading recorded in this browser session; offered as a chip, never filled in.
+  const [lastDevice, setLastDevice] = useState(() => { try { return window.sessionStorage.getItem(LAST_DEVICE) || ""; } catch { return ""; } });
 
   const record = useMutation({
     mutationFn: (body: ReadingBody) => post<ReadingResult>("/icu/readings", body),
@@ -36,6 +44,10 @@ export default function IcuReadingForm({
         result.duplicate ? "Already recorded: nothing was added." : `Recorded on the ${result.chart ?? ""} chart.`,
       );
       if (!result.duplicate) {
+        if (device.trim()) {
+          try { window.sessionStorage.setItem(LAST_DEVICE, device.trim()); } catch { /* storage blocked */ }
+          setLastDevice(device.trim());
+        }
         setLabel("");
         setValue("");
         setUnit("");
@@ -43,8 +55,12 @@ export default function IcuReadingForm({
       queryClient.invalidateQueries({ queryKey: ["icu-flow-sheet"] });
       onRecorded?.(result);
     },
-    onError: (error: Error) => setNotice(error.message),
+    onError: () => setNotice(""),
   });
+  // UX-24: the server's own validation message, shown as written, next to the field it is about.
+  const serverMessage = record.error instanceof Error ? record.error.message : "";
+  const serverField = /needs a unit/i.test(serverMessage) ? "unit" : /\bvalue\b/i.test(serverMessage) ? "value" : serverMessage ? "other" : "";
+  const edit = <T,>(set: (v: T) => void) => (v: T) => { if (record.isError) record.reset(); set(v); };
 
   if (!allowed) return null;
 
@@ -60,7 +76,7 @@ export default function IcuReadingForm({
 
   return (
     <Panel title="Record a reading" sub="Each value is saved with its unit, device and time. Nothing is estimated.">
-      <div className="panel-body">
+      <div className="panel-body" data-entry-form>
         <div className="icu-form">
           <label className="form-field">
             <span className="field-label">Type</span>
@@ -72,28 +88,43 @@ export default function IcuReadingForm({
           </label>
           <label className="form-field">
             <span className="field-label">What was measured</span>
-            <input className="input" value={label} placeholder="Heart rate" onChange={(e) => setLabel(e.target.value)} />
+            <input className="input" data-quick="reading" value={label} aria-describedby="icu-label-eg" onChange={(e) => setLabel(e.target.value)} />
+            <span className="field-example" id="icu-label-eg">For example: Heart rate</span>
           </label>
-          <label className="form-field">
-            <span className="field-label">Value</span>
-            <input className="input" value={value} onChange={(e) => setValue(e.target.value)} />
-          </label>
-          <label className="form-field">
-            <span className="field-label">Unit{needsUnit(value) ? " (required)" : ""}</span>
-            <input className="input" value={unit} placeholder="bpm" onChange={(e) => setUnit(e.target.value)} />
-          </label>
+          <div className="value-unit" role="group" aria-label="Value and unit">
+            <label className="form-field">
+              <span className="field-label">Value</span>
+              <input className="input" value={value} inputMode={NUMBER_ENTRY.has(category) ? "decimal" : "text"}
+                aria-invalid={serverField === "value" || undefined} aria-describedby={serverField === "value" ? "icu-value-err" : undefined}
+                onChange={(e) => edit(setValue)(e.target.value)} />
+              {serverField === "value" ? <span className="field-error" id="icu-value-err" role="alert">{serverMessage}</span> : null}
+            </label>
+            <label className="form-field">
+              <span className="field-label">Unit{needsUnit(value) ? " (required)" : ""}</span>
+              <input className="input" value={unit} aria-invalid={serverField === "unit" || undefined}
+                aria-describedby={serverField === "unit" ? "icu-unit-eg icu-unit-err" : "icu-unit-eg"} onChange={(e) => edit(setUnit)(e.target.value)} />
+              <span className="field-example" id="icu-unit-eg">For example: bpm</span>
+              {serverField === "unit" ? <span className="field-error" id="icu-unit-err" role="alert">{serverMessage}</span> : null}
+            </label>
+          </div>
           <label className="form-field">
             <span className="field-label">Device</span>
-            <input className="input" value={device} placeholder="Bedside monitor" onChange={(e) => setDevice(e.target.value)} />
+            <input className="input" value={device} aria-describedby="icu-device-eg" onChange={(e) => setDevice(e.target.value)} />
+            <span className="field-example" id="icu-device-eg">For example: Bedside monitor</span>
+            {lastDevice && device !== lastDevice ? (
+              <button type="button" className="btn btn-sm btn-ghost inline-action" onClick={() => setDevice(lastDevice)}>Use your last entry: {lastDevice}</button>
+            ) : null}
           </label>
           <label className="form-field">
             <span className="field-label">Time</span>
             <input className="input" type="datetime-local" value={recordedAt} onChange={(e) => setRecordedAt(e.target.value)} />
+            <button type="button" className="btn btn-sm btn-ghost inline-action" onClick={() => setRecordedAt(nowLocal())}>Now</button>
           </label>
         </div>
         <div className="button-row mt-3">
           <button
             className="btn btn-primary"
+            data-save
             disabled={!readingOk({ label, value, unit, recorded_at: recordedAt }) || record.isPending}
             aria-busy={record.isPending || undefined}
             onClick={() => record.mutate(body)}
@@ -101,7 +132,8 @@ export default function IcuReadingForm({
             {record.isPending ? <span className="spinner" /> : null}
             Record
           </button>
-          {notice ? <span className="small muted" role="status">{notice}</span> : null}
+          {notice && DEMO_MODE ? <span className="small muted" role="status">{notice}</span> : null}
+          {serverField === "other" ? <span className="field-error" role="alert">{serverMessage}</span> : null}
         </div>
       </div>
     </Panel>

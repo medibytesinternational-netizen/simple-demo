@@ -121,5 +121,7 @@ export function usePatientDirectory() {
     isLoading: dashboard.isLoading,
     error: dashboard.error as Error | null,
     refetch: dashboard.refetch,
+    updatedAt: dashboard.dataUpdatedAt,
+    isFetching: dashboard.isFetching,
   };
 }

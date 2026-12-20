@@ -41,9 +41,7 @@ def tasks_list(
     status: str | None = None,
     db: Session = Depends(get_db),
 ):
-    # Overdue work escalates on its own; reading the board is enough to bring it up to date.
-    run_escalations(db)
-    db.commit()
+    # A read changes nothing (AUD-22). Overdue work is escalated by the "task-escalation" background job.
     # The board shows one consultation of the open patient: the one named (404 if it is not theirs) or the
     # current one. The hospital aggregate reads all tasks directly for F14.
     _, encounter = _patient_encounter(db, encounter_id)

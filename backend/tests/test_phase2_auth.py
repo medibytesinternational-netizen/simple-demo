@@ -699,6 +699,7 @@ GOOD = {"session_secret": "s" * 32, "system_link_secret": "k" * 32}
 def test_startup_refuses_unsafe_configurations(env, values, under_pytest, refused):
     # (Phase 4) a production start on PostgreSQL also needs the owner login for migrations; it is a good configuration here.
     config = dataclasses.replace(Settings(), medibytes_env=env, migration_database_url="postgresql+psycopg://owner:o@localhost/other",
+                                 demo_sqlite_ok=True,  # these cases are about secrets and names; SQLite in production is AUD-05
                                  **{"session_secret": "", "system_link_secret": "", **values})
     problems = startup_problems(config, under_pytest=under_pytest)
     assert bool(problems) is refused, problems
@@ -721,7 +722,8 @@ def test_the_server_refuses_to_start_in_test_mode_or_unsafe_production_in_any_ca
 
 
 def test_production_with_both_secrets_starts_and_development_needs_none(tmp_path):
-    assert _start(tmp_path, MEDIBYTES_ENV=" Production ", SESSION_SECRET="s" * 32, SYSTEM_LINK_SECRET="k" * 32).returncode == 0
+    # Production on SQLite starts only as a declared demo (AUD-05; see test_aud05_sqlite_production.py).
+    assert _start(tmp_path, MEDIBYTES_ENV=" Production ", SESSION_SECRET="s" * 32, SYSTEM_LINK_SECRET="k" * 32, DEMO_SQLITE_OK="1").returncode == 0
     assert _start(tmp_path, MEDIBYTES_ENV="").returncode == 0
     assert _start(tmp_path, MEDIBYTES_ENV="development").returncode == 0
 
