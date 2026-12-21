@@ -63,5 +63,6 @@ def test_a_patient_without_a_visit_is_refused_not_given_another_ones(client, wor
         from .helpers import ADMIN, SENIOR
 
         client.headers["X-User-Id"] = ADMIN
-        client.post("/api/demo/reset?mode=rehearsal")
+        reset = client.post("/api/demo/reset?mode=rehearsal")
         client.headers["X-User-Id"] = SENIOR
+        assert reset.status_code == 200, reset.text

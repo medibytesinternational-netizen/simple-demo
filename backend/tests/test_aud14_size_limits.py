@@ -43,7 +43,7 @@ def test_a_file_exactly_at_the_limit_is_still_accepted(client):
         from app.services import file_store
 
         with SessionLocal() as db:
-            file_store.delete(db, *db.scalars(select(StoredFile.key).where(StoredFile.key.like("%ok.png"))))
+            file_store.delete(db, *db.scalars(select(StoredFile.key).where(StoredFile.key.like("%\\_ok.png", escape="\\"))))
             db.commit()
 
 
