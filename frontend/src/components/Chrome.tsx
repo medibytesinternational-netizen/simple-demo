@@ -209,7 +209,8 @@ export function Sidebar({ role, counts, patientName, patientPlace, inPatient, op
             ) : null
           ) : null}
         </div>
-        {!collapsed ? (isAdmin ? <RecentPatients /> : <RecentPatients showEmpty onOpen={onClose} />) : null}
+        {/* Recent patients only on the dashboard (every role's home); the Patients page keeps its Recent tab. */}
+        {!collapsed && location.pathname === "/dashboard" ? (isAdmin ? <RecentPatients /> : <RecentPatients showEmpty onOpen={onClose} />) : null}
         {anyBadge ? <div className="hx-key" aria-label="What the badge colours mean">
           <span className="hx-key-title">Badge colours</span>
           <span><i className="critical" aria-hidden="true" />Red: open alerts</span>
