@@ -70,7 +70,7 @@ def alerts(encounter_id: str | None = None, db: Session = Depends(get_db)):
     }
 
 
-@router.get("/alerts/quality")
+@router.get("/alerts/quality", dependencies=[Depends(require("view_insights"))])  # the Admin's MediBytes Performance data
 def alert_quality(db: Session = Depends(get_db)):
     """How often each rule's alerts are useful, from clinician dismissals. Hospital-wide, all patients."""
     rows = AlertRepository(db).all()

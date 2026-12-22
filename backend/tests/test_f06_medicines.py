@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-from tests.helpers import NURSE, SENIOR, inject_event, inject_lab, user
+from tests.helpers import ADMIN, NURSE, SENIOR, inject_event, inject_lab, user
 
 # Senior doctors order and decide medicines; nurses record doses given.
 DOCTOR = user(SENIOR)
@@ -488,7 +488,7 @@ def test_generating_the_reconciliation_charges_two_credits(client):
     response = client.post("/api/medications/reconciliation/generate")
     assert response.status_code == 200, response.text
     assert client.get("/api/credits").json()["balance"] == before - 2
-    assert client.get("/api/credits").json()["ledger"][0]["operation"] == "medicine_reconciliation"
+    assert client.get("/api/credits", headers=user(ADMIN)).json()["ledger"][0]["operation"] == "medicine_reconciliation"
 
 
 def test_generated_draft_follows_the_record_and_keeps_its_evidence(fresh):

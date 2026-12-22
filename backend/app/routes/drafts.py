@@ -6,12 +6,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
-from ..services.identity import acting_name, acting_user, current_patient_id, require
+from ..services.identity import acting_name, acting_user, can, current_patient_id, require
 from ..db import get_db, utcnow
 from ..models import (
     Draft,
 )
 from ..services.drafts import (
+    REVENUE_DRAFTS,
     accept_tasks,
     approve_draft,
     draft_to_dict,
@@ -60,6 +61,8 @@ def drafts(
         stmt = stmt.where(Draft.feature == feature)
     if encounter_id:
         stmt = stmt.where(Draft.encounter_id == encounter_id)
+    if not can("revenue_work"):  # billing drafts (claim, leakage) are the Admin's, like every /revenue route
+        stmt = stmt.where(Draft.feature.not_in(REVENUE_DRAFTS))
     rows = list(db.scalars(stmt))
     return {"drafts": [draft_to_dict(draft) for draft in rows]}
 
@@ -67,6 +70,8 @@ def drafts(
 @router.get("/drafts/{draft_id}")
 def draft_detail(draft_id: str, db: Session = Depends(get_db)):
     draft = owned_record(db, Draft, draft_id, "Draft")
+    if draft.feature in REVENUE_DRAFTS and not can("revenue_work"):
+        raise HTTPException(404, "Draft not found")  # answered like an unknown id, as for another patient's draft
     return draft_to_dict(draft)
 
 

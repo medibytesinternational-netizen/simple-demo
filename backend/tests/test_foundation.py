@@ -8,7 +8,7 @@ from app import background
 from app.db import SessionLocal
 from app.services import credits
 
-from .helpers import SHORT_VISIT, as_patient, discharge, generate_note
+from .helpers import ADMIN, SHORT_VISIT, as_patient, discharge, generate_note, user
 
 DOCTOR = "u_meera"  # the Admin (role id "doctor")
 SENIOR = "u_arjun"
@@ -86,7 +86,7 @@ def test_credit_pack_starts_full_and_resets(client):
         db.commit()
     finally:
         db.close()
-    after = client.get("/api/credits").json()
+    after = client.get("/api/credits", headers=user(ADMIN)).json()  # the ledger is the Admin's
     assert after["balance"] == 4995 and after["ledger"][0]["operation"] == "discharge_summary"
     assert client.post("/api/demo/reset?mode=rehearsal", headers=as_user(DOCTOR)).status_code == 200
     assert client.get("/api/credits").json()["balance"] == 5000

@@ -13,7 +13,7 @@ import { ShortcutHelp, useShortcuts } from "./shortcuts";
 import { rememberPatient } from "./recents";
 import { RECENTS_QUERY_KEY } from "./useRecents";
 import { Tour, tourSeen } from "./Tour";
-import { findActive, isPatientRoute } from "./modules";
+import { ALL_ITEMS, findActive, isPatientRoute } from "./modules";
 import { ROLES, STAFF, canSee, previewStaff, type AppRole } from "./roles";
 import { DEMO_MODE, PREVIEW_LABEL } from "../demo/config";
 
@@ -139,7 +139,9 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
     if (DEMO_MODE) rememberPatient(patientId);
     else void post(`/recent-patients/${encodeURIComponent(patientId)}`).then(() => queryClient.invalidateQueries({ queryKey: RECENTS_QUERY_KEY }), () => undefined);
   }, [inPatient, patientId, queryClient]);
-  const allowed = !active || canSee(role, active.id);
+  // Fail closed: a page with an unknown ?tab= still renders a default tab, so no match on a known page is not allowed.
+  const knownPage = ALL_ITEMS.some((item) => item.to.split("?")[0] === location.pathname);
+  const allowed = active ? canSee(role, active.id) : !knownPage;
   const me = DEMO_MODE ? previewStaff(session.user()) : session.signedIn();
   const userId = me?.id ?? "";
   const userName = me?.name ?? "";

@@ -6,7 +6,7 @@ text-layer reader, the manual-entry route and the type-specific commit.
 
 from __future__ import annotations
 
-from .helpers import text_pdf
+from .helpers import ADMIN, text_pdf, user
 
 from app.services.ocr import (
     collected_date,
@@ -229,7 +229,7 @@ def test_credits_one_for_lab_and_prescription_four_for_radiology_and_discharge(c
     assert balance(client) == start - 6
     upload(client, "ds.pdf", text_pdf(["Diagnosis: Pneumonia"]), "application/pdf", "discharge_summary")
     assert balance(client) == start - 10
-    ledger = client.get("/api/credits").json()["ledger"]
+    ledger = client.get("/api/credits", headers=user(ADMIN)).json()["ledger"]  # the ledger is the Admin's
     assert [(e["operation"], e["units"], e["feature"]) for e in ledger[:4]] == [
         ("report_analysis", 4, "F8"), ("report_analysis", 4, "F8"), ("report_reading", 1, "F8"), ("report_reading", 1, "F8")]
 

@@ -20,7 +20,7 @@ from ..services.context import create_transcript_event
 from ..services.drafts import create_draft
 from ..services.ocr import new_document, run_ocr
 from ..services import identity
-from ..services.identity import DIRECTORY, PERMISSIONS, acting_name, acting_user, require
+from ..services.identity import DIRECTORY, PERMISSIONS, acting_name, acting_user, can, require
 from ..services.timeline import add_audit, add_event, new_id
 from ..services.medibytes_note import format_note_sections, note_segments
 from ..services.report_templates import generate_report_template
@@ -365,7 +365,11 @@ def _attach_intake(db: Session, patient: Patient, encounter: Encounter, intake_i
 
 @router.get("/credits")
 def credit_status(db: Session = Depends(get_db)):
-    return credits.status(db)
+    """Balance for everyone (the header shows it); the ledger names who used which feature, so only the Admin."""
+    status = credits.status(db)
+    if not can("view_insights"):
+        status.pop("ledger")
+    return status
 
 
 @router.post("/credits/packs", dependencies=[Depends(require("buy_credits"))])
