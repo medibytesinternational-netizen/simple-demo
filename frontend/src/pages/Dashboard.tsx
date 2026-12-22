@@ -1,5 +1,4 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
 import { Link } from "react-router-dom";
 import { get } from "../api";
 import { parseHospitalDateTime } from "../dates";
@@ -14,7 +13,7 @@ import { WARDS } from "../components/wards";
 import { Banner, Skeleton } from "../components/ui";
 import { JuniorMyWork } from "../features/roleDashboards/JuniorMyWork";
 import { NurseMyShift } from "../features/roleDashboards/NurseMyShift";
-import { CountTile, NextLink, PreviewNotice, Updated, dueLabel, isPreviewGap, patientStatus, place, useMyWork } from "../features/roleDashboards/parts";
+import { CountTile, NextLink, PreviewNotice, Updated, dueLabel, isPreviewGap, place, useMyWork } from "../features/roleDashboards/parts";
 import { sentenceCase } from "../components/sentenceCase";
 import { useCan } from "../session";
 import { Icon } from "../components/icons";
@@ -81,7 +80,7 @@ export function DashboardPage() {
   return <HospitalDashboard admin={admin} />;
 }
 
-// Senior only: the hospital's sign-offs, each filtering the Patients table to the patients it counts.
+// Senior only: the hospital's sign-offs, each counting the patients it applies to.
 type SignOff = "drafts" | "discharges" | "critical" | "reports";
 const SIGN_OFF_LABEL: Record<SignOff, string> = { drafts: "MediBytes Analysis to approve", discharges: "Discharges to sign", critical: "Critical alerts to acknowledge", reports: "Reports to confirm" };
 const SIGN_OFF_MATCH: Record<SignOff, (row: Row) => boolean> = {
@@ -99,7 +98,6 @@ const PENDING_WORK = ["documents", "referrals", "requests", "discharge", "meds"]
 function HospitalDashboard({ admin }: { admin: boolean }) {
   const openChart = useOpenChart();
   const queryClient = useQueryClient();
-  const [signOff, setSignOff] = useState<SignOff | null>(null);
   const myWork = useMyWork(!admin);
   const overview = useQuery<Overview>({ queryKey: ["insights-overview"], queryFn: () => get("/insights/overview"), enabled: admin });
   const meta = useQuery<Meta>({ queryKey: ["meta"], queryFn: () => get<Meta>("/meta") });
@@ -171,10 +169,6 @@ function HospitalDashboard({ admin }: { admin: boolean }) {
   }
   attention.sort((a, b) => a.rank - b.rank || (b.patient?.critical_alerts ?? 0) - (a.patient?.critical_alerts ?? 0));
 
-  // ---------- Patients by urgency ----------
-  const urgency = (row: Row) => row.critical_alerts * 100 + row.open_alerts * 10 + row.overdue_tasks + (row.encounter_status === "discharged" ? -1000 : 0);
-  const patients = [...rows].sort((a, b) => urgency(b) - urgency(a) || a.name.localeCompare(b.name)).filter((row) => !signOff || SIGN_OFF_MATCH[signOff](row));
-
   // UX-13/15/16: filter box, column filters and sorting on the rows already loaded (no new request).
   const attentionTable = useTable(attention, {
     search: (i) => `${i.patient?.name || ""} ${i.patient?.mrn || ""} ${i.title} ${i.detail}`,
@@ -188,12 +182,6 @@ function HospitalDashboard({ admin }: { admin: boolean }) {
     sorts: { task: (t) => t.title, patient: (t) => t.patient_name, ward: (t) => place(t), given: (t) => t.assigned_to || t.assignee_role, due: (t) => t.due_at, status: (t) => t.status },
     needsFirst: (t) => (t.is_overdue ? 0 : 1),
   }, { task: "Task", patient: "Patient", ward: "Ward / Bed", given: "Given to", due: "Due", status: "Status" });
-  const patientTable = useTable(patients, {
-    search: (r) => `${r.name} ${r.mrn} ${place(r)}`,
-    filters: [{ key: "status", label: "Status", get: (r) => patientStatus(r).text }, { key: "ward", label: "Ward", get: (r) => r.ward || null }],
-    sorts: { mrn: (r) => r.mrn, name: (r) => r.name, ward: (r) => place(r), status: (r) => patientStatus(r).text, alerts: (r) => r.open_alerts, overdue: (r) => r.overdue_tasks },
-    needsFirst: (r) => -urgency(r),
-  }, { mrn: "MRN", name: "Name", ward: "Ward / Bed", status: "Status", alerts: "Alerts", overdue: "Overdue" });
 
   // ---------- Wards: occupied = active encounters; capacity = configured bed list ----------
   const occupied = summary?.wards || {};
@@ -256,23 +244,23 @@ function HospitalDashboard({ admin }: { admin: boolean }) {
       {/* Revenue at risk sits on Billing: with demo bill data it is one patient's bill, not a hospital figure. */}
       {admin ? <RightNow overview={overview} hide={["revenue_at_risk"]} /> : null}
 
-      {/* Senior doctor: what only a senior doctor can sign off, first. Counts come from the hospital dashboard; a tile filters the Patients table. */}
+      {/* Senior doctor: what only a senior doctor can sign off, first. Counts come from the hospital dashboard. */}
       {admin ? null : <section className="his-box" aria-labelledby="so-title">
         <h2 className="his-box-title" id="so-title">Waiting for my sign-off</h2>
         <p className="his-box-purpose">What only you can approve or sign. Approving and signing stay on their own buttons.</p>
         {summary ? (
           <>
             <div className="ins-tiles">
-              <CountTile label={SIGN_OFF_LABEL.drafts} value={pendingDraftCount} onClick={() => setSignOff("drafts")}
+              <CountTile label={SIGN_OFF_LABEL.drafts} value={pendingDraftCount}
                 note={`${plural(rows.filter(SIGN_OFF_MATCH.drafts).length, "patient")} · only you approve`} />
-              <CountTile label={SIGN_OFF_LABEL.discharges} value={summary.discharge_reviews} onClick={() => setSignOff("discharges")}
+              <CountTile label={SIGN_OFF_LABEL.discharges} value={summary.discharge_reviews}
                 note={`${plural(rows.filter(SIGN_OFF_MATCH.discharges).length, "patient")} · only you sign`} />
-              <CountTile label={SIGN_OFF_LABEL.critical} value={summary.critical_alerts} onClick={() => setSignOff("critical")}
+              <CountTile label={SIGN_OFF_LABEL.critical} value={summary.critical_alerts}
                 note={`on ${plural(rows.filter(SIGN_OFF_MATCH.critical).length, "patient")} · only a senior doctor`} />
-              <CountTile label={SIGN_OFF_LABEL.reports} value={summary.pending_documents} onClick={() => setSignOff("reports")}
+              <CountTile label={SIGN_OFF_LABEL.reports} value={summary.pending_documents}
                 note="OCR values need a person" />
             </div>
-            <p className="his-box-empty">Click a tile: the Patients table below shows the patients with that item. Counts come from the existing hospital dashboard API.</p>
+            <p className="his-box-empty">Counts come from the existing hospital dashboard API. Each patient's status is on the <Link to="/patients">Patient list</Link>.</p>
           </>
         ) : dashboard.isError ? null : <Skeleton count={2} />}
       </section>}
@@ -389,47 +377,6 @@ function HospitalDashboard({ admin }: { admin: boolean }) {
           ) : <Skeleton count={4} />}
         </section>
       </div>
-
-      {admin ? null : <section className="his-box">
-        <h2 className="his-box-title">Patients</h2>
-        <p className="his-box-purpose">Every patient on record, most urgent first. Search, filter by status or ward, or sort a column.</p>
-        {signOff ? (
-          <p className="his-box-empty">
-            Filter: <strong>{SIGN_OFF_LABEL[signOff]}</strong>{" "}
-            <button type="button" className="btn btn-sm" onClick={() => setSignOff(null)} aria-label={`Clear the filter ${SIGN_OFF_LABEL[signOff]}`}>Show all patients ✕</button>
-          </p>
-        ) : null}
-        {dashboard.isLoading ? <Skeleton variant="rows" count={5} /> : patients.length ? (
-          <>
-          <TableToolbar table={patientTable} label="patients" />
-          <table className="table sticky-head">
-            <thead><tr><SortTh table={patientTable} col="mrn">MRN</SortTh><SortTh table={patientTable} col="name">Name</SortTh><SortTh table={patientTable} col="ward">Ward / Bed</SortTh><SortTh table={patientTable} col="status">Status</SortTh><SortTh table={patientTable} col="alerts" numeric>Alerts</SortTh><SortTh table={patientTable} col="overdue" numeric>Overdue</SortTh><th /></tr></thead>
-            <tbody>
-              {patientTable.shown.map((row) => {
-                const status = patientStatus(row);
-                const action = openPatient(row)!;
-                return (
-                  <tr key={row.patient_id}>
-                    <td className="mono">{row.mrn}</td>
-                    <td>{row.name}</td>
-                    <td>{place(row) || "-"}</td>
-                    <td><StatusLabel tone={status.tone}>{status.text}</StatusLabel></td>
-                    <td className="right">{row.open_alerts}</td>
-                    <td className="right">{row.overdue_tasks}</td>
-                    <td className="right">
-                      {action.onClick ? <button type="button" className="btn btn-sm" onClick={action.onClick}>{action.label}</button>
-                        : <Link className="btn btn-sm" to={action.to!}>{action.label}</Link>}
-                      {openChartAvailable(row) ? <OpenOnMenu patientId={row.patient_id} patientName={row.name} /> : null}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-          </>
-        ) : <p className="his-box-empty">{signOff ? "No patients have this item." : "No patients on record."}</p>}
-        {patients.length ? <StatusKey tones={["critical", "warning", "info", "success", "neutral"]} /> : null}
-      </section>}
 
       {/* Alert quality is not on the Senior's dashboard: the Admin sees it under MediBytes Performance. */}
     </div>

@@ -106,7 +106,7 @@
 kbd { font: 600 12px var(--font-mono, monospace); border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; background: var(--surface-2, #f3f6fb); }
 
 /* ---------- UX-01: recent patients in the sidebar ---------- */
-.hx-recents { padding: 8px 12px; border-top: 1px solid var(--border); }
+.hx-recents { padding: 0 4px; }
 .hx-recents ul { list-style: none; margin: 4px 0 0; padding: 0; }
 .hx-recent { all: unset; box-sizing: border-box; display: block; width: 100%; cursor: pointer; padding: 4px 6px; border-radius: 6px; }
 .hx-recent:hover, .hx-recent:focus-visible, .hx-recent.current { background: var(--accent-soft, #e8f0fc); }

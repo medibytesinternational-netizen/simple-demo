@@ -17,6 +17,8 @@ import { Banner, DataTable, EmptyState, Menu, MenuItem, Pill, SearchInput, Skele
 import type { Column, SortState } from "../components/ui";
 import { currentRole } from "../components/roles";
 import { useRecentIds } from "../components/useRecents";
+import { StatusKey, StatusLabel } from "../components/ux";
+import { patientStatus } from "../features/roleDashboards/parts";
 
 type SortKey = "urgency" | "name" | "age" | "ward";
 
@@ -119,6 +121,9 @@ export function PatientsPage() {
       {r.overdueTasks ? <Pill tone="warning" icon="clock">{r.overdueTasks} overdue</Pill> : null}
     </>
   );
+  // The same rule and words the role dashboards use (Critical, Task overdue, Alert, Stable, Discharged).
+  const condition = (r: DirectoryRow) => patientStatus({ encounter_status: r.status, critical_alerts: r.criticalAlerts, overdue_tasks: r.overdueTasks, open_alerts: r.openAlerts });
+  const conditionLabel = (r: DirectoryRow) => { const c = condition(r); return <StatusLabel tone={c.tone}>{c.text}</StatusLabel>; };
   const statusPill = (r: DirectoryRow) => <Pill tone={r.status === "active" ? "success" : "neutral"}>{STATUS_LABEL[r.status] || r.status}</Pill>;
   const recordActions = (r: DirectoryRow) => (
     <>
@@ -170,6 +175,7 @@ export function PatientsPage() {
       cell: (r) => (r.openAlerts || r.overdueTasks ? <span className="pill-row">{alertPills(r)}</span> : <span className="muted">None</span>),
     },
     { key: "status", header: "Status", cell: (r) => statusPill(r) },
+    { key: "condition", header: "Patient status", className: "nowrap", cell: (r) => conditionLabel(r) },
     { key: "record", header: "Record", align: "right", className: "nowrap", cell: (r) => recordActions(r) },
   ];
 
@@ -340,6 +346,7 @@ export function PatientsPage() {
                 <div className="cell-sub">
                   {r.ward ? `${r.ward} · ${r.bed}` : "No bed assigned"}{r.kind ? ` · ${r.kind}` : ""}{r.previewEncounter ? " · preview admission" : ""}
                 </div>
+                <div className="cell-sub">{conditionLabel(r)}</div>
                 <div className="pill-row">
                   {statusPill(r)}
                   {allergyPill(r, "Allergies not available")}
@@ -350,6 +357,7 @@ export function PatientsPage() {
             ))}
           </ul>
         )}
+        {shown.length ? <StatusKey tones={["critical", "warning", "success", "neutral"]} /> : null}
         <p className="dk-card-foot pt-foot">
           {DEMO_MODE
             ? "Preview environment: patients you add are kept in this browser tab only and are never saved. Only Ravi Menon has a full clinical chart in the available patient records."

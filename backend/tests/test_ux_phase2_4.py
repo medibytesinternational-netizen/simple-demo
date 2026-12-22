@@ -56,9 +56,10 @@ def test_recents_are_ids_only_session_only_and_cleared_with_the_open_patient():
     assert "if (id) { if (DEMO_MODE) rememberPatient(id); } else clearRecents();" in api
     hook = read("components/useRecents.ts")
     assert 'get("/recent-patients")' in hook and "enabled: !DEMO_MODE" in hook and "localStorage" not in hook
-    # Sidebar: clinical roles keep the heading with an empty note and close the phone sidebar; the Admin's is unchanged.
+    # Sidebar: every role, in place of the old "Open <patient>" link, keeps the heading with an empty note and closes the phone sidebar.
     chrome = read("components/Chrome.tsx")
-    assert '!collapsed && location.pathname === "/dashboard" ? (isAdmin ? <RecentPatients /> : <RecentPatients showEmpty onOpen={onClose} />) : null' in chrome  # dashboard only
+    assert '!collapsed && location.pathname === "/dashboard" ? <RecentPatients showEmpty onOpen={onClose} /> : null' in chrome  # dashboard only
+    assert "hx-open-patient" not in chrome
     # The open patient stays in the list (marked), so the newest view is always first; the sidebar shows 5.
     sidebar = read("components/RecentPatients.tsx")
     assert "ids.map((id) => directory.rows.find" in sidebar and "ids.filter(" not in sidebar and 'aria-current={r.id === open ? "true"' in sidebar

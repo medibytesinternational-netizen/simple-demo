@@ -149,7 +149,6 @@ export function Sidebar({ role, counts, patientName, patientPlace, inPatient, op
     : visible;
   const hospital = groups.filter((g) => g.scope === "hospital");
   const patient = groups.filter((g) => g.scope === "patient");
-  const patientHome = patient[0]?.items[0];
   // The key is shown only while a badge it explains is on screen.
   const anyBadge = [...hospital, ...(inPatient ? patient : [])].some((g) => g.items.some((item) => item.count && counts[item.count] > 0));
 
@@ -187,30 +186,19 @@ export function Sidebar({ role, counts, patientName, patientPlace, inPatient, op
         <div className="hx-side-scroll">
           {hospital.map((g) => renderGroup(g, true))}
 
-          {patient.length ? (
-            inPatient ? (
-              <div className="hx-side-patient">
-                <div className="hx-side-patient-head">
-                  <span className="hx-nav-title">Patient</span>
-                  <span className="hx-side-patient-name" title={patientName}>{patientName || ""}</span>
-                  {patientPlace ? <span className="hx-side-patient-place">{patientPlace}</span> : null}
-                </div>
-                {patient.map((g, i) => renderGroup(g, i > 0))}
+          {patient.length && inPatient ? (
+            <div className="hx-side-patient">
+              <div className="hx-side-patient-head">
+                <span className="hx-nav-title">Patient</span>
+                <span className="hx-side-patient-name" title={patientName}>{patientName || ""}</span>
+                {patientPlace ? <span className="hx-side-patient-place">{patientPlace}</span> : null}
               </div>
-            ) : patientHome && !isAdmin ? (
-              <div className="hx-nav-group">
-                <div className="hx-nav-title">Patient</div>
-                <Link to={patientHome.to} className="hx-nav-item hx-open-patient" onClick={onClose} title="Open patient record">
-                  <Icon name="user" size={17} />
-                  <span className="hx-nav-label">{patientName ? `Open ${patientName}` : "Open patient"}</span>
-                  <Icon name="chevron" size={14} />
-                </Link>
-              </div>
-            ) : null
+              {patient.map((g, i) => renderGroup(g, i > 0))}
+            </div>
           ) : null}
+          {/* Recent patients, every role, under the hospital links; only on the dashboard (every role's home). The Patients page keeps its Recent tab. */}
+          {!collapsed && location.pathname === "/dashboard" ? <RecentPatients showEmpty onOpen={onClose} /> : null}
         </div>
-        {/* Recent patients only on the dashboard (every role's home); the Patients page keeps its Recent tab. */}
-        {!collapsed && location.pathname === "/dashboard" ? (isAdmin ? <RecentPatients /> : <RecentPatients showEmpty onOpen={onClose} />) : null}
         {anyBadge ? <div className="hx-key" aria-label="What the badge colours mean">
           <span className="hx-key-title">Badge colours</span>
           <span><i className="critical" aria-hidden="true" />Red: open alerts</span>
