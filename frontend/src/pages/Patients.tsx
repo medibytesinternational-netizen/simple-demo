@@ -13,8 +13,10 @@ import type { DirectoryRow } from "../components/patientDirectory";
 import { useOpenChart } from "../components/openChart";
 import { Icon } from "../components/icons";
 import { RefreshBar } from "../components/RefreshBar";
-import { Banner, DataTable, EmptyState, Menu, MenuItem, Pill, SearchInput, Skeleton, Toolbar } from "../components/ui";
+import { Banner, DataTable, EmptyState, Menu, MenuItem, Pill, SearchInput, Skeleton, Tabs, Toolbar } from "../components/ui";
 import type { Column, SortState } from "../components/ui";
+import { currentRole } from "../components/roles";
+import { useRecentIds } from "../components/useRecents";
 
 type SortKey = "urgency" | "name" | "age" | "ward";
 
@@ -42,8 +44,17 @@ export function PatientsPage() {
   const [selectedId, setSelectedIdState] = useState<string | null>(() => params.get("patient"));
   const setSelectedId = (id: string | null) => {
     setSelectedIdState(id);
-    if (!id && params.has("patient")) setParams({}, { replace: true });
+    if (!id && params.has("patient")) setParams((prev) => { const next = new URLSearchParams(prev); next.delete("patient"); return next; }, { replace: true });
   };
+  // Recent tab (Senior, Junior, Nurse): this person's recently viewed patients, newest first, from the server.
+  const hasRecent = ["senior", "junior", "nurse"].includes(currentRole() ?? "");
+  const tab: "all" | "recent" = hasRecent && params.get("tab") === "recent" ? "recent" : "all";
+  const selectTab = (key: "all" | "recent") => setParams((prev) => {
+    const next = new URLSearchParams(prev);
+    if (key === "recent") next.set("tab", "recent"); else next.delete("tab");
+    return next;
+  }, { replace: true });
+  const recentIds = useRecentIds(20);
   const [form, setForm] = useState<{ mode: "add" } | { mode: "edit"; id: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -65,6 +76,13 @@ export function PatientsPage() {
     };
     return [...filtered].sort(sorters[sort]);
   }, [directory.rows, query, ward, status, criticalOnly, sort, doctorRow]);
+
+  // Directory rows in viewing order; a patient missing from the directory (removed) is left out.
+  const recentRows = useMemo(
+    () => recentIds.map((id) => directory.rows.find((r) => r.id === id)).filter((r): r is DirectoryRow => !!r),
+    [recentIds, directory.rows],
+  );
+  const shown = tab === "recent" ? recentRows : rows;
 
   const selected = directory.rows.find((r) => r.id === selectedId) || null;
   const editing = form?.mode === "edit" ? directory.rows.find((r) => r.id === form.id)?.previewPatient : undefined;
@@ -162,6 +180,12 @@ export function PatientsPage() {
     </EmptyState>
   );
 
+  const recentEmpty = (
+    <EmptyState icon="search" title="No recently viewed patients">
+      Patients you open appear here, the most recent first.
+    </EmptyState>
+  );
+
   return (
     <div className="hms-page dk-page pg-patients">
       <header className="dk-head">
@@ -210,6 +234,11 @@ export function PatientsPage() {
       </section>
 
       <section className="dk-card pt-panel" aria-label="Patients">
+        {hasRecent ? (
+          <Tabs label="Patient list" value={tab} onSelect={selectTab}
+            items={[{ key: "all", label: "All patients" }, { key: "recent", label: "Recent" }]} />
+        ) : null}
+        {tab === "all" ? (<>
         <Toolbar label="Patient list tools">
           <SearchInput value={query} onChange={setQuery} placeholder="Search by name, MRN or patient ID" label="Search patients" />
           <Menu label="Filter" icon="filter" badge={activeFilters}>
@@ -279,25 +308,27 @@ export function PatientsPage() {
             <button type="button" className="btn btn-ghost btn-sm" onClick={clearFilters}>Clear filters</button>
           </div>
         ) : null}
+        </>) : null}
 
         {view === "list" ? (
           <DataTable
+            key={tab}
             columns={columns}
-            rows={rows}
+            rows={shown}
             rowKey={(r) => r.id}
             loading={directory.isLoading}
             onRowClick={(r) => setSelectedId(r.id)}
-            sort={tableSort}
-            onSort={onTableSort}
+            sort={tab === "all" ? tableSort : undefined}
+            onSort={tab === "all" ? onTableSort : undefined}
             pageSize={20}
-            caption="Patients"
-            empty={emptyState}
+            caption={tab === "recent" ? "Recently viewed patients, most recent first" : "Patients"}
+            empty={tab === "recent" ? recentEmpty : emptyState}
           />
         ) : directory.isLoading ? (
           <div className="pt-gallery"><Skeleton count={4} /></div>
-        ) : !rows.length ? emptyState : (
+        ) : !shown.length ? (tab === "recent" ? recentEmpty : emptyState) : (
           <ul className="pt-gallery">
-            {rows.map((r) => (
+            {shown.map((r) => (
               <li key={r.id} className="pt-card">
                 <div className="pt-card-head">
                   <span className={`dk-item-icon ${r.criticalAlerts ? "tone-critical" : r.status !== "active" ? "tone-muted" : ""}`} aria-hidden="true">{initials(r.name)}</span>

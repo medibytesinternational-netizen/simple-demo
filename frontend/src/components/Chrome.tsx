@@ -209,7 +209,7 @@ export function Sidebar({ role, counts, patientName, patientPlace, inPatient, op
             ) : null
           ) : null}
         </div>
-        {!collapsed ? <RecentPatients /> : null}
+        {!collapsed ? (isAdmin ? <RecentPatients /> : <RecentPatients showEmpty onOpen={onClose} />) : null}
         {anyBadge ? <div className="hx-key" aria-label="What the badge colours mean">
           <span className="hx-key-title">Badge colours</span>
           <span><i className="critical" aria-hidden="true" />Red: open alerts</span>

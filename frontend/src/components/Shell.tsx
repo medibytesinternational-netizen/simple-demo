@@ -11,6 +11,7 @@ import { NotForRole, PatientBar, Sidebar, TopBar } from "./Chrome";
 import { Toaster } from "./Toaster";
 import { ShortcutHelp, useShortcuts } from "./shortcuts";
 import { rememberPatient } from "./recents";
+import { RECENTS_QUERY_KEY } from "./useRecents";
 import { Tour, tourSeen } from "./Tour";
 import { findActive, isPatientRoute } from "./modules";
 import { ROLES, STAFF, canSee, previewStaff, type AppRole } from "./roles";
@@ -130,8 +131,14 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
   // Admin's Billing without a chosen patient is the hospital overview: no patient bar.
   const billingOverview = role === "admin" && location.pathname === "/revenue" && !new URLSearchParams(location.search).get("patient");
   const inPatient = isPatientRoute(location.pathname) && !billingOverview;
-  // UX-01: the patient on screen goes into this session's recent list (the ID only).
-  useEffect(() => { if (inPatient && patientId) rememberPatient(patientId); }, [inPatient, patientId]);
+  // UX-01: the patient on screen (as the server's /meta names it) goes to the top of this person's recent list.
+  // The server keeps the list per signed-in person and refuses a patient they may not open; the offline preview
+  // has no server and keeps it in this tab.
+  useEffect(() => {
+    if (!inPatient || !patientId) return;
+    if (DEMO_MODE) rememberPatient(patientId);
+    else void post(`/recent-patients/${encodeURIComponent(patientId)}`).then(() => queryClient.invalidateQueries({ queryKey: RECENTS_QUERY_KEY }), () => undefined);
+  }, [inPatient, patientId, queryClient]);
   const allowed = !active || canSee(role, active.id);
   const me = DEMO_MODE ? previewStaff(session.user()) : session.signedIn();
   const userId = me?.id ?? "";

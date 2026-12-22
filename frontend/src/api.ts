@@ -48,7 +48,8 @@ export const session = {
   setUser: (id: string | null) => store(USER_KEY, id),
   setPatient: (id: string | null) => {
     store(PATIENT_KEY, id);
-    if (id) rememberPatient(id); else clearRecents(); // UX-01: recents are IDs only and go with the open patient
+    // UX-01: the offline preview keeps recents in this tab; signed-in staff have theirs on the server (useRecents.ts).
+    if (id) { if (DEMO_MODE) rememberPatient(id); } else clearRecents();
   },
 };
 

@@ -1107,6 +1107,21 @@ CREATE TABLE user_sessions (
 );
 CREATE INDEX ix_user_sessions_user ON user_sessions (tenant_id, user_id) WHERE revoked_at IS NULL;
 
+-- ─────────────────────────────────────────────────────────────── recently viewed patients
+-- One row per staff member and patient they opened; viewed_at moves forward on each view. IDs and a time
+-- only. Never trimmed (the production login has no DELETE): the app reads the newest 20. Runtime only:
+-- never seeded. Same table as alembic/sql/0013_recent_patients.sql.
+CREATE TABLE recent_patients (
+  tenant_id  varchar(32) NOT NULL REFERENCES tenants (id),
+  user_id    varchar(64) NOT NULL,
+  patient_id varchar(64) NOT NULL,
+  viewed_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, user_id, patient_id),
+  FOREIGN KEY (tenant_id, user_id) REFERENCES users (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, patient_id) REFERENCES patients (tenant_id, id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX ix_recent_patients_user ON recent_patients (tenant_id, user_id, viewed_at DESC);
+
 -- ─────────────────────────────────────────────────────────────── row-level security
 -- Every table with tenant_id is visible only to the tenant named in the session setting
 -- app.tenant_id (SET LOCAL app.tenant_id = '...' at the start of each request transaction).

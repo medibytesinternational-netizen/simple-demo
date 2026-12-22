@@ -20,6 +20,7 @@ from .models import (
     InvestigationRequest,
     LLMCall,
     Patient,
+    RecentPatient,
     Referral,
     Task,
     TimelineEvent,
@@ -50,6 +51,7 @@ def _clear(db: Session) -> None:
         Draft,
         TimelineEvent,
         Encounter,
+        RecentPatient,  # the reset replaces the patients these point at
         Patient,
     ):
         db.execute(delete(model))

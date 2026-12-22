@@ -109,9 +109,10 @@ kbd { font: 600 12px var(--font-mono, monospace); border: 1px solid var(--border
 .hx-recents { padding: 8px 12px; border-top: 1px solid var(--border); }
 .hx-recents ul { list-style: none; margin: 4px 0 0; padding: 0; }
 .hx-recent { all: unset; box-sizing: border-box; display: block; width: 100%; cursor: pointer; padding: 4px 6px; border-radius: 6px; }
-.hx-recent:hover, .hx-recent:focus-visible { background: var(--accent-soft, #e8f0fc); }
+.hx-recent:hover, .hx-recent:focus-visible, .hx-recent.current { background: var(--accent-soft, #e8f0fc); }
 .hx-recent-name { display: block; font-size: 13px; font-weight: 650; color: var(--text); }
 .hx-recent-sub { display: block; font-size: 12px; color: var(--muted); }
+.hx-recent-empty { margin: 4px 6px 0; }
 .hx-side.collapsed .hx-recents { display: none; }
 
 /* ---------- UX-22: escalation as a chip, the full sentence on hover and focus ---------- */

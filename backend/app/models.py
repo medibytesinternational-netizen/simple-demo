@@ -48,6 +48,17 @@ class UserSession(Base):
     revoked_reason = Column(String)  # logout | password_change | deactivated
 
 
+class RecentPatient(Base):
+    """A patient a staff member opened (routes/recent_patients.py): one row per person and patient, its time moved
+    forward on each view. IDs and a time only; the patient's details are read from the patient record."""
+
+    __tablename__ = "recent_patients"
+
+    user_id = Column(String, primary_key=True)
+    patient_id = Column(String, primary_key=True)
+    viewed_at = Column(DateTime, nullable=False)
+
+
 class Encounter(Base):
     __tablename__ = "encounters"
 
