@@ -16,6 +16,7 @@ import { Tour, tourSeen } from "./Tour";
 import { ALL_ITEMS, findActive, isPatientRoute } from "./modules";
 import { ROLES, STAFF, canSee, previewStaff, type AppRole } from "./roles";
 import { DEMO_MODE, PREVIEW_LABEL } from "../demo/config";
+import { NotFoundPage } from "../pages/NotFound";
 
 // This file stays ASCII-only: a backend test reads it with the platform default encoding.
 const SEP = String.fromCharCode(183);
@@ -139,9 +140,10 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
     if (DEMO_MODE) rememberPatient(patientId);
     else void post(`/recent-patients/${encodeURIComponent(patientId)}`).then(() => queryClient.invalidateQueries({ queryKey: RECENTS_QUERY_KEY }), () => undefined);
   }, [inPatient, patientId, queryClient]);
-  // Fail closed: a page with an unknown ?tab= still renders a default tab, so no match on a known page is not allowed.
-  const knownPage = ALL_ITEMS.some((item) => item.to.split("?")[0] === location.pathname);
-  const allowed = active ? canSee(role, active.id) : !knownPage;
+  // A known page with a ?tab= it does not have is a 404, never the page's default tab (fail closed). A real page or
+  // tab this role may not open is not a 404: it gets the "Not available" panel below.
+  const unknownTab = !active && ALL_ITEMS.some((item) => item.to.split("?")[0] === location.pathname);
+  const allowed = !active || canSee(role, active.id);
   const me = DEMO_MODE ? previewStaff(session.user()) : session.signedIn();
   const userId = me?.id ?? "";
   const userName = me?.name ?? "";
@@ -155,6 +157,8 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
       return !v;
     });
   };
+
+  if (unknownTab) return <NotFoundPage />;
 
   return (
     <div className="app hx-app">

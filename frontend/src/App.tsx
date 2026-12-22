@@ -24,6 +24,7 @@ import { HospitalActivityPage } from "./pages/HospitalActivity";
 import { StaffPage } from "./pages/Staff";
 import { PerformancePage } from "./pages/Performance";
 import { CreditsPage } from "./pages/Credits";
+import { NotFoundPage } from "./pages/NotFound";
 
 export default function App() {
   // The server answers only a signed-in user: ask its session who that is before anything loads.
@@ -64,8 +65,9 @@ export default function App() {
         <Route path="/staff" element={<StaffPage />} />
         <Route path="/performance" element={<PerformancePage />} />
         <Route path="/credits" element={<CreditsPage />} />
-        <Route path="*" element={<RoleHome />} />
       </Route>
+      {/* Any other URL: the 404 page, outside the shell (signed-in users only: sign-in is shown above first). */}
+      <Route path="*" element={<NotFoundPage />} />
     </Routes>
   );
 }

@@ -168,8 +168,25 @@ SRC = Path(__file__).resolve().parents[2] / "frontend" / "src"
 
 def test_the_page_guard_fails_closed_on_an_unknown_tab_and_reads_the_role_from_the_server():
     shell = (SRC / "components" / "Shell.tsx").read_text(encoding="utf-8")
-    assert 'const knownPage = ALL_ITEMS.some((item) => item.to.split("?")[0] === location.pathname);' in shell
-    assert "const allowed = active ? canSee(role, active.id) : !knownPage;" in shell
+    # A known page with an unknown ?tab= renders the 404 page instead of any of the page's content.
+    assert 'const unknownTab = !active && ALL_ITEMS.some((item) => item.to.split("?")[0] === location.pathname);' in shell
+    assert "if (unknownTab) return <NotFoundPage />;" in shell
+    # A real page or tab the role may not open keeps the "Not available" panel; it is not treated as a 404.
+    assert "const allowed = !active || canSee(role, active.id);" in shell
+    assert "{allowed ? <Outlet /> : <NotForRole role={role} page={active!.label} />}" in shell
+
+
+def test_an_unknown_url_shows_the_404_page_only_after_sign_in_and_outside_the_shell():
+    app = (SRC / "App.tsx").read_text(encoding="utf-8")
+    # Signed out, App returns the sign-in page before any route is matched, so no URL reaches the 404 page.
+    assert app.index("<SignIn") < app.index("<Routes>")
+    # The catch-all sits after the shell's layout route closes, so it renders no sidebar and no page content.
+    assert app.index('<Route path="*" element={<NotFoundPage />} />') > app.rindex("</Route>")
+    page = (SRC / "pages" / "NotFound.tsx").read_text(encoding="utf-8")
+    # "Back to Dashboard" uses the role from the server's session, never the URL or stored state.
+    assert "const role = currentRole();" in page
+    assert "const home = role ? ROLES[role].home : \"/\";" in page
+    assert "Oops! Page Not Found" in page
     roles = (SRC / "components" / "roles.ts").read_text(encoding="utf-8")
     # Outside the offline preview the role is the one the server's session reported, never stored browser state.
     assert "return appRoleFor(session.signedIn()?.role);" in roles
