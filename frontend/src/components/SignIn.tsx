@@ -8,7 +8,8 @@ export function SignIn({ onSignedIn }: { onSignedIn: (user: SignedInUser) => voi
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // undefined: asking the server. null: not offered (the normal case). A list: local development, one click per role.
+  // undefined: asking the server. null: not offered (the normal case). A list: local development, one click per role
+  // shown under the password form, which is always there.
   const [demoRoles, setDemoRoles] = useState<DemoRole[] | null | undefined>(undefined);
   useEffect(() => { void localDemoRoles().then(setDemoRoles); }, []);
 
@@ -38,22 +39,6 @@ export function SignIn({ onSignedIn }: { onSignedIn: (user: SignedInUser) => voi
     }
   };
 
-  if (demoRoles === undefined) return null;
-  if (demoRoles) {
-    return (
-      <main id="main-content" style={{ maxWidth: 420, margin: "12vh auto", padding: 16 }}>
-        <Panel title="Choose a demo role" sub="Local development only. Synthetic data, no password." padded>
-          <div style={{ display: "grid", gap: 10 }}>
-            {demoRoles.map((role) => (
-              <button key={role.key} type="button" className="btn btn-primary" disabled={busy} onClick={() => void chooseRole(role.key)}>{role.label}</button>
-            ))}
-          </div>
-          {error ? <div className="error-box" role="alert" style={{ marginTop: 14 }}>{error}</div> : null}
-        </Panel>
-      </main>
-    );
-  }
-
   return (
     <main id="main-content" style={{ maxWidth: 420, margin: "12vh auto", padding: 16 }}>
       <Panel title="Sign in to MediBytes HMS" sub="Every action is recorded under the person who signs in." padded>
@@ -74,6 +59,16 @@ export function SignIn({ onSignedIn }: { onSignedIn: (user: SignedInUser) => voi
           </button>
         </form>
       </Panel>
+      {demoRoles ? (
+        // Shown only when the server says this is local development; the server checks again on every click.
+        <Panel className="mt-3" title="Local test logins" sub="Local development only. Synthetic data, no password." padded>
+          <div style={{ display: "grid", gap: 10 }}>
+            {demoRoles.map((role) => (
+              <button key={role.key} type="button" className="btn" disabled={busy} onClick={() => void chooseRole(role.key)}>Login as {role.label}</button>
+            ))}
+          </div>
+        </Panel>
+      ) : null}
     </main>
   );
 }

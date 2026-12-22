@@ -25,11 +25,40 @@ Copy-Item .env.example .env    # add OPENAI_API_KEY and MediBytes server-side cr
 .\.venv\Scripts\python -m uvicorn app.main:app --reload --port 8000
 ```
 
-Then give each person who will sign in a password (once; see [Sign-in and security settings](#sign-in-and-security-settings)):
+Then give each person who will sign in a password (once; see [Local test accounts](#local-test-accounts-four-roles) and [Sign-in and security settings](#sign-in-and-security-settings)).
+
+### Local test accounts (four roles)
+
+Four test accounts are defined in the application code (`backend/app/services/identity.py`), which fixes each user name and its role. A fresh local SQLite database does **not** contain their user records: `python -m app.set_password <user_id>` creates the local record for that account and sets its password. Every developer does this once on their own local database.
+
+| Role | User name |
+|---|---|
+| Admin | `u_meera` |
+| Senior Doctor | `u_arjun` |
+| Junior Doctor | `u_kiran` |
+| Nurse | `u_anita` |
+
+**No passwords come with the code.** A password lives only in your own database (`backend/medibytes.db` unless `DATABASE_URL` says otherwise), as an Argon2id hash. Git never carries it, and a password set on one computer does not work on another or on Railway. Each person sets their own, from `backend/`, with the server running or not:
 
 ```powershell
-.\.venv\Scripts\python -m app.set_password u_meera    # asks for the password twice; repeat for u_arjun, u_kiran, u_anita
+.\.venv\Scripts\python -m app.set_password u_meera    # Admin
+.\.venv\Scripts\python -m app.set_password u_arjun    # Senior Doctor
+.\.venv\Scripts\python -m app.set_password u_kiran    # Junior Doctor
+.\.venv\Scripts\python -m app.set_password u_anita    # Nurse
 ```
+
+Each command asks for the password twice without showing it (at least 12 characters) and ends with `Password set for u_...`. On SQLite the account's `users` row is created at that moment; before it, the name cannot sign in. Use a different password for each account and keep them in a password manager, never in a file in the repository, a chat or the command line. Running the command again replaces the password and signs that person out everywhere.
+
+Then start the frontend (next step), open **http://localhost:5173**, and sign in through the form with each user name:
+
+- **Admin** (`u_meera`): the hospital dashboard with New patient, Audit, Staff, Performance and Credits; patient pages are read-only and there is no Approve or Sign button.
+- **Senior Doctor** (`u_arjun`): the clinical dashboard; can approve or reject drafts, sign discharges and order medicines; no Audit or Staff pages.
+- **Junior Doctor** (`u_kiran`): drafts notes but cannot approve, sign discharges or order medicines; no Audit page.
+- **Nurse** (`u_anita`): gives medicines and records readings; no drafting, approval or Audit page.
+
+Sign out from the top bar after each one; the sign-in page returns. A role that opens a page it may not use (for example the Nurse at `/audit`) sees a "not for this role" page, and the server refuses the request too.
+
+**Password sign-in and the one-click buttons are different things.** The form above is the normal sign-in and works everywhere. The optional "Login as ..." buttons under it ([Local demo sign-in](#sign-in-and-security-settings)) need no password, appear only with `LOCAL_DEMO_LOGIN=1` and `MEDIBYTES_ENV=development` in `backend/.env` on your own computer, and sign in as the same four accounts. A button can also create the account's local user record, but it never sets a password: for username and password sign-in, run `python -m app.set_password <user_id>` as above.
 
 ### 2. Frontend
 
@@ -114,7 +143,7 @@ It asks for the new password twice without showing it (at least 12, at most 1024
 
 **Sign-in throttling.** Sign-in follows OWASP's device-cookie protocol, so someone guessing a staff member's password cannot lock that person out of their own browser. After a successful sign-in the browser gets an `mb_device` cookie: signed with `SESSION_SECRET`, holding a random value per account signed in there (up to 10 accounts on a shared computer), `HttpOnly`, `SameSite=Strict`, `Secure` in production, sent only to the sign-in route, and valid for 30 days after the last sign-in there (provisional). It never replaces the password. After 5 failed sign-ins for one user name from browsers without that cookie, within 15 minutes, sign-in for that name from such browsers pauses for 60 seconds, doubling with each further failure up to 15 minutes; the answer is the same whether or not the account exists. A browser with a valid cookie for that account is not affected by that pause and has its own count of 5. A successful sign-in clears only the count it used, so the real user signing in does not lift an attacker's pause. There is no per-address limit: behind Railway's proxy every request comes from the same address, and a hospital's staff share one public address anyway, so no `FORWARDED_ALLOW_IPS` setting is needed or used. At most 4 password checks run at once for browsers without a cookie, with 2 more kept for browsers that have one. The limits (provisional) can be changed with `LOGIN_MAX_FAILURES_PER_ACCOUNT`, `LOGIN_MAX_FAILURES_PER_DEVICE`, `LOGIN_COOLDOWN_SECONDS` and `LOGIN_MAX_CONCURRENT_HASHES`. Counts are kept in the server's memory, so they reset on restart and need a single replica running a single worker.
 
-**Local demo sign-in (your own computer only).** To skip typing passwords while developing, add `LOCAL_DEMO_LOGIN=1` to `backend/.env`, with `MEDIBYTES_ENV=development`, and restart the backend. The sign-in page then shows four buttons (Admin, Senior Doctor, Junior Doctor, Nurse) instead of the password form, and a role menu in the top bar switches roles without signing out. It is the ordinary signed session, so every permission, patient-access rule and audit entry still applies; no password is set. The server decides, on every call, and refuses unless all of these hold: the flag is `1`, `MEDIBYTES_ENV` is exactly `development` (empty, `test`, `production` or anything else is off), the database is on this machine, no hosting-platform variable (Railway, Netlify, Vercel, ...) is set, and the request comes from `localhost` with no proxy headers. Use synthetic data only. Remove the line and restart to turn it off. It is separate from the Netlify preview (`VITE_DEMO_MODE`), which needs no backend. Not run in a container: the request then does not come from loopback, so it stays off.
+**Local demo sign-in (your own computer only).** To skip typing passwords while developing, add `LOCAL_DEMO_LOGIN=1` to `backend/.env`, with `MEDIBYTES_ENV=development`, and restart the backend. The sign-in page then shows four buttons (Login as Admin, Senior Doctor, Junior Doctor, Nurse) under the password form, which stays usable, and a role menu in the top bar switches roles without signing out. It is the ordinary signed session, so every permission, patient-access rule and audit entry still applies; no password is set. The server decides, on every call, and refuses unless all of these hold: the flag is `1`, `MEDIBYTES_ENV` is exactly `development` (empty, `test`, `production` or anything else is off), the database is on this machine, no hosting-platform variable (Railway, Netlify, Vercel, ...) is set, and the request comes from `localhost` with no proxy headers. Use synthetic data only. Remove the line and restart to turn it off. It is separate from the Netlify preview (`VITE_DEMO_MODE`), which needs no backend. Not run in a container: the request then does not come from loopback, so it stays off.
 
 **Test mode.** The automated tests set `MEDIBYTES_ENV=test`, which lets a request name its acting user with an `X-User-Id` header instead of signing in. The server refuses to start in test mode unless it is running under pytest, so it cannot be switched on for a real deployment.
 
