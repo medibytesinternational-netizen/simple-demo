@@ -89,7 +89,7 @@ def _signed_in(db: Session, request: Request, response: Response, user: identity
     response.set_cookie(
         auth.DEVICE_COOKIE, auth.device_cookie(device, user.id),
         max_age=int(auth.DEVICE_MAX_AGE.total_seconds()), path=auth.DEVICE_COOKIE_PATH,
-        httponly=True, samesite="strict", secure=settings.medibytes_env == "production",
+        httponly=True, samesite="strict", secure=auth.SECURE_COOKIES,
     )
     return {"user": user_dict(user), "allowed_actions": allowed_actions(user)}
 

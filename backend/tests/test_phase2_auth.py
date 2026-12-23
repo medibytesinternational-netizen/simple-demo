@@ -485,10 +485,10 @@ def test_sign_in_sets_a_signed_random_device_cookie_with_strict_flags(browser):
     assert PASSWORD not in header
 
 
-def test_production_marks_the_device_cookie_secure(browser, monkeypatch):
-    from app.routes import auth as auth_route
-    monkeypatch.setattr(auth_route, "settings", dataclasses.replace(settings, medibytes_env="production"))
-    header = next(h for h in sign_in(browser(), SENIOR).headers.get_list("set-cookie") if h.startswith(auth.DEVICE_COOKIE))
+def test_production_marks_the_device_cookie_secure(tmp_path):
+    from .test_phase1_auth_hardening import production_check  # names and flags are fixed at start-up: a real process
+
+    header = next(h for h in production_check(tmp_path)["set_cookie"] if h.startswith("__Secure-mb_device="))
     assert "secure" in {part.strip().lower() for part in header.split(";")}
 
 

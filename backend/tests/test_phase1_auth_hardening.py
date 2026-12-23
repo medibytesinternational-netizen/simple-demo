@@ -403,25 +403,46 @@ def test_the_argon2_setting_is_not_weakened():
 # ---------- Task 6: production cookie flags and HSTS, on a real production-mode app ----------
 
 PRODUCTION_CHECK = r"""
-import json, os
+import json, logging, os
 from fastapi.testclient import TestClient
 from app.db import SessionLocal
 from app.main import app
 from app.services import auth
-with TestClient(app, base_url="https://medibytes.example") as page:
+CSRF = {"X-Requested-With": "MediBytes"}
+BASE = "https://medibytes.example"
+events = []
+class Keep(logging.Handler):
+    def emit(self, record):
+        events.append(json.loads(record.getMessage()))
+security = logging.getLogger("medibytes.security")
+security.addHandler(Keep())
+security.setLevel(logging.INFO)
+def wrong_password_with(cookies):  # whether the server read the device cookie, as the security log records it
+    TestClient(app, base_url=BASE, cookies=cookies).post(
+        "/api/auth/login", json={"username": "u_arjun", "password": "not-the-password-1"}, headers=CSRF)
+    return events[-1]["trusted_device"]
+with TestClient(app, base_url=BASE) as page:
     with SessionLocal() as db:
         auth.set_password(db, "u_arjun", os.environ["CHECK_PASSWORD"])
     login = page.post("/api/auth/login", json={"username": "u_arjun", "password": os.environ["CHECK_PASSWORD"]},
-                      headers={"X-Requested-With": "MediBytes"})
+                      headers=CSRF)
     me = page.get("/api/auth/me")
-    out = page.post("/api/auth/logout", headers={"X-Requested-With": "MediBytes"})
+    session, device = page.cookies.get("__Host-mb_session") or "", page.cookies.get("__Secure-mb_device") or ""
+    # The same values under the pre-Phase 3 names are never read in production (no fallback).
+    new_name_me = TestClient(app, base_url=BASE, cookies={"__Host-mb_session": session}).get("/api/auth/me").status_code
+    old_name_me = TestClient(app, base_url=BASE, cookies={"mb_session": session}).get("/api/auth/me").status_code
+    trusted = [wrong_password_with({"__Secure-mb_device": device}), wrong_password_with({"mb_device": device})]
+    out = page.post("/api/auth/logout", headers=CSRF)
     print(json.dumps({"status": login.status_code, "set_cookie": login.headers.get_list("set-cookie"),
                       "hsts": login.headers.get("strict-transport-security"), "me": me.status_code,
-                      "cache": me.headers.get("cache-control"), "clear": out.headers.get("clear-site-data")}))
+                      "cache": me.headers.get("cache-control"), "clear": out.headers.get("clear-site-data"),
+                      "new_name_me": new_name_me, "old_name_me": old_name_me, "trusted": trusted}))
 """
 
 
-def test_production_cookies_and_hsts_as_actually_sent(tmp_path):
+def production_check(tmp_path) -> dict:
+    """Sign in, out and back with old cookie names on a real MEDIBYTES_ENV=production app (cookie names are fixed at
+    start-up, so a separate process). Also used by test_phase2_auth."""
     backend = Path(__file__).resolve().parent.parent
     env = {k: v for k, v in os.environ.items() if k not in ("TEST_DATABASE_URL", "TEST_MIGRATION_DATABASE_URL")}
     env.update(DATABASE_URL=f"sqlite:///{tmp_path.as_posix()}/prod.db", CLINICAL_PG_SCHEMA="0", MEDIBYTES_ENV="production",
@@ -430,10 +451,15 @@ def test_production_cookies_and_hsts_as_actually_sent(tmp_path):
     result = subprocess.run([sys.executable, "-c", PRODUCTION_CHECK], cwd=backend, env=env,
                             capture_output=True, text=True, timeout=180)
     assert result.returncode == 0, result.stderr
-    seen = json.loads(result.stdout.strip().splitlines()[-1])
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+def test_production_cookies_and_hsts_as_actually_sent(client, tmp_path):  # client: the tables _fresh_limits clears
+    seen = production_check(tmp_path)
     assert seen["status"] == 200 and seen["me"] == 200
-    session = next(c for c in seen["set_cookie"] if c.startswith("mb_session="))
-    device = next(c for c in seen["set_cookie"] if c.startswith("mb_device="))
+    assert not any(c.startswith(("mb_session=", "mb_device=")) for c in seen["set_cookie"])  # only the prefixed names
+    session = next(c for c in seen["set_cookie"] if c.startswith("__Host-mb_session="))
+    device = next(c for c in seen["set_cookie"] if c.startswith("__Secure-mb_device="))
     for cookie, path in ((session, "path=/;"), (device, "path=/api/auth/login;")):
         flags = cookie.lower()
         assert "httponly" in flags and "secure" in flags and "samesite=strict" in flags
@@ -442,8 +468,27 @@ def test_production_cookies_and_hsts_as_actually_sent(tmp_path):
     assert seen["cache"] == "no-store" and seen["clear"] == '"cache"'
 
 
+def test_production_never_reads_the_old_cookie_names(client, tmp_path):
+    seen = production_check(tmp_path)
+    assert seen["new_name_me"] == 200 and seen["old_name_me"] == 401  # same signed value: only the new name counts
+    assert seen["trusted"] == [True, False]  # the device cookie, likewise: trusted only under its new name
+
+
 def test_outside_production_the_cookie_is_not_marked_secure(browser):
     response = sign_in(browser(), SENIOR)
     session = next(c for c in response.headers.get_list("set-cookie") if c.startswith("mb_session="))
-    assert "httponly" in session.lower() and "samesite=strict" in session.lower() and "secure" not in session.lower()
+    device = next(c for c in response.headers.get_list("set-cookie") if c.startswith("mb_device="))
+    for cookie in (session, device):
+        assert "httponly" in cookie.lower() and "samesite=strict" in cookie.lower() and "secure" not in cookie.lower()
     assert "Strict-Transport-Security" not in response.headers
+
+
+def test_local_development_keeps_the_plain_cookie_names(tmp_path):
+    # Browsers refuse prefixed cookies over http://localhost, so development keeps the original names.
+    env = {k: v for k, v in os.environ.items() if k not in ("TEST_DATABASE_URL", "TEST_MIGRATION_DATABASE_URL")}
+    env.update(MEDIBYTES_ENV="development", DATABASE_URL=f"sqlite:///{tmp_path.as_posix()}/dev.db", CLINICAL_PG_SCHEMA="0")
+    result = subprocess.run(
+        [sys.executable, "-c", "from app.services import auth; print(auth.SESSION_COOKIE, auth.DEVICE_COOKIE, auth.SECURE_COOKIES)"],
+        cwd=Path(__file__).resolve().parent.parent, env=env, capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["mb_session", "mb_device", "False"]

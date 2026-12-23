@@ -193,10 +193,11 @@ if settings.local_demo_login:  # said once at start-up, so nobody wonders why th
 app.add_middleware(
     SessionMiddleware,
     secret_key=auth.SIGNING_KEY,
-    session_cookie="mb_session",
+    session_cookie=auth.SESSION_COOKIE,
+    path="/",  # required by the __Host- prefix in production; no domain is ever set
     max_age=settings.session_max_age_seconds,
     same_site="strict",
-    https_only=settings.medibytes_env == "production",
+    https_only=auth.SECURE_COOKIES,
 )
 
 

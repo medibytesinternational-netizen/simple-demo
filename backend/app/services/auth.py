@@ -169,7 +169,14 @@ def _store_new_hash(db: Session, row: StaffUser, password: str) -> None:
 # production: a random key per process, so both end on restart.
 SIGNING_KEY = settings.session_secret or secrets.token_hex(32)
 
-DEVICE_COOKIE = "mb_device"
+# Phase 3 C: production cookies carry the browser-enforced prefixes. __Host-: accepted only with Secure, Path=/ and no
+# Domain, so no other subdomain can set or replace the session cookie. __Secure-: accepted only with Secure (the device
+# cookie keeps its narrow path, which __Host- does not allow). Chosen from MEDIBYTES_ENV at start-up, never from a
+# request. Elsewhere (http://localhost) the plain names, which a browser needs without HTTPS. No fallback to the old
+# names in production: the switch signs everyone out once, and a plain cookie someone else planted is never read.
+SECURE_COOKIES = settings.medibytes_env == "production"
+SESSION_COOKIE = "__Host-mb_session" if SECURE_COOKIES else "mb_session"
+DEVICE_COOKIE = "__Secure-mb_device" if SECURE_COOKIES else "mb_device"
 DEVICE_COOKIE_PATH = "/api/auth/login"  # the browser sends it to sign-in only
 DEVICE_MAX_AGE = timedelta(days=30)  # provisional: how long a browser stays trusted after its last sign-in
 MAX_DEVICE_ACCOUNTS = 10  # accounts one browser (a shared ward computer) can be trusted for; oldest dropped
