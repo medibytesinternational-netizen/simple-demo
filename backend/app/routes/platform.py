@@ -15,7 +15,7 @@ from ..db import get_db, utcnow
 from ..models import Encounter, Patient
 from ..config import settings
 from ..repositories.intake_captures import IntakeCaptureRepository
-from ..services import credits, intake, uploads
+from ..services import auth, credits, intake, uploads
 from ..services.context import create_transcript_event
 from ..services.drafts import create_draft
 from ..services.ocr import new_document, run_ocr
@@ -372,7 +372,7 @@ def credit_status(db: Session = Depends(get_db)):
     return status
 
 
-@router.post("/credits/packs", dependencies=[Depends(require("buy_credits"))])
+@router.post("/credits/packs", dependencies=[Depends(require("buy_credits")), Depends(auth.require_recent_password)])
 def credit_pack(body: PackRequest, db: Session = Depends(get_db)):
     result = credits.add_pack(db, body.size)
     db.commit()

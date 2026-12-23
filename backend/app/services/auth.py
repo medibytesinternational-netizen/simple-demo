@@ -8,6 +8,11 @@ hospital; the row, found by the id's SHA-256, decides on every request whether t
 holds. Logout, a password change or deactivating the user revokes it, and a period with no activity
 (SESSION_IDLE_SECONDS) ends it for good, so a copied cookie stops too.
 
+Each session also records the role it was granted (Phase 3). The role in force is checked against it on every
+request; if they differ, every session of that person ends (role_change). In clinical mode the role in force is the
+users row (changed by ``python -m app.set_role``, or directly in SQL); otherwise it is the list in code. People see
+and end their own other sessions from "Your sessions" (list_own_sessions, end_own_session, end_other_sessions).
+
 Passwords are NFKC-normalised before hashing and checking; a hash made with older settings or before
 normalisation is replaced at the next successful sign-in.
 
@@ -19,6 +24,7 @@ down for unknown browsers (services/login_limits.py).
 from __future__ import annotations
 
 import hashlib
+import hmac
 import logging
 import secrets
 import time
@@ -29,6 +35,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from sqlalchemy import delete, func, or_, select, update
+from fastapi import HTTPException, Request
 from sqlalchemy.orm import Session
 
 from ..errors import UserFacingError
@@ -36,7 +43,7 @@ from ..config import settings
 from ..dates import HOSPITAL_TIMEZONE
 from ..db_roles import login_can_delete
 from ..models import StaffUser, UserSession
-from . import identity
+from . import breached_passwords, identity, security_events
 from .timeline import add_audit
 
 # OWASP's Argon2id setting: 19 MiB memory, 2 passes, 1 lane.
@@ -61,9 +68,14 @@ def normalise_password(password: str) -> str:
     return unicodedata.normalize("NFKC", password)
 
 
-def check_password_policy(password: str) -> str:
+BREACHED_MESSAGE = "This password appears in a list of passwords exposed in data breaches. Choose a different one"
+
+
+def check_password_policy(password: str, account: str | None = None) -> str:
     """The one password rule for every way a password is set. Returns the normalised password to hash; raises
-    UserFacingError (never echoing the password) when it does not qualify. Lengths count normalised characters."""
+    UserFacingError (never echoing the password) when it does not qualify. Lengths count normalised characters.
+    Also screened against the offline breached list (services/breached_passwords.py) per BREACHED_PASSWORDS_MODE;
+    ``account`` only names whose password it was in the security event."""
     if len(password) > MAX_PASSWORD_LENGTH:
         raise UserFacingError(f"A password can have at most {MAX_PASSWORD_LENGTH} characters")
     normalised = normalise_password(password)
@@ -71,11 +83,17 @@ def check_password_policy(password: str) -> str:
         raise UserFacingError(f"A password needs at least {MIN_PASSWORD_LENGTH} characters")
     if len(normalised) > MAX_PASSWORD_LENGTH:
         raise UserFacingError(f"A password can have at most {MAX_PASSWORD_LENGTH} characters")
+    if breached_passwords.is_breached(normalised):
+        enforce = settings.breached_passwords_mode == "enforce"
+        security_events.record_account_event(security_events.BREACHED_PASSWORD, account=account,
+                                             outcome="refused" if enforce else "accepted")
+        if enforce:
+            raise UserFacingError(BREACHED_MESSAGE)
     return normalised
 
 
-def hash_password(password: str) -> str:
-    return _hasher.hash(check_password_policy(password))
+def hash_password(password: str, account: str | None = None) -> str:
+    return _hasher.hash(check_password_policy(password, account))
 
 
 def _verify(password_hash: str, password: str) -> bool:
@@ -217,11 +235,31 @@ def _this_hospital() -> list:
     return [UserSession.tenant_id == settings.tenant_id] if hasattr(UserSession, "tenant_id") else []
 
 
-def start_session(db: Session, session: dict, user: identity.User) -> None:
+AUTH_METHODS = ("password", "password_totp", "password_backup_code", "local_demo")
+
+
+def _role_in_force(row: StaffUser | None, user_id: str) -> str | None:
+    """The role a person holds now: the users row in clinical mode (the source of truth there, and fresh on every
+    worker), otherwise the list in code. Never this worker's start-up copy of the users table."""
+    if settings.clinical_pg_schema and row is not None:
+        return row.role
+    person = identity.DIRECTORY.get(user_id)
+    return person.role if person else None
+
+
+def start_session(db: Session, session: dict, user: identity.User, *, method: str) -> identity.User:
+    """Start a session for ``user``, recording how it was signed into and the role in force now (not the role the
+    caller's copy says), and return the person as they are now (role refreshed in clinical mode)."""
+    if method not in AUTH_METHODS:
+        raise UserFacingError(f"Unknown sign-in method {method!r}")
+    row = db.get(StaffUser, user.id)
+    if row is not None:
+        identity.refresh_if_changed(row)
     session_id = secrets.token_urlsafe(32)  # 256 random bits
     now = _now()
     db.add(UserSession(id_hash=_id_hash(session_id), user_id=user.id, created_at=now, last_seen_at=now,
-                       expires_at=now + timedelta(seconds=settings.session_max_age_seconds)))
+                       expires_at=now + timedelta(seconds=settings.session_max_age_seconds),
+                       role=_role_in_force(row, user.id), auth_method=method))
     # Nobody is acting yet (the cookie is only set below), so the user is named here. Failed attempts are not audited.
     add_audit(db, "sign_in", "user", user.id, actor_name=user.name, actor_id=user.id)
     db.commit()
@@ -229,6 +267,7 @@ def start_session(db: Session, session: dict, user: identity.User) -> None:
     session.update(sid=session_id, tenant_id=settings.tenant_id)
     if time.monotonic() >= _next_cleanup:
         delete_ended_sessions(db)
+    return identity.DIRECTORY.get(user.id) or user
 
 
 def session_user_id(db: Session, session: dict, active: bool = True) -> str | None:
@@ -260,10 +299,31 @@ def session_user_id(db: Session, session: dict, active: bool = True) -> str | No
         row.revoked_at, row.revoked_reason = now, "deactivated"
         db.commit()
         return None
+    role = _role_in_force(user, row.user_id)
+    if row.role is None:
+        row.role = role  # a session from before 0015: it keeps the role in force at its first request since
+        db.commit()
+    elif row.role != role:
+        _end_sessions_for_role_change(db, row.user_id, row.role, role)
+        return None
+    identity.refresh_if_changed(user)  # clinical mode: this worker's copy follows the users table
     if active and now - row.last_seen_at >= LAST_SEEN_EVERY:
         row.last_seen_at = now
         db.commit()
     return row.user_id
+
+
+def _end_sessions_for_role_change(db: Session, user_id: str, granted: str, now_role: str | None) -> None:
+    """A session was granted another role than the person holds now: end all of their sessions. The worker that
+    ends them audits it; another worker that sees the same change finds them already ended and writes nothing."""
+    ended = revoke_user_sessions(db, user_id, "role_change")
+    if ended:
+        add_audit(db, "sessions_revoked_role_change", "user", user_id, actor_type="system", actor_name="Session check",
+                  meta={"sessions": ended, "role_granted": granted, "role_now": now_role})
+    db.commit()
+    if ended:
+        security_events.record_account_event(security_events.SESSIONS_REVOKED_ROLE_CHANGE, account=user_id,
+                                             outcome="revoked")
 
 
 def end_session(db: Session, session: dict) -> None:
@@ -279,13 +339,166 @@ def end_session(db: Session, session: dict) -> None:
     session.clear()
 
 
-def revoke_user_sessions(db: Session, user_id: str, reason: str) -> None:
-    """Revoke every open session of one user. The caller commits."""
-    db.execute(
+def revoke_user_sessions(db: Session, user_id: str, reason: str, keep: dict | None = None) -> int:
+    """Revoke every open session of one user, except the session ``keep`` (the request's own, for a self-service
+    password change or "sign out other sessions"). How many it revoked; the caller commits."""
+    keep_id = keep.get("sid") if keep else None
+    spare = [UserSession.id_hash != _id_hash(keep_id)] if isinstance(keep_id, str) else []
+    return db.execute(
         update(UserSession)
-        .where(UserSession.user_id == user_id, UserSession.revoked_at.is_(None), *_this_hospital())
+        .where(UserSession.user_id == user_id, UserSession.revoked_at.is_(None), *spare, *_this_hospital())
         .values(revoked_at=_now(), revoked_reason=reason)
-    )
+    ).rowcount
+
+
+# ---------- Phase 3: one's own sessions ----------
+
+def _handle(id_hash: bytes) -> str:
+    """An opaque name for a session in the panel: neither the session id nor its stored hash leaves the server."""
+    return hmac.new(SIGNING_KEY.encode(), b"session-handle\n" + id_hash, hashlib.sha256).hexdigest()[:32]
+
+
+def _open_sessions(db: Session, user_id: str) -> list[UserSession]:
+    """The person's sessions that still work: not revoked, not past their end, not idle past the limit."""
+    now = _now()
+    return db.query(UserSession).filter(
+        UserSession.user_id == user_id, UserSession.revoked_at.is_(None), UserSession.expires_at > now,
+        UserSession.last_seen_at >= now - timedelta(seconds=settings.session_idle_seconds), *_this_hospital(),
+    ).all()
+
+
+def list_own_sessions(db: Session, session: dict, user_id: str) -> list[dict]:
+    """This person's open sessions, this one first: times, how it was signed into, and which one is this browser.
+    No id, hash, address or browser detail."""
+    current = session.get("sid")
+    current_hash = _id_hash(current) if isinstance(current, str) else None
+    idle = timedelta(seconds=settings.session_idle_seconds)
+    rows = []
+    for row in _open_sessions(db, user_id):
+        rows.append({
+            "handle": _handle(row.id_hash),
+            "signed_in_at": row.created_at.isoformat(timespec="seconds"),
+            "last_active_at": row.last_seen_at.isoformat(timespec="minutes"),
+            "ends_by": min(row.expires_at, row.last_seen_at + idle).isoformat(timespec="minutes"),
+            "method": row.auth_method,  # None for a session from before 0015
+            "current": row.id_hash == current_hash,
+        })
+    rows.sort(key=lambda r: r["last_active_at"], reverse=True)  # most recently active first
+    rows.sort(key=lambda r: not r["current"])  # then this browser on top (the sort is stable)
+    return rows
+
+
+class CurrentSession(Exception):
+    """The session named is the one making the request: use sign out instead."""
+
+
+def end_own_session(db: Session, session: dict, user_id: str, handle: str) -> bool:
+    """End one of this person's other open sessions, named by its handle. False when no open session of theirs has
+    that handle (ended already, someone else's, or made up); CurrentSession for this request's own. Audited."""
+    current = session.get("sid")
+    current_hash = _id_hash(current) if isinstance(current, str) else None
+    match = next((row for row in _open_sessions(db, user_id) if hmac.compare_digest(_handle(row.id_hash), handle)), None)
+    if match is None:
+        return False
+    if match.id_hash == current_hash:
+        raise CurrentSession()
+    ended = db.execute(
+        update(UserSession)
+        .where(UserSession.id_hash == match.id_hash, UserSession.user_id == user_id, UserSession.revoked_at.is_(None),
+               *_this_hospital())
+        .values(revoked_at=_now(), revoked_reason="signed_out_elsewhere")
+    ).rowcount
+    if ended:
+        add_audit(db, "session_ended_by_user", "user", user_id, meta={"sessions": ended, "which": "one"})
+    db.commit()
+    return bool(ended)
+
+
+def end_other_sessions(db: Session, session: dict, user_id: str) -> int:
+    """End every open session of this person except this request's own. How many; audited when any."""
+    if not isinstance(session.get("sid"), str):
+        raise CurrentSession()  # without a session of its own there is nothing to keep: refuse rather than end all
+    ended = revoke_user_sessions(db, user_id, "signed_out_elsewhere", keep=session)
+    if ended:
+        add_audit(db, "session_ended_by_user", "user", user_id, meta={"sessions": ended, "which": "others"})
+    db.commit()
+    return ended
+
+
+# ---------- Phase 2: password checks for a signed-in person ----------
+
+REAUTH_SECONDS = 5 * 60  # how long re-entering the password unlocks high-risk Admin actions, in this session only
+
+
+def _session_row(db: Session, session: dict) -> UserSession | None:
+    session_id = session.get("sid")
+    if not isinstance(session_id, str) or session.get("tenant_id") != settings.tenant_id:
+        return None
+    return db.get(UserSession, _id_hash(session_id))
+
+
+def password_is_right(db: Session, user_id: str, password: str) -> bool:
+    """Whether this is the person's current password (same checks, and hash upgrade, as sign-in)."""
+    row = db.get(StaffUser, user_id)
+    if row is None or not row.password_hash:
+        _matches(_DUMMY_HASH, password)  # same cost either way
+        return False
+    ok, upgrade = _matches(row.password_hash, password)
+    if ok and upgrade:
+        _store_new_hash(db, row, password)
+    return ok
+
+
+def mark_reauthenticated(db: Session, session: dict) -> bool:
+    """Record on this session's row that its person just re-entered their password. False without a session row."""
+    row = _session_row(db, session)
+    if row is None:
+        return False
+    row.reauth_at = _now()
+    db.commit()
+    return True
+
+
+def recently_reauthenticated(db: Session, session: dict) -> bool:
+    """Whether this session's person re-entered their password in the last REAUTH_SECONDS. Kept on the server-side
+    session row, so nothing the browser sends (local storage, a header, the role) can stand in for it."""
+    row = _session_row(db, session)
+    return (row is not None and row.revoked_at is None and row.reauth_at is not None
+            and timedelta(0) <= _now() - row.reauth_at <= timedelta(seconds=REAUTH_SECONDS))
+
+
+REAUTH_NEEDED = "Confirm your password to continue"
+REAUTH_HEADER = "X-MediBytes-Reauth"  # "required" on the 403, so the app knows to ask for the password
+
+
+def require_recent_password(request: Request) -> None:
+    """Route dependency for high-risk actions: 403 unless this session's person re-entered their password in the
+    last REAUTH_SECONDS (POST /api/auth/reauth). Only the test harness's X-User-Id identity, which has no session to
+    bind to and exists only under MEDIBYTES_ENV=test, is let through without one."""
+    if not isinstance(request.session.get("sid"), str):
+        if settings.medibytes_env == "test":
+            return
+        raise HTTPException(403, REAUTH_NEEDED, headers={REAUTH_HEADER: "required"})
+    from ..db import SessionLocal
+
+    with SessionLocal() as db:
+        fresh = recently_reauthenticated(db, request.session)
+    if not fresh:
+        raise HTTPException(403, REAUTH_NEEDED, headers={REAUTH_HEADER: "required"})
+
+
+def change_own_password(db: Session, session: dict, user_id: str, new_password: str) -> None:
+    """Self-service change (the current password is checked by the caller first): new hash under the one policy,
+    every other session of the person revoked, this one kept, and the change audited without the password."""
+    row = db.get(StaffUser, user_id)
+    if row is None:
+        raise UserFacingError("This account has no password to change")
+    row.password_hash = hash_password(new_password, user_id)
+    revoke_user_sessions(db, user_id, "password_change", keep=session)
+    person = identity.DIRECTORY.get(user_id)
+    add_audit(db, "password_change", "user", user_id, actor_name=person.name if person else user_id, actor_id=user_id,
+              meta={"how": "self_service", "other_sessions": "revoked"})
+    db.commit()
 
 
 def delete_ended_sessions(db: Session) -> int:
@@ -322,9 +535,37 @@ def set_password(db: Session, user_id: str, password: str) -> None:
     if row is None:
         row = StaffUser(id=person.id, display_name=person.name, role=person.role, is_person=True, is_active=True)
         db.add(row)
-    row.password_hash = hash_password(password)
+    row.password_hash = hash_password(password, user_id)
     revoke_user_sessions(db, user_id, "password_change")
     # Only the operator command line changes a password, so there is no acting user: the entry says so, and
     # names whose password it was. The password itself is never recorded.
     add_audit(db, "password_change", "user", user_id, actor_type="system", actor_name="Operator command line")
     db.commit()
+
+
+def change_role(db: Session, user_id: str, role: str) -> tuple[str, int]:
+    """Operator only (``python -m app.set_role``): give an active staff member another role. One transaction: the users
+    row is locked, its role changed, every session of the person ended (role_change) and the change audited, so
+    nobody keeps the old role's rights for even one more request. (previous role, sessions ended).
+
+    Clinical mode only: there the users table is the source of roles. Otherwise roles are the list in code
+    (identity.USERS) and change with a deploy; the session check ends the old sessions then."""
+    if not settings.clinical_pg_schema:
+        raise UserFacingError("Roles come from the list in code (identity.USERS) in this mode; change it there and "
+                              "redeploy. Sessions granted the old role end at their next request")
+    if role not in identity.ROLE_LABELS:
+        raise UserFacingError(f"Unknown role {role!r}; use one of: {', '.join(identity.ROLE_LABELS)}")
+    tenant = [StaffUser.tenant_id == settings.tenant_id] if hasattr(StaffUser, "tenant_id") else []
+    row = db.query(StaffUser).filter(StaffUser.id == user_id, *tenant).with_for_update().one_or_none()
+    if row is None or not row.is_active or not row.is_person:
+        raise UserFacingError(f"No active staff member {user_id}")
+    before = row.role
+    if before == role:
+        raise UserFacingError(f"{user_id} already has the role {role}")
+    row.role = role
+    ended = revoke_user_sessions(db, user_id, "role_change")
+    add_audit(db, "role_changed", "user", user_id, actor_type="system", actor_name="Operator command line",
+              before={"role": before}, after={"role": role}, meta={"sessions_revoked": ended})
+    db.commit()
+    identity.load_database_users()  # this process; every other worker follows at its next request for the person
+    return before, ended

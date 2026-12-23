@@ -114,6 +114,18 @@ def load_database_users() -> None:
     TASK_ASSIGNEES.clear()
     TASK_ASSIGNEES.update({user.role: user for user in loaded if user.role in TASK_ROLES})
 
+
+def refresh_if_changed(row) -> None:
+    """Clinical mode: reload this worker's copy of the directory when an active person in it has a users row that
+    disagrees with it (a role or name changed since start-up, by another worker or the operator). Someone not in the
+    copy is not added back here: who is in the directory still changes only at start-up, as before Phase 3. Other
+    modes use the list in code."""
+    if not settings.clinical_pg_schema or not row.is_active or not row.is_person:
+        return
+    known = DIRECTORY.get(row.id)
+    if known is not None and (known.role != row.role or known.name != row.display_name):
+        load_database_users()
+
 # action -> roles allowed. Admin (role id "doctor") runs the hospital: registration, billing, audit and
 # the dashboard. Clinical work belongs to the clinical roles; Admin keeps read-only patient pages.
 ADMIN, SENIOR, JUNIOR, NURSE = "doctor", "senior_doctor", "junior_doctor", "nurse"
@@ -125,6 +137,7 @@ PERMISSIONS: dict[str, set[str]] = {
     "buy_credits": {ADMIN},
     "view_audit": {ADMIN},
     "reset_workspace": {ADMIN},
+    "manage_accounts": {ADMIN},  # issue a password reset code, reset someone's authenticator (never one's own)
     "view_dashboard": {ADMIN, SENIOR},
     "view_insights": {ADMIN},  # the Admin tabs: hospital activity, staff workload, MediBytes performance, credits
     "progress_report": {ADMIN, *CLINICAL},

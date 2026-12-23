@@ -26,6 +26,7 @@ EXPECTED = {
     "buy_credits": {A},
     "view_audit": {A},
     "reset_workspace": {A},
+    "manage_accounts": {A},
     "view_dashboard": {A, S},
     "view_insights": {A},
     "progress_report": {A, S, J, N},

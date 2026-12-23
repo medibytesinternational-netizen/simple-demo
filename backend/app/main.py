@@ -92,7 +92,7 @@ async def identity_middleware(request: Request, call_next):
     active = request.headers.get(BACKGROUND_HEADER) != "1"
     user_id = await run_in_threadpool(_session_user, request.session, active) if request.session else None
     signed_in = user_id is not None
-    if request.session and not signed_in:
+    if "sid" in request.session and not signed_in:
         request.session.clear()  # unknown, expired, revoked or for another hospital: the cookie is removed
     if signed_in and user_id not in identity.DIRECTORY:
         request.session.clear()  # deactivated or removed since sign-in
@@ -144,7 +144,10 @@ def _csrf_ok(request: Request) -> bool:
     return request.method in SAFE_METHODS or request.headers.get(CSRF_HEADER) == CSRF_VALUE
 
 
-PUBLIC_API_PATHS = {"/api/health", "/api/auth/login", "/api/auth/logout", "/api/auth/demo"}
+# /auth/login/mfa finishes a sign-in whose password was right (the pending step is in the signed cookie, see
+# routes/auth.py); /auth/reset sets a password with an Admin-issued code. Neither has a signed-in user yet.
+PUBLIC_API_PATHS = {"/api/health", "/api/auth/login", "/api/auth/login/mfa", "/api/auth/logout", "/api/auth/demo",
+                    "/api/auth/reset"}
 
 
 def _needs_actor(request: Request) -> bool:

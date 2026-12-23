@@ -193,7 +193,7 @@ def test_workers_starting_together_on_an_empty_database_all_start(tmp_path):
         results = [(w.wait(timeout=180), w.stdout.read()) for w in workers]
         assert all(rc == 0 for rc, _ in results), [out[-2000:] for rc, out in results if rc]
         with psycopg.connect(url.replace("postgresql+psycopg://", "postgresql://", 1)) as connection:
-            assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0013_recent_patients"
+            assert connection.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0015_sessions_phase3"
             assert connection.execute("SELECT count(*) FROM tenants").fetchone()[0] == 1
     finally:
         with psycopg.connect(admin, autocommit=True) as connection:

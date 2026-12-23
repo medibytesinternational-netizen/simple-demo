@@ -2,6 +2,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { get } from "../api";
 import { PageHeader } from "../components/PageHeader";
+import { AdminAccounts } from "../components/AccountSecurity";
+import { useCan } from "../session";
 import { useOpenChart } from "../components/openChart";
 import { DataTable, Drawer, EmptyState, Skeleton, Banner } from "../components/ui";
 import type { Column } from "../components/ui";
@@ -16,6 +18,7 @@ const PERIOD = "7d";
 const PERIOD_LABEL = "last 7 days";
 export function StaffPage() {
   const p = useInsightParams();
+  const canManageAccounts = useCan("manage_accounts");
   const queryClient = useQueryClient();
   const list = useQuery<Doctors>({ queryKey: ["insights-doctors", PERIOD], queryFn: () => get(`/insights/doctors${query({ period: PERIOD })}`) });
 
@@ -40,6 +43,7 @@ export function StaffPage() {
           <p className="ins-foot">Current patients: {list.data?.link_note}, counted for patients in care now.</p>
         </SectionState>
       </section>
+      {canManageAccounts ? <AdminAccounts /> : null}
       {p.person ? <PersonDrawer id={p.person} onClose={() => p.update({ person: null })} /> : null}
     </div>
   );

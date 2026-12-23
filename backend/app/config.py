@@ -129,6 +129,21 @@ class Settings:
     login_max_failures_per_device: int = _positive_int(os.getenv("LOGIN_MAX_FAILURES_PER_DEVICE"), 5)
     login_cooldown_seconds: int = _positive_int(os.getenv("LOGIN_COOLDOWN_SECONDS"), 60)
     login_max_concurrent_hashes: int = _positive_int(os.getenv("LOGIN_MAX_CONCURRENT_HASHES"), 4)
+    # Two-step sign-in with an authenticator app (services/mfa.py). off: nobody is asked. log: anyone who set it up is
+    # asked; staff in MFA_REQUIRED_ROLES without it still sign in and a security event is written. enforce: staff in
+    # those roles must use it, and set it up at their next sign-in. Roll out as Admin ("doctor"), then senior_doctor,
+    # then the rest. The seeds are encrypted with MFA_ENCRYPTION_KEY (base64 of 32 random bytes), kept like
+    # FILE_ENCRYPTION_KEY: environment only, with MFA_ENCRYPTION_PREVIOUS_KEYS="id:base64" for rotation.
+    mfa_mode: str = os.getenv("MFA_MODE", "off").strip().lower()
+    mfa_required_roles: frozenset = frozenset(r.strip() for r in os.getenv("MFA_REQUIRED_ROLES", "").split(",") if r.strip())
+    mfa_encryption_key: str = os.getenv("MFA_ENCRYPTION_KEY", "").strip()
+    mfa_encryption_key_id: str = os.getenv("MFA_ENCRYPTION_KEY_ID", "m1").strip()
+    mfa_encryption_previous_keys: str = os.getenv("MFA_ENCRYPTION_PREVIOUS_KEYS", "").strip()
+    # Known-breached passwords (services/breached_passwords.py): an offline, sorted file of SHA-1 hashes (the Have I
+    # Been Pwned download format); nothing is sent anywhere. log: a match is accepted and a security event written.
+    # enforce: a match is refused. Without a file there is nothing to compare, whatever the mode.
+    breached_passwords_mode: str = os.getenv("BREACHED_PASSWORDS_MODE", "log").strip().lower()
+    breached_passwords_file: str = os.getenv("BREACHED_PASSWORDS_FILE", "").strip()
     demo_user: str = "Dr. Meera Shah"
     demo_role: str = "Attending physician"
 
@@ -190,6 +205,7 @@ def _remote_database(url: str) -> bool:
         return True  # unreadable: do not assume it is local
     return bool(host) and host not in LOCAL_HOSTS
 STORAGE_BACKENDS = ("database", "filesystem", "s3")
+ROLLOUT_MODES = ("off", "log", "enforce")
 MIN_SECRET_LENGTH = 32
 
 
@@ -217,6 +233,22 @@ def startup_problems(config: Settings, under_pytest: bool) -> list[str]:
         from .services import file_crypto  # names only: never a key value
 
         problems.extend(file_crypto.config_problems(config))
+    for name, value in (("MFA_MODE", config.mfa_mode), ("BREACHED_PASSWORDS_MODE", config.breached_passwords_mode)):
+        if value not in ROLLOUT_MODES:
+            problems.append(f"{name}={value!r} is not one of: {', '.join(ROLLOUT_MODES)}")
+    if config.mfa_mode != "off":
+        from .services import file_crypto  # names only: never a key value
+
+        problems.extend(file_crypto.key_problems(config.mfa_encryption_key, config.mfa_encryption_key_id,
+                                                 config.mfa_encryption_previous_keys, "MFA_ENCRYPTION_KEY"))
+    from .services.identity import ROLE_LABELS  # the server's role ids; the Admin's is "doctor"
+
+    unknown = sorted(config.mfa_required_roles - ROLE_LABELS.keys())
+    if unknown:
+        problems.append(f"MFA_REQUIRED_ROLES has unknown role id(s) {', '.join(map(repr, unknown))}; use: "
+                        f"{', '.join(ROLE_LABELS)} (the Admin role's id is 'doctor')")
+    if config.breached_passwords_file and not Path(config.breached_passwords_file).is_file():
+        problems.append("BREACHED_PASSWORDS_FILE does not name a readable file")
     if config.medibytes_env == "test" and not under_pytest:
         problems.append("MEDIBYTES_ENV=test is for the automated tests only: it lets X-User-Id name the acting user")
     if config.medibytes_env == "production":

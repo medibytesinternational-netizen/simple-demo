@@ -19,8 +19,9 @@ MODULE_ROUTERS: list[APIRouter] = []
 #   platform:    /users, /patients, /credits, /credits/packs
 #   integration: /ingest/fhir, /integrations/status, /integrations/outbox/retry
 #   insights:    /insights/* (Admin tabs)
-#   auth:        /auth/login, /auth/logout, /auth/me
-HOSPITAL_LEVEL_MODULES = {"hospital", "platform", "integration", "insights", "auth"}
+#   auth:        /auth/login, /auth/logout, /auth/me, /auth/password, /auth/reset, /auth/reauth, /auth/mfa*
+#   accounts:    /accounts (Admin: reset codes and authenticator resets)
+HOSPITAL_LEVEL_MODULES = {"hospital", "platform", "integration", "insights", "auth", "accounts"}
 
 for _info in sorted(pkgutil.iter_modules(__path__), key=lambda info: info.name):
     if _info.name == "common":

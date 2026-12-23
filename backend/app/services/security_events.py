@@ -1,4 +1,5 @@
-"""Security events for monitoring: failed sign-ins (401), throttled sign-ins (429) and a busy sign-in (503).
+"""Security events for monitoring: failed sign-ins (401), throttled sign-ins (429), a busy sign-in (503), and from
+Phase 2 wrong authenticator codes, wrong reset codes, breached passwords and required MFA not yet set up.
 
 Not the audit trail. Phase 5 decided the tamper-evident audit chain records successful sign-in, sign-out and
 password change only, and it is the clinical record of who did what. These events go to the application log
@@ -34,6 +35,12 @@ from . import identity
 SIGN_IN_FAILED = "sign_in_failed"
 SIGN_IN_THROTTLED = "sign_in_throttled"
 SIGN_IN_BUSY = "sign_in_busy"
+MFA_FAILED = "mfa_failed"  # a wrong or replayed authenticator or backup code after the right password
+MFA_NOT_ENROLLED = "mfa_not_enrolled"  # MFA_MODE=log: someone in MFA_REQUIRED_ROLES signed in without it
+RESET_CODE_FAILED = "reset_code_failed"  # a password reset code that is wrong, used or expired
+BREACHED_PASSWORD = "breached_password"  # a new password found in the breached list (accepted in log mode)
+ADMIN_SEPARATION_REFUSED = "admin_separation_refused"  # one Admin tried both recovery steps on one person in 24 h
+SESSIONS_REVOKED_ROLE_CHANGE = "sessions_revoked_role_change"  # a role in force differed from the one a session was granted
 
 REPEAT_WINDOW_SECONDS = 60  # a throttled or busy event for one name is written at most this often
 MAX_TRACKED = 10_000  # names remembered for that, oldest dropped first, so memory stays bounded
@@ -99,6 +106,30 @@ def record(event: str, normalised_name: str, status: int, *, trusted_device: boo
             entry["retry_after"] = retry_after
         if repeats:
             entry["repeats_not_logged"] = repeats
+        log.info(json.dumps(entry, separators=(",", ":")))
+    except Exception:  # logging must never decide a sign-in
+        pass
+
+
+def record_account_event(event: str, *, account: str | None, status: int | None = None, outcome: str | None = None,
+                         actor: str | None = None) -> None:
+    """Write one security event about an account (no typed name involved). Never raises, never takes a secret:
+    callers pass the account id, the acting staff member's id when someone else acted on it, and a fixed outcome
+    word only."""
+    try:
+        entry = {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "event": event,
+            "tenant": settings.tenant_id,
+            "account": account,
+            "request_id": identity.audit_context().get("request_id"),
+        }
+        if status is not None:
+            entry["status"] = status
+        if outcome is not None:
+            entry["outcome"] = outcome
+        if actor is not None:
+            entry["actor"] = actor
         log.info(json.dumps(entry, separators=(",", ":")))
     except Exception:  # logging must never decide a sign-in
         pass

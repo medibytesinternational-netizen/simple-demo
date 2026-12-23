@@ -1,0 +1,33 @@
+"""Reset one person's authenticator from the server: ``python -m app.reset_mfa <user_id>`` (from backend/).
+
+For the operator when no other Admin can do it in the app (an Admin who lost their phone and their backup codes).
+Forgets the authenticator and backup codes, ends every session of the person, and writes an audit entry naming the
+operator command line. The person then sets up a new authenticator at their next sign-in (MFA_MODE=enforce) or
+from their account menu.
+"""
+
+from __future__ import annotations
+
+import sys
+
+from .db import SessionLocal, init_db
+from .services import identity, mfa
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 1:
+        print("Usage: python -m app.reset_mfa <user_id>", file=sys.stderr)
+        return 2
+    init_db()
+    user_id = argv[0]
+    if user_id not in identity.DIRECTORY:
+        print(f"No active staff member {user_id}; nothing was changed.", file=sys.stderr)
+        return 1
+    with SessionLocal() as db:
+        mfa.reset(db, user_id, actor_type="system", actor_name="Operator command line")
+    print(f"The authenticator of {user_id} was reset and their sessions ended.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

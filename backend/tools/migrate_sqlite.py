@@ -265,8 +265,8 @@ def _require_empty_target(database_url: str) -> None:
         with connection.cursor() as cursor:
             cursor.execute("SELECT version_num FROM alembic_version")
             version = cursor.fetchone()
-            if not version or version[0] != "0013_recent_patients":
-                raise RuntimeError("target must be at Alembic revision 0013_recent_patients before importing")
+            if not version or version[0] != "0015_sessions_phase3":
+                raise RuntimeError("target must be at Alembic revision 0015_sessions_phase3 before importing")
             # Row-level security (FORCE, so the table owner too) hides every other hospital's rows, tenants
             # included, from the counts below, which would then all read 0. Only a login that bypasses it can check.
             cursor.execute("SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user")

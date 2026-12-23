@@ -49,7 +49,7 @@ def test_admin_holds_only_the_hospital_actions(client):
     assert me["user"]["role"] == "doctor"
     assert set(me["allowed_actions"]) == {
         "register_patient", "revenue_work", "buy_credits", "view_audit", "reset_workspace", "view_dashboard", "view_insights",
-        "progress_report", "upload_document", "records_request",
+        "progress_report", "upload_document", "records_request", "manage_accounts",
     }
     roles = set().union(*identity.PERMISSIONS.values())
     assert roles == {"doctor", "senior_doctor", "junior_doctor", "nurse", identity.SYSTEM_ROLE}

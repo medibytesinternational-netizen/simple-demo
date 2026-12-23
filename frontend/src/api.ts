@@ -73,8 +73,18 @@ const CSRF_VALUE = "MediBytes";
 /** Fired when the server says no one is signed in (session expired or ended): the app shows sign-in. */
 export const SIGNED_OUT_EVENT = "mb:signed-out";
 
-/** A request to the API with the session cookie; a failed response throws an ApiError with the server's reason. */
-export async function apiFetch(path: string, options: RequestInit = {}): Promise<Response> {
+/** The server answers a high-risk Admin action with 403 and this header when the password was not re-entered in the
+ * last five minutes (backend auth.require_recent_password). */
+const REAUTH_HEADER = "X-MediBytes-Reauth";
+type PasswordPrompt = () => Promise<string | null>;
+let askForPassword: PasswordPrompt | null = null;
+/** Registered by the signed-in layout (ReauthPrompt): shows the "confirm your password" dialog. */
+export function setPasswordPrompt(prompt: PasswordPrompt | null) { askForPassword = prompt; }
+
+/** A request to the API with the session cookie; a failed response throws an ApiError with the server's reason.
+ * A high-risk action refused for want of a recent password asks for it once, confirms it with the server (which
+ * records it on this session only), and is sent again. */
+export async function apiFetch(path: string, options: RequestInit = {}, reauthed = false): Promise<Response> {
   const headers = new Headers(options.headers || {});
   const patient = session.patient();
   headers.set(CSRF_HEADER, CSRF_VALUE);
@@ -89,6 +99,13 @@ export async function apiFetch(path: string, options: RequestInit = {}): Promise
     response = await fetch(`/api${path}`, { ...options, headers, credentials: "same-origin" });
   } catch {
     throw new ApiError(BACKEND_UNREACHABLE, 0);
+  }
+  if (response.status === 403 && response.headers.get(REAUTH_HEADER) === "required" && !reauthed && askForPassword) {
+    const password = await askForPassword();
+    if (password) {
+      await apiFetch("/auth/reauth", { method: "POST", body: JSON.stringify({ password }) }, true);
+      return apiFetch(path, options, true);
+    }
   }
   if (!response.ok) {
     let detail = response.statusText;
@@ -136,13 +153,53 @@ export const post = <T,>(path: string, body?: any) =>
 export const patch = <T,>(path: string, body: any) =>
   api<T>(path, { method: "PATCH", body: JSON.stringify(body) });
 
-/** Signs in with a user name (staff id or email) and password; the server sets the session cookie. */
-export async function signIn(username: string, password: string): Promise<SignedInUser> {
+/** After the right password: signed in, or a code still owed (an authenticator app to use, or to set up now). */
+export type SignInResult =
+  | { user: SignedInUser }
+  | { mfa: "verify" }
+  | { mfa: "setup"; secret: string; uri: string };
+
+/** Signs in with a user name (staff id or email) and password; the server sets the session cookie, unless it asks
+ * for an authenticator code first (finishSignIn). */
+export async function signIn(username: string, password: string): Promise<SignInResult> {
   const response = await apiFetch("/auth/login", { method: "POST", body: JSON.stringify({ username, password }) });
-  const { user } = (await response.json()) as { user: SignedInUser };
-  signedIn = user;
-  return user;
+  const result = (await response.json()) as SignInResult;
+  if ("user" in result) signedIn = result.user;
+  return result;
 }
+
+/** The second step: a code from the authenticator app or a backup code. backup_codes come back once, after set-up. */
+export async function finishSignIn(code: string): Promise<{ user: SignedInUser; backup_codes?: string[] }> {
+  const response = await apiFetch("/auth/login/mfa", { method: "POST", body: JSON.stringify({ code }) });
+  const result = (await response.json()) as { user: SignedInUser; backup_codes?: string[] };
+  signedIn = result.user;
+  return result;
+}
+
+/** Sets a new password with the one-time code an Admin handed over. Does not sign in. */
+export async function resetPasswordWithCode(username: string, code: string, newPassword: string): Promise<void> {
+  await apiFetch("/auth/reset", { method: "POST", body: JSON.stringify({ username, code, new_password: newPassword }) });
+}
+
+export type MfaStatus = { mode: "off" | "log" | "enforce"; enrolled: boolean; required: boolean; backup_codes_left: number };
+export const changePassword = (current_password: string, new_password: string) =>
+  post<{ ok: boolean }>("/auth/password", { current_password, new_password });
+export const mfaStatus = () => get<MfaStatus>("/auth/mfa");
+// currentCode: a code from the authenticator already set up (or a backup code); the server needs it to replace one.
+export const startMfaSetup = (currentCode?: string) => post<{ secret: string; uri: string }>("/auth/mfa/setup", { code: currentCode || null });
+export const confirmMfaSetup = (code: string) => post<{ backup_codes: string[] }>("/auth/mfa/confirm", { code });
+export const newBackupCodes = (currentCode: string) => post<{ backup_codes: string[] }>("/auth/mfa/backup-codes", { code: currentCode });
+
+/** One of one's own open sessions. No id, address or browser detail is ever sent: only times, how it was signed into
+ * and whether it is this browser. The handle only names it for "sign out". */
+export type MySession = {
+  handle: string; signed_in_at: string; last_active_at: string; ends_by: string;
+  method: "password" | "password_totp" | "password_backup_code" | "local_demo" | null; current: boolean;
+};
+export const mySessions = () => get<{ sessions: MySession[] }>("/auth/sessions");
+// Both ask for the password again when it was not entered in the last five minutes (apiFetch's prompt).
+export const endMySession = (handle: string) => post<{ ended: number }>("/auth/sessions/end", { handle });
+export const endMyOtherSessions = () => post<{ ended: number }>("/auth/sessions/end-others");
 
 export type DemoRole = { key: string; label: string; user_id: string };
 

@@ -45,7 +45,63 @@ class UserSession(Base):
     last_seen_at = Column(DateTime, nullable=False)
     expires_at = Column(DateTime, nullable=False)  # absolute: sign-in + SESSION_MAX_AGE_SECONDS, never extended
     revoked_at = Column(DateTime)
-    revoked_reason = Column(String)  # logout | password_change | deactivated
+    revoked_reason = Column(String)  # logout | password_change | deactivated | mfa_reset | role_change | signed_out_elsewhere
+    reauth_at = Column(DateTime)  # password re-entered in this session: high-risk Admin actions for 5 minutes
+    role = Column(String)  # the role granted at sign-in; a different current role ends the session (NULL: before 0015)
+    auth_method = Column(String)  # password | password_totp | password_backup_code | local_demo
+
+
+register_columns("user_sessions", {"reauth_at": "DATETIME", "role": "VARCHAR", "auth_method": "VARCHAR"})
+
+
+class MfaFactor(Base):
+    """A person's authenticator app (services/mfa.py): the seed as AES-256-GCM ciphertext and the last 30-second step
+    accepted, so a code is never accepted twice. A reset clears the seed; the row stays (no DELETE in production)."""
+
+    __tablename__ = "mfa_factors"
+
+    user_id = Column(String, primary_key=True)
+    secret_enc = Column(LargeBinary)
+    key_id = Column(String)
+    last_step = Column(BigInteger)
+    confirmed_at = Column(DateTime)
+
+
+class MfaBackupCode(Base):
+    """One single-use backup code, as SHA-256. used_at also marks codes replaced by a new set or a reset."""
+
+    __tablename__ = "mfa_backup_codes"
+
+    code_hash = Column(LargeBinary, primary_key=True)
+    user_id = Column(String, nullable=False, index=True)
+    created_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime)
+
+
+class PasswordResetCode(Base):
+    """A one-time password reset code an Admin handed over in person (services/password_reset.py), as SHA-256."""
+
+    __tablename__ = "password_reset_codes"
+
+    code_hash = Column(LargeBinary, primary_key=True)
+    user_id = Column(String, nullable=False, index=True)
+    issued_by = Column(String, nullable=False)
+    created_at = Column(DateTime, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime)
+
+
+class LoginThrottle(Base):
+    """Sign-in failures for one user name or trusted browser (services/login_limits.py), shared by every worker.
+    key_hash is a keyed hash, never the name as typed. Times are Unix seconds."""
+
+    __tablename__ = "login_throttle"
+
+    kind = Column(String, primary_key=True)  # account | device
+    key_hash = Column(LargeBinary, primary_key=True)
+    failures = Column(Integer, nullable=False, default=0)
+    last_failure = Column(Float, nullable=False, default=0.0)
+    locked_until = Column(Float, nullable=False, default=0.0)
 
 
 class RecentPatient(Base):

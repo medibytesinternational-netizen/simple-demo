@@ -6,6 +6,7 @@ import { useCan } from "../session";
 import type { AppState, Credits, Meta } from "../types";
 import { EvidenceDrawer } from "./Evidence";
 import { Modal } from "./Modal";
+import { AccountDialog, ReauthPrompt } from "./AccountSecurity";
 import { Launchpad } from "./Launchpad";
 import { NotForRole, PatientBar, Sidebar, TopBar } from "./Chrome";
 import { Toaster } from "./Toaster";
@@ -43,6 +44,7 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
   const location = useLocation();
   const tab = new URLSearchParams(location.search).get("tab");
   const [resetOpen, setResetOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -186,6 +188,7 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
           void demoSignIn(key).then(() => { queryClient.clear(); window.location.assign("/"); }, () => { window.location.assign("/"); });
         }}
         onSignOut={() => { void signOut().then(() => navigate("/")); }}
+        onAccount={DEMO_MODE ? undefined : () => setAccountOpen(true)}
       />
 
       <div className={`hx-body${collapsed ? " nav-collapsed" : ""}`}>
@@ -228,6 +231,8 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
       {searchOpen ? <Launchpad role={role} counts={counts} onClose={() => setSearchOpen(false)} /> : null}
       <EvidenceDrawer />
 
+      {DEMO_MODE ? null : <ReauthPrompt />}
+      {accountOpen ? <AccountDialog onClose={() => setAccountOpen(false)} /> : null}
       {resetOpen ? (
         <Modal
           title="Workspace"

@@ -1,0 +1,104 @@
+"""Admin account recovery: a one-time password reset code, and resetting someone's authenticator.
+
+Both need the manage_accounts permission (Admin only) and a password re-entered in this session in the last five
+minutes (auth.require_recent_password). Neither works on one's own account: one's own password is changed from
+the account menu, and an Admin who has lost their own authenticator asks another Admin, or the operator runs
+``python -m app.reset_mfa``. Only active people in the hospital's directory can be chosen.
+
+Separation of duties: one Admin cannot both reset a person's authenticator and issue that person a reset code within
+SEPARATION (either order), or a single Admin could take over both factors and act as that person. Admin-to-Admin
+recovery follows the same rule. A second Admin, or the operator command line, does the other step.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import update
+from sqlalchemy.orm import Session
+
+from ..config import settings
+from ..db import get_db, utcnow
+from ..models import AuditEntry, PasswordResetCode, StaffUser
+from ..services import auth, identity, mfa, password_reset, security_events
+
+router = APIRouter()
+
+MANAGE = [Depends(identity.require("manage_accounts"))]
+HIGH_RISK = [*MANAGE, Depends(auth.require_recent_password)]
+SEPARATION = timedelta(hours=24)
+
+
+def _other_person(user_id: str) -> identity.User:
+    target = identity.DIRECTORY.get(user_id)
+    if target is None:
+        raise HTTPException(404, "No active staff member with that id")
+    if target.id == identity.acting_user().id:
+        raise HTTPException(403, "Not for your own account: use your account menu, or ask another Admin")
+    return target
+
+
+def _hospital(model) -> list:
+    return [model.tenant_id == settings.tenant_id] if hasattr(model, "tenant_id") else []
+
+
+def _hold_and_separate(db: Session, target: identity.User, admin: identity.User,
+                       doing: Literal["reset_code", "mfa_reset"]) -> None:
+    """Refuse (403) if this Admin did the other recovery step for this person within SEPARATION.
+
+    First a write on the person's users row: it holds PostgreSQL's row lock (SQLite's write lock) until the action
+    commits, so two recovery requests for one person run one after the other and the second sees the first; the
+    check and the action are one transaction. Reset codes are matched by issued_by (real time); authenticator resets
+    by their audit entry's acting user (stamped with db.utcnow, so compared with it)."""
+    auth.ensure_staff_row(db, target)
+    db.execute(update(StaffUser).where(StaffUser.id == target.id, *_hospital(StaffUser)).values(is_active=StaffUser.is_active))
+    if doing == "mfa_reset":
+        done = "issued a password reset code"
+        clash = db.query(PasswordResetCode.code_hash).filter(
+            PasswordResetCode.user_id == target.id, PasswordResetCode.issued_by == admin.id,
+            PasswordResetCode.created_at >= auth._now() - SEPARATION, *_hospital(PasswordResetCode)).first() is not None
+    else:
+        done = "reset the authenticator"
+        entries = db.query(AuditEntry.meta).filter(
+            AuditEntry.action == "mfa_reset", AuditEntry.entity_type == "user", AuditEntry.entity_id == target.id,
+            AuditEntry.created_at >= utcnow() - SEPARATION, *_hospital(AuditEntry)).all()
+        clash = any(((meta or {}).get("context") or {}).get("user_id") == admin.id for (meta,) in entries)
+    if clash:
+        db.rollback()  # releases the lock
+        security_events.record_account_event(security_events.ADMIN_SEPARATION_REFUSED, account=target.id, status=403,
+                                             actor=admin.id)
+        raise HTTPException(403, f"Another Admin must do this: you {done} for this person in the last 24 hours")
+
+
+@router.get("/accounts", dependencies=MANAGE)
+def accounts(db: Session = Depends(get_db)):
+    """Active staff with whether each has a password and an authenticator. No hashes, codes or seeds."""
+    rows = []
+    for person in identity.USERS:
+        staff = db.get(StaffUser, person.id)
+        rows.append({"id": person.id, "name": person.name, "role": person.role,
+                     "has_password": bool(staff is not None and staff.password_hash),
+                     "mfa_enrolled": mfa.is_enrolled(db, person.id),
+                     "mfa_required": mfa.required_for(person),
+                     "is_self": person.id == identity.acting_user().id})
+    return {"accounts": rows, "mfa_mode": settings.mfa_mode}
+
+
+@router.post("/accounts/{user_id}/reset-code", dependencies=HIGH_RISK)
+def issue_reset_code(user_id: str, db: Session = Depends(get_db)):
+    """A one-time code (15 minutes) to hand over in person. Shown once; only its hash is kept."""
+    target, admin = _other_person(user_id), identity.acting_user()
+    _hold_and_separate(db, target, admin, "reset_code")
+    code, expires_at = password_reset.issue(db, target, admin)
+    return {"code": code, "expires_at": expires_at, "user_id": target.id}
+
+
+@router.post("/accounts/{user_id}/mfa-reset", dependencies=HIGH_RISK)
+def reset_authenticator(user_id: str, db: Session = Depends(get_db)):
+    """Forget the person's authenticator and backup codes and end all their sessions (they lost their phone)."""
+    target = _other_person(user_id)
+    _hold_and_separate(db, target, identity.acting_user(), "mfa_reset")
+    mfa.reset(db, target.id)
+    return {"ok": True, "user_id": target.id}

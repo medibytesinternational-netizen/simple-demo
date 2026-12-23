@@ -11,7 +11,7 @@ const SEP = String.fromCharCode(183);
 
 /* ---------------------------------------------------------------- top bar */
 
-export function TopBar({ role, userId, userName, counts, preview, demoRoles, onMenu, onSearch, onControls, onSwitchUser, onSwitchDemoRole, onSignOut }: {
+export function TopBar({ role, userId, userName, counts, preview, demoRoles, onMenu, onSearch, onControls, onSwitchUser, onSwitchDemoRole, onSignOut, onAccount }: {
   role: AppRole;
   userId: string;
   userName: string;
@@ -24,6 +24,7 @@ export function TopBar({ role, userId, userName, counts, preview, demoRoles, onM
   onSwitchUser: (id: string) => void;
   onSwitchDemoRole: (key: string) => void;
   onSignOut: () => void;
+  onAccount?: () => void;
 }) {
   const showAlerts = canSee(role, "alerts");
   return (
@@ -64,6 +65,7 @@ export function TopBar({ role, userId, userName, counts, preview, demoRoles, onM
               </select>
             </>) : null}
             <span className="hx-hide-sm">{ROLES[role].label} {SEP} {userName}</span>
+            {onAccount ? <button type="button" className="hx-signout" onClick={onAccount}>Your sign-in</button> : null}
             <button type="button" className="hx-signout" onClick={onSignOut}>Sign out</button>
           </span>
         )}
