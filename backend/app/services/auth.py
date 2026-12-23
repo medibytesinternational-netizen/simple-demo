@@ -5,7 +5,11 @@ until then that person cannot sign in (fail closed).
 
 Each sign-in is a user_sessions row. The signed cookie carries only a random 256-bit id and the
 hospital; the row, found by the id's SHA-256, decides on every request whether the session still
-holds. Logout, a password change or deactivating the user revokes it, so a copied cookie stops too.
+holds. Logout, a password change or deactivating the user revokes it, and a period with no activity
+(SESSION_IDLE_SECONDS) ends it for good, so a copied cookie stops too.
+
+Passwords are NFKC-normalised before hashing and checking; a hash made with older settings or before
+normalisation is replaced at the next successful sign-in.
 
 A successful sign-in also gives that browser a device cookie for the account (OWASP "device cookie"):
 it never replaces the password; it only lets that browser keep trying while the account is cooling
@@ -15,8 +19,10 @@ down for unknown browsers (services/login_limits.py).
 from __future__ import annotations
 
 import hashlib
+import logging
 import secrets
 import time
+import unicodedata
 from datetime import datetime, timedelta
 
 from argon2 import PasswordHasher
@@ -38,7 +44,9 @@ _hasher = PasswordHasher(time_cost=2, memory_cost=19456, parallelism=1)
 # Checked when no account matches, so an unknown name takes as long as a wrong password.
 _DUMMY_HASH = _hasher.hash("not-a-real-password")
 
-MIN_PASSWORD_LENGTH = 12
+# 15 while there is no second factor (NIST SP 800-63B-4). Checked only when a password is set, so an existing
+# shorter password keeps working until its owner changes it.
+MIN_PASSWORD_LENGTH = 15
 # Longer input is refused before any hashing, so a huge "password" cannot be used to load the server.
 MAX_PASSWORD_LENGTH = 1024
 MAX_USERNAME_LENGTH = 254  # the longest email address
@@ -48,12 +56,26 @@ def normalise_username(username: str) -> str:
     return username.strip().lower()
 
 
-def hash_password(password: str) -> str:
-    if len(password) < MIN_PASSWORD_LENGTH:
-        raise UserFacingError(f"A password needs at least {MIN_PASSWORD_LENGTH} characters")
+def normalise_password(password: str) -> str:
+    """NFKC, so one password typed on any keyboard or system gives the same characters (NIST SP 800-63B-4)."""
+    return unicodedata.normalize("NFKC", password)
+
+
+def check_password_policy(password: str) -> str:
+    """The one password rule for every way a password is set. Returns the normalised password to hash; raises
+    UserFacingError (never echoing the password) when it does not qualify. Lengths count normalised characters."""
     if len(password) > MAX_PASSWORD_LENGTH:
         raise UserFacingError(f"A password can have at most {MAX_PASSWORD_LENGTH} characters")
-    return _hasher.hash(password)
+    normalised = normalise_password(password)
+    if len(normalised) < MIN_PASSWORD_LENGTH:
+        raise UserFacingError(f"A password needs at least {MIN_PASSWORD_LENGTH} characters")
+    if len(normalised) > MAX_PASSWORD_LENGTH:
+        raise UserFacingError(f"A password can have at most {MAX_PASSWORD_LENGTH} characters")
+    return normalised
+
+
+def hash_password(password: str) -> str:
+    return _hasher.hash(check_password_policy(password))
 
 
 def _verify(password_hash: str, password: str) -> bool:
@@ -61,6 +83,25 @@ def _verify(password_hash: str, password: str) -> bool:
         return _hasher.verify(password_hash, password)
     except (VerificationError, InvalidHashError):
         return False
+
+
+def _needs_rehash(password_hash: str) -> bool:
+    try:
+        return _hasher.check_needs_rehash(password_hash)
+    except InvalidHashError:
+        return False
+
+
+def _matches(password_hash: str, password: str) -> tuple[bool, bool]:
+    """(the password is right, its hash should be replaced). Hashes made before NFKC was applied hold the password as
+    typed, so a password that NFKC changes is tried both ways; it is re-hashed in normal form once it matches. The
+    dummy hash goes through the same steps, so an unknown name costs as many checks as a known one."""
+    normalised = normalise_password(password)
+    if _verify(password_hash, normalised):
+        return True, _needs_rehash(password_hash)
+    if normalised != password and _verify(password_hash, password):
+        return True, True
+    return False, False
 
 
 def _account(db: Session, username: str) -> StaffUser | None:
@@ -79,11 +120,31 @@ def authenticate(db: Session, username: str, password: str) -> identity.User | N
     """The active staff member named by user id or email, if the password matches; else None."""
     row = _account(db, username)
     if row is None or not row.password_hash:
-        _verify(_DUMMY_HASH, password)
+        _matches(_DUMMY_HASH, password)
         return None
-    if not _verify(row.password_hash, password):
+    ok, upgrade = _matches(row.password_hash, password)
+    if not ok:
         return None
+    if upgrade:
+        _store_new_hash(db, row, password)
     return identity.DIRECTORY.get(row.id)
+
+
+def account_id(db: Session, username: str) -> str | None:
+    """The id of the active account a user name names, or None. For security events only, never shown to the user."""
+    row = _account(db, username)
+    return row.id if row is not None else None
+
+
+def _store_new_hash(db: Session, row: StaffUser, password: str) -> None:
+    """Replace a hash made with older Argon2 settings or before NFKC. The length policy is not applied: an existing
+    password keeps working until its owner changes it. A failure keeps the old hash and never blocks the sign-in."""
+    try:
+        row.password_hash = _hasher.hash(normalise_password(password))
+        db.commit()
+    except Exception:
+        db.rollback()
+        logging.getLogger("medibytes.auth").warning("A password hash could not be upgraded; the old one is kept")
 
 
 # One key signs the session cookie (main.py) and, under its own salt, the device cookie. Unset outside
@@ -170,9 +231,14 @@ def start_session(db: Session, session: dict, user: identity.User) -> None:
         delete_ended_sessions(db)
 
 
-def session_user_id(db: Session, session: dict) -> str | None:
+def session_user_id(db: Session, session: dict, active: bool = True) -> str | None:
     """The signed-in user id, or None when the session is unknown, expired, revoked, for another
-    hospital, or its user is no longer active (that last one revokes it, so it stays ended)."""
+    hospital, idle too long (its end is brought forward, so it stays ended), or its user is no longer active (that
+    revokes it).
+
+    ``active`` is False for a background refresh the page made with nobody using it (main.BACKGROUND_HEADER): it is
+    checked like any request but does not count as activity. A request can only ever withhold activity, never add it.
+    Activity is written at most once a minute, so the idle limit is accurate to about a minute."""
     session_id = session.get("sid")
     if not isinstance(session_id, str) or session.get("tenant_id") != settings.tenant_id:
         return None
@@ -180,12 +246,21 @@ def session_user_id(db: Session, session: dict) -> str | None:
     now = _now()
     if row is None or row.revoked_at is not None or row.expires_at <= now:
         return None
+    if now - row.last_seen_at > timedelta(seconds=settings.session_idle_seconds):
+        # Ended for good by bringing its absolute end forward, so raising SESSION_IDLE_SECONDS later cannot revive it.
+        # Not a revoke: 0009's CHECK has no "idle" reason. Only if no request recorded activity since it was read.
+        db.execute(update(UserSession)
+                   .where(UserSession.id_hash == row.id_hash, UserSession.last_seen_at == row.last_seen_at,
+                          UserSession.expires_at > now, *_this_hospital())
+                   .values(expires_at=now))
+        db.commit()
+        return None
     user = db.get(StaffUser, row.user_id)
     if user is None or not user.is_active or not user.is_person:
         row.revoked_at, row.revoked_reason = now, "deactivated"
         db.commit()
         return None
-    if now - row.last_seen_at >= LAST_SEEN_EVERY:
+    if active and now - row.last_seen_at >= LAST_SEEN_EVERY:
         row.last_seen_at = now
         db.commit()
     return row.user_id

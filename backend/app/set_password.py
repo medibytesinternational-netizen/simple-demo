@@ -17,7 +17,7 @@ def main(argv: list[str]) -> int:
         print("Usage: python -m app.set_password <user_id>", file=sys.stderr)
         return 2
     init_db()
-    password = getpass.getpass("New password: ")
+    password = getpass.getpass(f"New password (at least {auth.MIN_PASSWORD_LENGTH} characters): ")
     if password != getpass.getpass("Repeat it: "):
         print("The two passwords differ; nothing was changed.", file=sys.stderr)
         return 1

@@ -120,6 +120,9 @@ class Settings:
     # or the repository: whoever holds it can sign a checkpoint, so it belongs with the administrator.
     audit_checkpoint_key: str = os.getenv("AUDIT_CHECKPOINT_KEY", "")
     session_max_age_seconds: int = _positive_int(os.getenv("SESSION_MAX_AGE_SECONDS"), 8 * 60 * 60)
+    # A session with no user activity for this long is ended on the server (services/auth.session_user_id).
+    # Provisional 30 minutes, pending the clinical lead's approval; the absolute limit above still applies.
+    session_idle_seconds: int = _positive_int(os.getenv("SESSION_IDLE_SECONDS"), 30 * 60)
     # Sign-in throttling (services/login_limits.py). A policy choice: defaults pending the lead's approval.
     # Per account from browsers that never signed in as that person, and per trusted browser (device cookie).
     login_max_failures_per_account: int = _positive_int(os.getenv("LOGIN_MAX_FAILURES_PER_ACCOUNT"), 5)

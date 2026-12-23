@@ -19,7 +19,7 @@ from .api import router
 from .routes import MODULE_ROUTERS
 from .errors import UserFacingError
 from .request_limits import BodyLimitMiddleware
-from .security_headers import security_headers
+from .security_headers import API_CACHE_CONTROL, security_headers
 from . import local_demo
 from .config import settings, startup_problems
 from .db import SessionLocal, init_db
@@ -89,7 +89,8 @@ async def identity_middleware(request: Request, call_next):
     """
     patient_id = request.headers.get("x-patient-id")
     system_id = request.headers.get(identity.SYSTEM_ACTOR_HEADER)
-    user_id = await run_in_threadpool(_session_user, request.session) if request.session else None
+    active = request.headers.get(BACKGROUND_HEADER) != "1"
+    user_id = await run_in_threadpool(_session_user, request.session, active) if request.session else None
     signed_in = user_id is not None
     if request.session and not signed_in:
         request.session.clear()  # unknown, expired, revoked or for another hospital: the cookie is removed
@@ -123,9 +124,15 @@ async def identity_middleware(request: Request, call_next):
     return response
 
 
-def _session_user(session: dict) -> str | None:
+def _session_user(session: dict, active: bool) -> str | None:
     with SessionLocal() as db:
-        return auth.session_user_id(db, session)
+        return auth.session_user_id(db, session, active)
+
+
+# Sent by the app's own pages on a request made while nobody has used the page for a minute (a background refresh).
+# Such a request is checked like any other but does not keep the session from going idle. It can only withhold
+# activity, never add it, so trusting the browser's word here cannot extend a session.
+BACKGROUND_HEADER = "X-MediBytes-Background"
 
 
 CSRF_HEADER = "X-Requested-With"
@@ -202,6 +209,10 @@ async def security_headers_middleware(request: Request, call_next):
     response = await call_next(request)
     for name, value in _SECURITY_HEADERS.items():
         response.headers[name] = value
+    if request.url.path.startswith("/api/"):
+        # Every API answer may hold patient data: never kept in the browser or a proxy cache. The app's own files
+        # (outside /api/) keep normal caching.
+        response.headers["Cache-Control"] = API_CACHE_CONTROL
     return response
 
 

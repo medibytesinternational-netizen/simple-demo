@@ -2,6 +2,7 @@ import type { Draft } from "./types";
 import { DEMO_MODE, PREVIEW_WRITE_MESSAGE } from "./demo/config";
 import { announceApi } from "./components/feedback";
 import { clearRecents, rememberPatient } from "./components/recents";
+import { BACKGROUND_HEADER, pageUnattended } from "./activity";
 
 export class ApiError extends Error {
   status: number;
@@ -77,6 +78,7 @@ export async function apiFetch(path: string, options: RequestInit = {}): Promise
   const headers = new Headers(options.headers || {});
   const patient = session.patient();
   headers.set(CSRF_HEADER, CSRF_VALUE);
+  if (pageUnattended()) headers.set(BACKGROUND_HEADER, "1"); // does not keep an unattended session alive (activity.ts)
   // A caller may name the patient (a profile opened from a list); otherwise the open patient.
   if (patient && !headers.has("X-Patient-Id")) headers.set("X-Patient-Id", patient);
   if (options.body && !(options.body instanceof FormData)) {

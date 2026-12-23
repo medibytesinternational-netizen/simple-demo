@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import get_db
 from .. import local_demo
-from ..services import auth, identity, login_limits
+from ..services import auth, identity, login_limits, security_events
 from .platform import allowed_actions, user_dict
 
 router = APIRouter()
@@ -35,16 +35,21 @@ def login(body: SignIn, request: Request, response: Response, db: Session = Depe
     # No client address is used: behind Railway's proxy it is the proxy's, and staff share one anyway.
     device = request.cookies.get(auth.DEVICE_COOKIE)
     nonce = auth.trusted_device(db, body.username, device)
+    trusted = nonce is not None
     try:
         login_limits.check(name, nonce)  # a cooling-down key is refused before it waits for a check slot
-        with login_limits.hash_slot(trusted=nonce is not None):
+        with login_limits.hash_slot(trusted=trusted):
             attempt = login_limits.start(name, nonce)  # counted as a failure until the password is right
             user = auth.authenticate(db, body.username, body.password)
     except login_limits.Throttled as exc:
+        security_events.record(security_events.SIGN_IN_THROTTLED, name, 429, trusted_device=trusted, retry_after=exc.retry_after)
         raise HTTPException(429, TOO_MANY, headers={"Retry-After": str(exc.retry_after)})
     except login_limits.Busy:
+        security_events.record(security_events.SIGN_IN_BUSY, name, 503, trusted_device=trusted)
         raise HTTPException(503, "Sign-in is busy. Try again in a few seconds.", headers={"Retry-After": "5"})
     if user is None:
+        security_events.record(security_events.SIGN_IN_FAILED, name, 401, trusted_device=trusted,
+                               account=lambda: auth.account_id(db, body.username))
         raise HTTPException(401, BAD_SIGN_IN)
     login_limits.succeeded(attempt)
     auth.start_session(db, request.session, user)
@@ -57,8 +62,11 @@ def login(body: SignIn, request: Request, response: Response, db: Session = Depe
 
 
 @router.post("/auth/logout")
-def logout(request: Request, db: Session = Depends(get_db)):
+def logout(request: Request, response: Response, db: Session = Depends(get_db)):
     auth.end_session(db, request.session)
+    # The browser drops anything it cached for this site. Not "storage": that would also erase the theme and other
+    # display choices; the app itself removes the open patient and recent-patient data on sign-out (api.ts).
+    response.headers["Clear-Site-Data"] = '"cache"'
     return {"ok": True}
 
 
