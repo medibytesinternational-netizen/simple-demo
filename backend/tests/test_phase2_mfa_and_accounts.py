@@ -117,8 +117,9 @@ def enrol(page) -> tuple[bytes, list[str]]:
 
 
 def audit(action: str) -> list[AuditEntry]:
+    """Oldest first, in audit-chain order (PostgreSQL returns rows in no fixed order without one)."""
     with SessionLocal() as db:
-        return db.query(AuditEntry).filter(AuditEntry.action == action).all()
+        return db.query(AuditEntry).filter(AuditEntry.action == action).order_by(AuditEntry.seq, AuditEntry.created_at).all()
 
 
 # ---------- 1. TOTP (RFC 6238) ----------

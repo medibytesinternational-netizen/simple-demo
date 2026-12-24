@@ -4,7 +4,7 @@
 |---|---|
 | Date | 23 December 2026 |
 | Branch | `feat/audit-improvements` (PR #17 into `database`), on top of Phase 1 commit `a7d7849` |
-| State | Uncommitted working-tree changes, including the fixes for review findings H1, H2 and M1 (section 2.8). Not committed, not pushed, not deployed. |
+| State | Committed and pushed as `f81b478` (with Phase 3 A and B), including the fixes for review findings H1, H2 and M1 (section 2.8). Not deployed. |
 | Scope | Phase 2 ("high priority") of *MediBytes_Authentication_Security_Assessment_and_Implementation_Plan.md* only. No Phase 3 or Phase 4 work. |
 
 ## 1. Summary
@@ -410,4 +410,4 @@ PostgreSQL was not re-run for this round: the code change only adds one field to
 4. MFA reset revoking sessions as an exception to the earlier "no Admin revoke" decision (decision 4).
 5. Which breached-password list to use, and any later use of the online HIBP API (an outbound call).
 6. Whether clinical sign-offs should also need re-authentication (a clinical-lead decision, out of scope here).
-7. Permission to commit and push.
+7. Permission to commit and push: given; committed and pushed as `f81b478`.

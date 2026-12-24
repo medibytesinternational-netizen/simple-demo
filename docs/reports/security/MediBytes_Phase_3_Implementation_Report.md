@@ -4,7 +4,7 @@
 |---|---|
 | Date | 24 December 2026 |
 | Branch | `feat/audit-improvements` (PR #17 into `database`) |
-| State | A and B are committed and pushed in `f81b478` (with Phase 2), C in `0909afb`. D is an uncommitted working-tree change awaiting review. **Nothing is deployed, and nothing has been verified on a live HTTPS host.** |
+| State | A and B are committed and pushed in `f81b478` (with Phase 2), C in `0909afb`, D in `cc037d1`. **Nothing is deployed, and nothing has been verified on a live HTTPS host.** |
 | Scope | Phase 3 items A (your sessions), B (role changes), C (secure cookie names) and D (passkeys) of *MediBytes_Authentication_Security_Assessment_and_Implementation_Plan.md*. Phase 4 is not started. |
 
 ## 1. Summary
@@ -82,7 +82,7 @@
   - signing in, signing out and the authenticator step work;
   - HSTS is present.
 
-## 4. D: passkeys as a second factor (uncommitted)
+## 4. D: passkeys as a second factor
 
 ### 4.1 What it does
 

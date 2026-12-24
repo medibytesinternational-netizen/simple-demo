@@ -4,7 +4,7 @@
 |---|---|
 | Date | 23 December 2026 |
 | Branch | `feat/audit-improvements` (PR #17 into `database`), base commit `1a596f8` |
-| State | Uncommitted working-tree changes. Not committed, not pushed, not deployed. |
+| State | Committed and pushed as `a7d7849` (24 December 2026). Not deployed. |
 | Scope | Phase 1 only, as approved in *MediBytes_Authentication_Security_Assessment_and_Implementation_Plan.md*. No Phase 2 or later work. |
 
 ## 1. Summary
@@ -127,4 +127,4 @@ None of these checks was done: there was no access to the deployed host. After d
 2. The lead approves that a recording in progress counts as activity.
 3. Production verification (section 7) after deployment.
 4. A decision on retention and alerting for security events.
-5. Permission to commit and push. Nothing has been committed.
+5. Permission to commit and push: given; committed and pushed as `a7d7849`.

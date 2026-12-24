@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Date | 24 December 2026 |
-| Branch | `feat/audit-improvements` (uncommitted working tree on top of `cc037d1`) |
-| State | Implemented and tested locally. **Not committed, not deployed.** |
+| Branch | `feat/audit-improvements` (PR #17 into `database`) |
+| State | Committed and pushed as `6bf7a75`. **Not deployed.** |
 | Scope | Phase 4 of *MediBytes_Authentication_Security_Assessment_and_Implementation_Plan.md*: suspicious-login detection and SIEM readiness; password pepper and KMS readiness; care-team (ABAC) readiness; WAF and bot protection. |
 
 ## 1. Summary
