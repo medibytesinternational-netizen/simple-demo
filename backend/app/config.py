@@ -32,6 +32,15 @@ def _positive_int(value: str | None, default: int) -> int:
         return default
 
 
+def _non_negative_int(value: str | None, default: int) -> int:
+    """Like _positive_int, but 0 is kept (it turns a rule off)."""
+    try:
+        parsed = int(value if value not in (None, "") else default)
+        return parsed if parsed >= 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
 def _normalise_url(value: str) -> str:
     """Normalize PostgreSQL URLs to the explicit psycopg 3 SQLAlchemy driver."""
     if value.startswith("postgres://"):
@@ -129,6 +138,14 @@ class Settings:
     login_max_failures_per_device: int = _positive_int(os.getenv("LOGIN_MAX_FAILURES_PER_DEVICE"), 5)
     login_cooldown_seconds: int = _positive_int(os.getenv("LOGIN_COOLDOWN_SECONDS"), 60)
     login_max_concurrent_hashes: int = _positive_int(os.getenv("LOGIN_MAX_CONCURRENT_HASHES"), 4)
+    # Suspicious-login alerts (services/security_alerts.py): log only, never block. PROVISIONAL defaults, pending the
+    # lead's approval. A count of 0 turns that rule off.
+    alert_account_failures: int = _non_negative_int(os.getenv("SECURITY_ALERT_ACCOUNT_FAILURES"), 10)
+    alert_account_window_seconds: int = _positive_int(os.getenv("SECURITY_ALERT_ACCOUNT_WINDOW_SECONDS"), 15 * 60)
+    alert_spray_names: int = _non_negative_int(os.getenv("SECURITY_ALERT_SPRAY_ACCOUNTS"), 20)
+    alert_spray_window_seconds: int = _positive_int(os.getenv("SECURITY_ALERT_SPRAY_WINDOW_SECONDS"), 10 * 60)
+    alert_mfa_failures: int = _non_negative_int(os.getenv("SECURITY_ALERT_MFA_FAILURES"), 5)
+    alert_mfa_window_seconds: int = _positive_int(os.getenv("SECURITY_ALERT_MFA_WINDOW_SECONDS"), 10 * 60)
     # Two-step sign-in with an authenticator app (services/mfa.py). off: nobody is asked. log: anyone who set it up is
     # asked; staff in MFA_REQUIRED_ROLES without it still sign in and a security event is written. enforce: staff in
     # those roles must use it, and set it up at their next sign-in. Roll out as Admin ("doctor"), then senior_doctor,
@@ -149,6 +166,18 @@ class Settings:
     # refuses unsafe values. A passkey only works for the RP ID it was made for, so changing the domain later means
     # everyone registers their passkeys again.
     passkeys_enabled: bool = _bool(os.getenv("PASSKEYS_ENABLED", "0"))
+    # Care-team access (services/care_team.py). off: not evaluated. log: every patient-record request by a role in
+    # CARE_TEAM_ROLES is checked against assignments and break-glass, and would-be denials are recorded for review;
+    # nobody is ever refused. There is no enforcing mode until the clinical lead approves it. PROVISIONAL values.
+    care_team_mode: str = os.getenv("CARE_TEAM_MODE", "off").strip().lower()
+    care_team_roles: frozenset = frozenset(r.strip() for r in os.getenv("CARE_TEAM_ROLES", "senior_doctor,junior_doctor,nurse").split(",") if r.strip())
+    break_glass_minutes: int = _positive_int(os.getenv("BREAK_GLASS_MINUTES"), 60)
+    # Password pepper (services/password_pepper.py): the stored Argon2id hash is encrypted with this key (base64 of 32
+    # bytes), kept like MFA_ENCRYPTION_KEY. Off while unset. REQUIRED refuses to start without the key.
+    password_pepper_key: str = os.getenv("PASSWORD_PEPPER_KEY", "").strip()
+    password_pepper_key_id: str = os.getenv("PASSWORD_PEPPER_KEY_ID", "p1").strip()
+    password_pepper_previous_keys: str = os.getenv("PASSWORD_PEPPER_PREVIOUS_KEYS", "").strip()
+    password_pepper_required: bool = _bool(os.getenv("PASSWORD_PEPPER_REQUIRED", "0"))
     webauthn_rp_id: str = os.getenv("WEBAUTHN_RP_ID", "").strip()
     webauthn_origins: str = os.getenv("WEBAUTHN_ORIGINS", "").strip()
     webauthn_rp_name: str = os.getenv("WEBAUTHN_RP_NAME", "MediBytes").strip() or "MediBytes"
@@ -258,6 +287,14 @@ def startup_problems(config: Settings, under_pytest: bool) -> list[str]:
     from .services.passkeys import config_problems as passkey_problems  # names and shapes only, never a secret
 
     problems.extend(passkey_problems(config))
+    if config.care_team_mode not in ("off", "log"):
+        problems.append("CARE_TEAM_MODE must be off or log (enforcement waits for the clinical lead's approval)")
+    unknown_care = sorted(config.care_team_roles - set(ROLE_LABELS))
+    if unknown_care:
+        problems.append(f"CARE_TEAM_ROLES has unknown role id(s) {', '.join(map(repr, unknown_care))}")
+    from .services.password_pepper import config_problems as pepper_problems  # names only, never a key
+
+    problems.extend(pepper_problems(config))
     if config.breached_passwords_file and not Path(config.breached_passwords_file).is_file():
         problems.append("BREACHED_PASSWORDS_FILE does not name a readable file")
     if config.medibytes_env == "test" and not under_pytest:

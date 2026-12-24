@@ -264,6 +264,12 @@ def require_browsable_patient(request: Request) -> None:
     for patient_id in (current_patient_id(), request.path_params.get("patient_id")):
         if patient_id is not None and not is_browsable(patient_id):
             raise HTTPException(403, f"Patient {patient_id} is not available in this view")
+    # Only a patient the request names (never the default patient), and not the break-glass and review routes.
+    patient_id = request.path_params.get("patient_id") or request.headers.get("x-patient-id")
+    if patient_id and not request.url.path.startswith("/api/care-team/"):
+        from . import care_team
+
+        care_team.observe(patient_id)  # CARE_TEAM_MODE=log only: records, never refuses
 
 
 def system_secret_ok(request: Request) -> bool:

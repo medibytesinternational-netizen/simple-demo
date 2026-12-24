@@ -43,7 +43,7 @@ from ..config import settings
 from ..dates import HOSPITAL_TIMEZONE
 from ..db_roles import login_can_delete
 from ..models import StaffUser, UserSession
-from . import breached_passwords, identity, security_events
+from . import breached_passwords, identity, password_pepper, security_events
 from .timeline import add_audit
 
 # OWASP's Argon2id setting: 19 MiB memory, 2 passes, 1 lane.
@@ -140,12 +140,23 @@ def authenticate(db: Session, username: str, password: str) -> identity.User | N
     if row is None or not row.password_hash:
         _matches(_DUMMY_HASH, password)
         return None
-    ok, upgrade = _matches(row.password_hash, password)
+    ok, upgrade = _check(row, password)
     if not ok:
         return None
     if upgrade:
         _store_new_hash(db, row, password)
     return identity.DIRECTORY.get(row.id)
+
+
+def _check(row: StaffUser, password: str) -> tuple[bool, bool]:
+    """_matches on the row's hash, opened from its pepper. A sealed hash that cannot be opened (its key missing or the
+    check failing) never matches, at the cost of a wrong password. Upgrade also when the pepper wants a re-seal."""
+    plain = password_pepper.unseal(row.id, row.password_hash)
+    if plain is None:
+        _matches(_DUMMY_HASH, password)
+        return False, False
+    ok, upgrade = _matches(plain, password)
+    return ok, ok and (upgrade or password_pepper.needs_reseal(row.password_hash))
 
 
 def account_id(db: Session, username: str) -> str | None:
@@ -158,7 +169,7 @@ def _store_new_hash(db: Session, row: StaffUser, password: str) -> None:
     """Replace a hash made with older Argon2 settings or before NFKC. The length policy is not applied: an existing
     password keeps working until its owner changes it. A failure keeps the old hash and never blocks the sign-in."""
     try:
-        row.password_hash = _hasher.hash(normalise_password(password))
+        row.password_hash = password_pepper.seal(row.id, _hasher.hash(normalise_password(password)))
         db.commit()
     except Exception:
         db.rollback()
@@ -450,7 +461,7 @@ def password_is_right(db: Session, user_id: str, password: str) -> bool:
     if row is None or not row.password_hash:
         _matches(_DUMMY_HASH, password)  # same cost either way
         return False
-    ok, upgrade = _matches(row.password_hash, password)
+    ok, upgrade = _check(row, password)
     if ok and upgrade:
         _store_new_hash(db, row, password)
     return ok
@@ -500,7 +511,7 @@ def change_own_password(db: Session, session: dict, user_id: str, new_password: 
     row = db.get(StaffUser, user_id)
     if row is None:
         raise UserFacingError("This account has no password to change")
-    row.password_hash = hash_password(new_password, user_id)
+    row.password_hash = password_pepper.seal(user_id, hash_password(new_password, user_id))
     revoke_user_sessions(db, user_id, "password_change", keep=session)
     person = identity.DIRECTORY.get(user_id)
     add_audit(db, "password_change", "user", user_id, actor_name=person.name if person else user_id, actor_id=user_id,
@@ -542,7 +553,7 @@ def set_password(db: Session, user_id: str, password: str) -> None:
     if row is None:
         row = StaffUser(id=person.id, display_name=person.name, role=person.role, is_person=True, is_active=True)
         db.add(row)
-    row.password_hash = hash_password(password, user_id)
+    row.password_hash = password_pepper.seal(user_id, hash_password(password, user_id))
     revoke_user_sessions(db, user_id, "password_change")
     # Only the operator command line changes a password, so there is no acting user: the entry says so, and
     # names whose password it was. The password itself is never recorded.

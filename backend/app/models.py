@@ -155,6 +155,66 @@ class LoginThrottle(Base):
     locked_until = Column(Float, nullable=False, default=0.0)
 
 
+class SecurityAlertCounter(Base):
+    """Failure counts and alert claims for suspicious-login detection (services/security_alerts.py), shared by every
+    worker. subject: a typed name's keyed fingerprint, an account id, or "*" for hospital-wide. Unix seconds."""
+
+    __tablename__ = "security_alert_counters"
+
+    rule = Column(String, primary_key=True)  # sign_in_failed | mfa_failed | account_failures | mfa_failures | password_spraying
+    subject = Column(String, primary_key=True)
+    window_start = Column(Float, nullable=False, default=0.0)
+    failures = Column(Integer, nullable=False, default=0)
+    last_at = Column(Float, nullable=False, default=0.0)
+    last_alert_at = Column(Float, nullable=False, default=0.0)
+
+
+class CareTeamAssignment(Base):
+    """Phase 4 care-team access (services/care_team.py, log only for now): one person may see a patient because of a
+    patient assignment, an encounter assignment, or a ward assignment (patients with an active stay there).
+    kind: primary | cross_cover. ends_at None: until revoked."""
+
+    __tablename__ = "care_team_assignments"
+
+    id = Column(String, primary_key=True)
+    user_id = Column(String, nullable=False, index=True)
+    scope = Column(String, nullable=False)  # patient | encounter | ward
+    target = Column(String, nullable=False)  # the patient id, encounter id or ward name
+    kind = Column(String, nullable=False, default="primary")
+    starts_at = Column(DateTime, nullable=False)
+    ends_at = Column(DateTime)
+    granted_by = Column(String, nullable=False)
+    reason = Column(Text)
+    created_at = Column(DateTime, nullable=False)
+    revoked_at = Column(DateTime)
+
+
+class BreakGlassAccess(Base):
+    """Emergency access to one patient outside the care team, with a reason; audited and alerted, time-limited."""
+
+    __tablename__ = "break_glass_access"
+
+    id = Column(String, primary_key=True)
+    user_id = Column(String, nullable=False, index=True)
+    patient_id = Column(String, nullable=False)
+    reason = Column(Text, nullable=False)
+    started_at = Column(DateTime, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+
+
+class CareTeamObservation(Base):
+    """Log mode: a person opened a patient that care-team rules would have refused (no assignment, no break-glass).
+    One row per person and patient, kept in the database so no patient id goes to the logs."""
+
+    __tablename__ = "care_team_observations"
+
+    user_id = Column(String, primary_key=True)
+    patient_id = Column(String, primary_key=True)
+    first_seen = Column(DateTime, nullable=False)
+    last_seen = Column(DateTime, nullable=False)
+    hits = Column(Integer, nullable=False, default=1)
+
+
 class RecentPatient(Base):
     """A patient a staff member opened (routes/recent_patients.py): one row per person and patient, its time moved
     forward on each view. IDs and a time only; the patient's details are read from the patient record."""

@@ -30,7 +30,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 
 from ..config import settings
-from . import identity
+from . import identity, security_alerts
 
 SIGN_IN_FAILED = "sign_in_failed"
 SIGN_IN_THROTTLED = "sign_in_throttled"
@@ -42,6 +42,7 @@ BREACHED_PASSWORD = "breached_password"  # a new password found in the breached 
 ADMIN_SEPARATION_REFUSED = "admin_separation_refused"  # one Admin tried both recovery steps on one person in 24 h
 SESSIONS_REVOKED_ROLE_CHANGE = "sessions_revoked_role_change"  # a role in force differed from the one a session was granted
 PASSKEY_COUNTER_ROLLBACK = "passkey_counter_rollback"  # a signed passkey response whose counter went back: blocked
+CARE_TEAM_WOULD_DENY = "care_team_would_deny"  # CARE_TEAM_MODE=log: first open of a patient outside the care team
 PASSKEY_POLICY_REFUSED = "passkey_policy_refused"  # a passkey stored in the computer itself, without an exception
 
 REPEAT_WINDOW_SECONDS = 60  # a throttled or busy event for one name is written at most this often
@@ -89,6 +90,9 @@ def record(event: str, normalised_name: str, status: int, *, trusted_device: boo
     so a failing lookup is swallowed with the rest."""
     try:
         fingerprint = name_fingerprint(normalised_name)
+        who = account() if account else None  # looked up once, here, on the request's own session
+        if event in (SIGN_IN_FAILED, SIGN_IN_THROTTLED):  # counted before the once-a-minute log limit below
+            security_alerts.failed_sign_in(fingerprint, who)
         repeats = 0
         if event != SIGN_IN_FAILED:
             repeats = _repeats_to_report(event, fingerprint)
@@ -100,7 +104,7 @@ def record(event: str, normalised_name: str, status: int, *, trusted_device: boo
             "status": status,
             "tenant": settings.tenant_id,
             "name_fp": fingerprint,
-            "account": account() if account else None,
+            "account": who,
             "trusted_device": trusted_device,
             "request_id": identity.audit_context().get("request_id"),
         }
@@ -133,6 +137,10 @@ def record_account_event(event: str, *, account: str | None, status: int | None 
         if actor is not None:
             entry["actor"] = actor
         log.info(json.dumps(entry, separators=(",", ":")))
+        if event == MFA_FAILED:
+            security_alerts.mfa_failed(account)
+        elif event == PASSKEY_COUNTER_ROLLBACK:
+            security_alerts.passkey_counter_rollback(account)
     except Exception:  # logging must never decide a sign-in
         pass
 

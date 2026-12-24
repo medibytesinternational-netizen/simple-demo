@@ -81,7 +81,7 @@ def use(db: Session, username: str, code: str, new_password: str) -> str | None:
         db.rollback()
         return None
     staff = db.get(StaffUser, row.id)
-    staff.password_hash = new_hash
+    staff.password_hash = auth.password_pepper.seal(row.id, new_hash)
     auth.revoke_user_sessions(db, row.id, "password_change")
     person = identity.DIRECTORY.get(row.id)
     add_audit(db, "password_reset", "user", row.id, actor_name=person.name if person else row.id, actor_id=row.id,
