@@ -160,7 +160,9 @@ def test_enrolment_needs_a_recent_password_and_the_first_right_code(browser, mfa
     assert page.get("/api/auth/mfa").json()["enrolled"] is False
     done = page.post("/api/auth/mfa/confirm", json={"code": code_now(seed)}, headers=CSRF)
     assert done.status_code == 200 and len(done.json()["backup_codes"]) == 10
-    assert page.get("/api/auth/mfa").json() == {"mode": "log", "enrolled": True, "required": False, "backup_codes_left": 10}
+    assert page.get("/api/auth/mfa").json() == {"mode": "log", "enrolled": True, "required": False, "backup_codes_left": 10,
+                                                 "has_second_factor": True, "passkeys_available": False,
+                                                 "passkey_on_this_computer_allowed": False}
     assert len(audit("mfa_enrolled")) >= 1
 
 
@@ -169,7 +171,7 @@ def test_an_enrolled_person_signs_in_only_with_a_right_code(browser, mfa_on, mon
     monkeypatch.setattr(mfa, "current_step", lambda real=mfa.current_step: real() + 1)  # the next 30 seconds
     page = browser()
     first = sign_in(page, SENIOR)
-    assert first.status_code == 200 and first.json() == {"mfa": "verify"}
+    assert first.status_code == 200 and first.json() == {"mfa": "verify", "passkey": False}
     assert page.get("/api/auth/me").status_code == 401  # the right password alone starts no session
     wrong = "123456" if code_now(seed) != "123456" else "654321"
     assert page.post("/api/auth/login/mfa", json={"code": wrong}, headers=CSRF).status_code == 401
@@ -182,7 +184,7 @@ def test_a_code_is_never_accepted_twice(browser, mfa_on):
     seed, _ = enrol(signed_in(browser, SENIOR))
     used = code_now(seed)  # the same step enrolment just used
     page = browser()
-    assert sign_in(page, SENIOR).json() == {"mfa": "verify"}
+    assert sign_in(page, SENIOR).json() == {"mfa": "verify", "passkey": False}
     assert page.post("/api/auth/login/mfa", json={"code": used}, headers=CSRF).status_code == 401
 
 
@@ -191,7 +193,7 @@ def test_the_same_code_sent_twice_at_once_signs_in_only_once(browser, mfa_on, mo
     monkeypatch.setattr(mfa, "_epoch", lambda: __import__("time").time() + 30)  # a fresh step for the race
     pages = [browser() for _ in range(4)]
     for page in pages:
-        assert sign_in(page, SENIOR).json() == {"mfa": "verify"}
+        assert sign_in(page, SENIOR).json() == {"mfa": "verify", "passkey": False}
     code = mfa.totp(seed, mfa.current_step())
     with ThreadPoolExecutor(max_workers=4) as pool:
         codes = list(pool.map(lambda p: p.post("/api/auth/login/mfa", json={"code": code}, headers=CSRF).status_code, pages))
@@ -202,7 +204,7 @@ def test_a_backup_code_works_once(browser, mfa_on):
     _, codes = enrol(signed_in(browser, SENIOR))
     for expected in (200, 401):
         page = browser()
-        assert sign_in(page, SENIOR).json() == {"mfa": "verify"}
+        assert sign_in(page, SENIOR).json() == {"mfa": "verify", "passkey": False}
         assert page.post("/api/auth/login/mfa", json={"code": codes[0].lower()}, headers=CSRF).status_code == expected
     with SessionLocal() as db:
         stored = db.query(MfaBackupCode).filter(MfaBackupCode.user_id == SENIOR).all()
@@ -224,7 +226,7 @@ def test_new_backup_codes_retire_the_old_ones(browser, mfa_on):
 def test_code_guessing_after_the_right_password_is_throttled(browser, mfa_on, events):
     seed, _ = enrol(signed_in(browser, SENIOR))
     page = browser()
-    assert sign_in(page, SENIOR).json() == {"mfa": "verify"}  # counts as one attempt until a code is right
+    assert sign_in(page, SENIOR).json() == {"mfa": "verify", "passkey": False}  # counts as one attempt until a code is right
     wrong = "000000" if code_now(seed) != "000000" else "999999"
     answers = [page.post("/api/auth/login/mfa", json={"code": wrong}, headers=CSRF).status_code for _ in range(8)]
     assert answers.count(401) == settings.login_max_failures_per_account - 1 and answers[-1] == 429
@@ -270,7 +272,7 @@ def test_enforce_makes_required_roles_set_it_up_at_sign_in_and_only_them(browser
     done = page.post("/api/auth/login/mfa", json={"code": code_now(seed)}, headers=CSRF).json()
     assert done["user"]["id"] == ADMIN and len(done["backup_codes"]) == 10
     nxt = browser()
-    assert sign_in(nxt, ADMIN).json() == {"mfa": "verify"}  # from now on a code is asked
+    assert sign_in(nxt, ADMIN).json() == {"mfa": "verify", "passkey": False}  # from now on a code is asked
 
 
 def test_mfa_cannot_start_without_its_encryption_key():
@@ -585,7 +587,7 @@ def test_replacing_an_authenticator_needs_a_current_code_from_it(browser, mfa_on
     assert page.post("/api/auth/mfa/confirm", json={"code": code_now(new_seed)}, headers=CSRF).status_code == 200
     _later(monkeypatch, 60)
     other = browser()
-    assert sign_in(other, SENIOR).json() == {"mfa": "verify"}
+    assert sign_in(other, SENIOR).json() == {"mfa": "verify", "passkey": False}
     assert other.post("/api/auth/login/mfa", json={"code": code_now(old_seed)}, headers=CSRF).status_code == 401
     assert other.post("/api/auth/login/mfa", json={"code": code_now(new_seed)}, headers=CSRF).status_code == 200
 

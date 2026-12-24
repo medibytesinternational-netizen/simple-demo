@@ -1,19 +1,20 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Panel } from "./ui/primitives";
 import {
-  demoSignIn, finishSignIn, localDemoRoles, resetPasswordWithCode, session, signIn, signOut, type DemoRole, type SignedInUser,
+  demoSignIn, finishSignIn, finishSignInWithPasskey, localDemoRoles, passkeysSupported, resetPasswordWithCode, session, signIn,
+  signOut, type DemoRole, type SignedInUser,
 } from "../api";
 
 type Step =
   | { kind: "password" }
-  | { kind: "code" }
+  | { kind: "code"; passkey: boolean }
   | { kind: "setup"; secret: string; uri: string }
   | { kind: "backup"; user: SignedInUser; codes: string[] }
   | { kind: "reset"; done?: boolean };
 
 /** Staff sign-in. The server checks the password and keeps who signed in in a signed cookie. With two-step sign-in
- * on, a code from an authenticator app (or a backup code) follows the password; staff who must use one and have not
- * set it up do so here. "Use a reset code" sets a new password with a one-time code an Admin handed over. */
+ * on, a code from an authenticator app (or a backup code), or a passkey, follows the password; staff who must use one
+ * and have not set it up do so here. "Use a reset code" sets a new password with a one-time code an Admin handed over. */
 export function SignIn({ onSignedIn }: { onSignedIn: (user: SignedInUser) => void }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -46,7 +47,8 @@ export function SignIn({ onSignedIn }: { onSignedIn: (user: SignedInUser) => voi
       const result = await signIn(username, password);
       setPassword("");
       if ("user" in result) onSignedIn(result.user);
-      else setStep(result.mfa === "setup" ? { kind: "setup", secret: result.secret, uri: result.uri } : { kind: "code" });
+      else setStep(result.mfa === "setup" ? { kind: "setup", secret: result.secret, uri: result.uri }
+        : { kind: "code", passkey: Boolean(result.passkey) && passkeysSupported() });
     } catch (err: any) {
       setError(err?.message || "Sign-in failed");
       setPassword("");
@@ -68,6 +70,19 @@ export function SignIn({ onSignedIn }: { onSignedIn: (user: SignedInUser) => voi
       if (err?.status === 401 && /sign in again/i.test(err?.message || "")) setStep({ kind: "password" });
     } finally {
       setCode("");
+      setBusy(false);
+    }
+  };
+
+  const usePasskey = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      onSignedIn((await finishSignInWithPasskey()).user);
+    } catch (err: any) {
+      setError(err?.message || "Sign-in failed");
+      if (err?.status === 401 && /sign in again/i.test(err?.message || "")) setStep({ kind: "password" });
+    } finally {
       setBusy(false);
     }
   };
@@ -113,6 +128,11 @@ export function SignIn({ onSignedIn }: { onSignedIn: (user: SignedInUser) => voi
             {codeField(step.kind === "setup" ? "Code shown by the app" : "Code (or a backup code)")}
             {errorBox}
             <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? <span className="spinner" /> : null} Continue</button>
+            {step.kind === "code" && step.passkey ? (
+              <button type="button" className="btn" onClick={() => void usePasskey()} disabled={busy}>
+                Use your passkey (security key or phone) instead
+              </button>
+            ) : null}
             <button type="button" className="btn" onClick={back} disabled={busy}>Back</button>
           </form>
         </Panel>

@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import get_db, utcnow
 from ..models import AuditEntry, PasswordResetCode, StaffUser
-from ..services import auth, identity, mfa, password_reset, security_events
+from ..services import auth, identity, mfa, passkeys, password_reset, security_events
 
 router = APIRouter()
 
@@ -74,13 +74,17 @@ def _hold_and_separate(db: Session, target: identity.User, admin: identity.User,
 
 @router.get("/accounts", dependencies=MANAGE)
 def accounts(db: Session = Depends(get_db)):
-    """Active staff with whether each has a password and an authenticator. No hashes, codes or seeds."""
+    """Active staff with whether each has a password, an authenticator and passkeys (and how many are blocked for
+    review: an Admin resolves those with an authenticator reset). No hashes, codes, seeds or key material."""
     rows = []
     for person in identity.USERS:
         staff = db.get(StaffUser, person.id)
+        keys = passkeys.registered(db, person.id)
         rows.append({"id": person.id, "name": person.name, "role": person.role,
                      "has_password": bool(staff is not None and staff.password_hash),
                      "mfa_enrolled": mfa.is_enrolled(db, person.id),
+                     "passkeys": len(keys),
+                     "passkeys_needing_review": sum(row.status == passkeys.REVIEW for row in keys),
                      "mfa_required": mfa.required_for(person),
                      "is_self": person.id == identity.acting_user().id})
     return {"accounts": rows, "mfa_mode": settings.mfa_mode}
@@ -97,7 +101,8 @@ def issue_reset_code(user_id: str, db: Session = Depends(get_db)):
 
 @router.post("/accounts/{user_id}/mfa-reset", dependencies=HIGH_RISK)
 def reset_authenticator(user_id: str, db: Session = Depends(get_db)):
-    """Forget the person's authenticator and backup codes and end all their sessions (they lost their phone)."""
+    """Forget the person's authenticator, passkeys and backup codes and end all their sessions (they lost their
+    phone or key, or a passkey was blocked for review)."""
     target = _other_person(user_id)
     _hold_and_separate(db, target, identity.acting_user(), "mfa_reset")
     mfa.reset(db, target.id)

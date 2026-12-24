@@ -12,6 +12,8 @@
 * Rollout (config.mfa_mode): off, log or enforce, with MFA_REQUIRED_ROLES (see sign_in_step).
 * Recovery: a backup code at sign-in; or an operator-assisted reset (an Admin in the app, or
   ``python -m app.reset_mfa`` for an Admin who is locked out), audited, which ends every session of the person.
+* Passkeys (services/passkeys.py, Phase 3 D) are the other second factor: anyone with a TOTP app or a passkey is
+  asked for one at sign-in (has_second_factor), backup codes work with either, and a reset removes both.
 
 No SMS or e-mail codes are offered: they are weaker than the factor they would stand in for.
 """
@@ -154,6 +156,13 @@ def is_enrolled(db: Session, user_id: str) -> bool:
     return factor is not None and factor.confirmed_at is not None and factor.secret_enc is not None
 
 
+def has_second_factor(db: Session, user_id: str) -> bool:
+    """An authenticator app or a passkey (not removed): sign-in asks for one, and replacing or adding one needs it."""
+    from . import passkeys
+
+    return is_enrolled(db, user_id) or passkeys.has_registered(db, user_id)
+
+
 def required_for(user: identity.User) -> bool:
     return settings.mfa_mode != "off" and user.role in settings.mfa_required_roles
 
@@ -166,7 +175,7 @@ def sign_in_step(db: Session, user: identity.User) -> str | None:
     writes a security event)."""
     if settings.mfa_mode == "off":
         return None
-    if is_enrolled(db, user.id):
+    if has_second_factor(db, user.id):
         return "verify"
     if settings.mfa_mode == "enforce" and required_for(user):
         return "setup"
@@ -179,8 +188,12 @@ def unused_backup_codes(db: Session, user_id: str) -> int:
 
 
 def status(db: Session, user: identity.User) -> dict:
+    from . import passkeys
+
     return {"mode": settings.mfa_mode, "enrolled": is_enrolled(db, user.id), "required": required_for(user),
-            "backup_codes_left": unused_backup_codes(db, user.id)}
+            "backup_codes_left": unused_backup_codes(db, user.id),
+            "has_second_factor": has_second_factor(db, user.id), "passkeys_available": passkeys.available(),
+            "passkey_on_this_computer_allowed": passkeys.platform_allowed(db, user.id)}
 
 
 # ---------- codes ----------
@@ -207,16 +220,16 @@ def _new_backup_codes(db: Session, user_id: str) -> list[str]:
 
 
 def verify(db: Session, user_id: str, code: str) -> str | None:
-    """Check a sign-in code: "totp" or "backup" when it is right (and now used up), None when not. Commits."""
+    """Check a sign-in code: "totp" or "backup" when it is right (and now used up), None when not. Commits.
+    Backup codes work for anyone who has them, with an authenticator app or only passkeys."""
     code = code.strip().replace(" ", "")
     factor = _factor(db, user_id)
-    if factor is None or factor.confirmed_at is None or factor.secret_enc is None:
-        return None
-    try:
-        seed = _decrypt(user_id, factor.key_id, factor.secret_enc)
-    except MfaError:
-        logging.getLogger("medibytes.auth").warning("An authenticator seed could not be read; only backup codes work for that person")
-        seed = None
+    seed = None
+    if factor is not None and factor.confirmed_at is not None and factor.secret_enc is not None:
+        try:
+            seed = _decrypt(user_id, factor.key_id, factor.secret_enc)
+        except MfaError:
+            logging.getLogger("medibytes.auth").warning("An authenticator seed could not be read; only backup codes work for that person")
     if seed is not None:
         step = _matching_step(seed, code, factor.last_step)
         if step is not None:
@@ -266,8 +279,8 @@ def confirm_setup(db: Session, user_id: str, seed: bytes, code: str, *, may_repl
 
 
 def regenerate_backup_codes(db: Session, user_id: str) -> list[str]:
-    if not is_enrolled(db, user_id):
-        raise MfaError("Set up an authenticator app first")
+    if not has_second_factor(db, user_id):
+        raise MfaError("Set up an authenticator app or a passkey first")
     codes = _new_backup_codes(db, user_id)
     add_audit(db, "mfa_backup_codes_replaced", "user", user_id, actor_name=_name(user_id), actor_id=user_id)
     db.commit()
@@ -275,17 +288,19 @@ def regenerate_backup_codes(db: Session, user_id: str) -> list[str]:
 
 
 def reset(db: Session, user_id: str, *, actor_type: str = "user", actor_name: str | None = None) -> None:
-    """Operator-assisted recovery: forget the person's authenticator and backup codes and end every session they
-    have, so they set up a new app at their next sign-in (enforce) or may (log). Audited; commits."""
+    """Operator-assisted recovery: forget the person's authenticator, passkeys and backup codes and end every session
+    they have, so they set up a new app at their next sign-in (enforce) or may (log). Audited; commits."""
+    from . import passkeys
     from .auth import revoke_user_sessions
 
     db.execute(update(MfaFactor).where(MfaFactor.user_id == user_id, *_hospital(MfaFactor))
                .values(secret_enc=None, key_id=None, last_step=None, confirmed_at=None))
     db.execute(update(MfaBackupCode).where(MfaBackupCode.user_id == user_id, MfaBackupCode.used_at.is_(None),
                                            *_hospital(MfaBackupCode)).values(used_at=_now()))
+    removed = passkeys.remove_all(db, user_id, "mfa_reset")
     revoke_user_sessions(db, user_id, "mfa_reset")
     add_audit(db, "mfa_reset", "user", user_id, actor_type=actor_type, actor_name=actor_name,
-              meta={"sessions": "revoked"})
+              meta={"sessions": "revoked", "passkeys_removed": removed})
     db.commit()
 
 

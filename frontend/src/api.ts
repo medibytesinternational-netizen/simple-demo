@@ -156,7 +156,7 @@ export const patch = <T,>(path: string, body: any) =>
 /** After the right password: signed in, or a code still owed (an authenticator app to use, or to set up now). */
 export type SignInResult =
   | { user: SignedInUser }
-  | { mfa: "verify" }
+  | { mfa: "verify"; passkey?: boolean } // passkey: this person can also finish with a passkey
   | { mfa: "setup"; secret: string; uri: string };
 
 /** Signs in with a user name (staff id or email) and password; the server sets the session cookie, unless it asks
@@ -176,12 +176,99 @@ export async function finishSignIn(code: string): Promise<{ user: SignedInUser; 
   return result;
 }
 
+// ---------- passkeys (WebAuthn), Phase 3 D: the browser's own navigator.credentials, no library ----------
+// The server sends options and expects responses in the WebAuthn JSON form (binary values as base64url text).
+
+const toBytes = (text: string): ArrayBuffer => {
+  const plain = atob(text.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (text.length % 4)) % 4));
+  const bytes = new Uint8Array(plain.length);
+  for (let i = 0; i < plain.length; i += 1) bytes[i] = plain.charCodeAt(i);
+  return bytes.buffer;
+};
+const toText = (buffer: ArrayBuffer | null): string | null => {
+  if (!buffer) return null;
+  let plain = "";
+  new Uint8Array(buffer).forEach((b) => { plain += String.fromCharCode(b); });
+  return btoa(plain).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+};
+const withIds = (list: any[] | undefined) => (list ?? []).map((c) => ({ ...c, id: toBytes(c.id) }));
+
+export const passkeysSupported = () => typeof window !== "undefined" && "PublicKeyCredential" in window && !!navigator.credentials;
+
+function passkeyError(err: any): Error {
+  // NotAllowedError: cancelled, timed out, or the browser wanted a fresh click. Never shows key material.
+  if (err?.name === "NotAllowedError") return new Error("The passkey request was cancelled or timed out. Try again.");
+  if (err?.name === "InvalidStateError") return new Error("This passkey is already registered.");
+  return err instanceof Error ? err : new Error("The passkey did not work");
+}
+
+async function createPasskey(options: any): Promise<any> {
+  const publicKey = { ...options, challenge: toBytes(options.challenge), user: { ...options.user, id: toBytes(options.user.id) },
+    excludeCredentials: withIds(options.excludeCredentials) };
+  let credential: PublicKeyCredential;
+  try { credential = (await navigator.credentials.create({ publicKey })) as PublicKeyCredential; } catch (err) { throw passkeyError(err); }
+  const response = credential.response as AuthenticatorAttestationResponse;
+  return {
+    id: credential.id, rawId: toText(credential.rawId), type: credential.type,
+    authenticatorAttachment: credential.authenticatorAttachment ?? undefined,
+    response: { clientDataJSON: toText(response.clientDataJSON), attestationObject: toText(response.attestationObject),
+      transports: typeof response.getTransports === "function" ? response.getTransports() : [] },
+    clientExtensionResults: credential.getClientExtensionResults(),
+  };
+}
+
+async function getPasskey(options: any): Promise<any> {
+  const publicKey = { ...options, challenge: toBytes(options.challenge), allowCredentials: withIds(options.allowCredentials) };
+  let credential: PublicKeyCredential;
+  try { credential = (await navigator.credentials.get({ publicKey })) as PublicKeyCredential; } catch (err) { throw passkeyError(err); }
+  const response = credential.response as AuthenticatorAssertionResponse;
+  return {
+    id: credential.id, rawId: toText(credential.rawId), type: credential.type,
+    authenticatorAttachment: credential.authenticatorAttachment ?? undefined,
+    response: { clientDataJSON: toText(response.clientDataJSON), authenticatorData: toText(response.authenticatorData),
+      signature: toText(response.signature), userHandle: toText(response.userHandle) },
+    clientExtensionResults: credential.getClientExtensionResults(),
+  };
+}
+
+/** The second sign-in step with a passkey, after the right password. Never a sign-in on its own. */
+export async function finishSignInWithPasskey(): Promise<{ user: SignedInUser }> {
+  const started = await apiFetch("/auth/login/passkey/options", { method: "POST" });
+  const { options } = (await started.json()) as { options: any };
+  const credential = await getPasskey(options);
+  const response = await apiFetch("/auth/login/passkey", { method: "POST", body: JSON.stringify({ credential }) });
+  const result = (await response.json()) as { user: SignedInUser };
+  signedIn = result.user;
+  return result;
+}
+
+export type MyPasskey = { id: string; name: string; created_at: string; last_used_at: string | null;
+  kind: "security_key_or_phone" | "this_computer"; needs_review: boolean };
+export const myPasskeys = () => get<{ passkeys: MyPasskey[]; available: boolean; this_computer_allowed: boolean }>("/auth/passkeys");
+/** Add a passkey: the server asks for the password again if needed (apiFetch's prompt) and, for someone who already
+ * has an authenticator or a passkey, a current code or a backup code. The first passkey returns backup codes. */
+export async function addPasskey(name: string, currentCode?: string): Promise<{ ok: boolean; backup_codes?: string[] }> {
+  const { options } = await post<{ options: any }>("/auth/passkeys/options", { code: currentCode || null });
+  const credential = await createPasskey(options);
+  return post<{ ok: boolean; backup_codes?: string[] }>("/auth/passkeys", { credential, name });
+}
+// code: needed only for one's last second factor (a current authenticator code or a backup code).
+export const removePasskey = (id: string, code?: string) => post<{ ok: boolean }>("/auth/passkeys/remove", { id, code });
+/** Removes one's last second factor by confirming with that passkey itself. */
+export async function removePasskeyWithPasskey(id: string): Promise<void> {
+  const started = await apiFetch("/auth/passkeys/confirm-options", { method: "POST" });
+  const { options } = (await started.json()) as { options: any };
+  const credential = await getPasskey(options);
+  await apiFetch("/auth/passkeys/remove", { method: "POST", body: JSON.stringify({ id, credential }) });
+}
+
 /** Sets a new password with the one-time code an Admin handed over. Does not sign in. */
 export async function resetPasswordWithCode(username: string, code: string, newPassword: string): Promise<void> {
   await apiFetch("/auth/reset", { method: "POST", body: JSON.stringify({ username, code, new_password: newPassword }) });
 }
 
-export type MfaStatus = { mode: "off" | "log" | "enforce"; enrolled: boolean; required: boolean; backup_codes_left: number };
+export type MfaStatus = { mode: "off" | "log" | "enforce"; enrolled: boolean; required: boolean; backup_codes_left: number;
+  has_second_factor: boolean; passkeys_available: boolean; passkey_on_this_computer_allowed: boolean };
 export const changePassword = (current_password: string, new_password: string) =>
   post<{ ok: boolean }>("/auth/password", { current_password, new_password });
 export const mfaStatus = () => get<MfaStatus>("/auth/mfa");
@@ -194,7 +281,7 @@ export const newBackupCodes = (currentCode: string) => post<{ backup_codes: stri
  * and whether it is this browser. The handle only names it for "sign out". */
 export type MySession = {
   handle: string; signed_in_at: string; last_active_at: string; ends_by: string;
-  method: "password" | "password_totp" | "password_backup_code" | "local_demo" | null; current: boolean;
+  method: "password" | "password_totp" | "password_backup_code" | "password_passkey" | "local_demo" | null; current: boolean;
 };
 export const mySessions = () => get<{ sessions: MySession[] }>("/auth/sessions");
 // Both ask for the password again when it was not entered in the last five minutes (apiFetch's prompt).

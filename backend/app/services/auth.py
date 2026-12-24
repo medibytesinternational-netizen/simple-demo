@@ -242,7 +242,7 @@ def _this_hospital() -> list:
     return [UserSession.tenant_id == settings.tenant_id] if hasattr(UserSession, "tenant_id") else []
 
 
-AUTH_METHODS = ("password", "password_totp", "password_backup_code", "local_demo")
+AUTH_METHODS = ("password", "password_totp", "password_backup_code", "password_passkey", "local_demo")
 
 
 def _role_in_force(row: StaffUser | None, user_id: str) -> str | None:
@@ -268,7 +268,7 @@ def start_session(db: Session, session: dict, user: identity.User, *, method: st
                        expires_at=now + timedelta(seconds=settings.session_max_age_seconds),
                        role=_role_in_force(row, user.id), auth_method=method))
     # Nobody is acting yet (the cookie is only set below), so the user is named here. Failed attempts are not audited.
-    add_audit(db, "sign_in", "user", user.id, actor_name=user.name, actor_id=user.id)
+    add_audit(db, "sign_in", "user", user.id, actor_name=user.name, actor_id=user.id, meta={"method": method})
     db.commit()
     session.clear()
     session.update(sid=session_id, tenant_id=settings.tenant_id)

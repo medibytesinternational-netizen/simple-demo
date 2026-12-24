@@ -41,6 +41,8 @@ RESET_CODE_FAILED = "reset_code_failed"  # a password reset code that is wrong, 
 BREACHED_PASSWORD = "breached_password"  # a new password found in the breached list (accepted in log mode)
 ADMIN_SEPARATION_REFUSED = "admin_separation_refused"  # one Admin tried both recovery steps on one person in 24 h
 SESSIONS_REVOKED_ROLE_CHANGE = "sessions_revoked_role_change"  # a role in force differed from the one a session was granted
+PASSKEY_COUNTER_ROLLBACK = "passkey_counter_rollback"  # a signed passkey response whose counter went back: blocked
+PASSKEY_POLICY_REFUSED = "passkey_policy_refused"  # a passkey stored in the computer itself, without an exception
 
 REPEAT_WINDOW_SECONDS = 60  # a throttled or busy event for one name is written at most this often
 MAX_TRACKED = 10_000  # names remembered for that, oldest dropped first, so memory stays bounded

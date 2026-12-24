@@ -144,6 +144,14 @@ class Settings:
     # enforce: a match is refused. Without a file there is nothing to compare, whatever the mode.
     breached_passwords_mode: str = os.getenv("BREACHED_PASSWORDS_MODE", "log").strip().lower()
     breached_passwords_file: str = os.getenv("BREACHED_PASSWORDS_FILE", "").strip()
+    # Passkeys as a second factor (services/passkeys.py), Phase 3 D. Off unless PASSKEYS_ENABLED; then the RP ID (the
+    # approved host name) and the allowed origins must be set here: they are never read from a request. Start-up
+    # refuses unsafe values. A passkey only works for the RP ID it was made for, so changing the domain later means
+    # everyone registers their passkeys again.
+    passkeys_enabled: bool = _bool(os.getenv("PASSKEYS_ENABLED", "0"))
+    webauthn_rp_id: str = os.getenv("WEBAUTHN_RP_ID", "").strip()
+    webauthn_origins: str = os.getenv("WEBAUTHN_ORIGINS", "").strip()
+    webauthn_rp_name: str = os.getenv("WEBAUTHN_RP_NAME", "MediBytes").strip() or "MediBytes"
     demo_user: str = "Dr. Meera Shah"
     demo_role: str = "Attending physician"
 
@@ -247,6 +255,9 @@ def startup_problems(config: Settings, under_pytest: bool) -> list[str]:
     if unknown:
         problems.append(f"MFA_REQUIRED_ROLES has unknown role id(s) {', '.join(map(repr, unknown))}; use: "
                         f"{', '.join(ROLE_LABELS)} (the Admin role's id is 'doctor')")
+    from .services.passkeys import config_problems as passkey_problems  # names and shapes only, never a secret
+
+    problems.extend(passkey_problems(config))
     if config.breached_passwords_file and not Path(config.breached_passwords_file).is_file():
         problems.append("BREACHED_PASSWORDS_FILE does not name a readable file")
     if config.medibytes_env == "test" and not under_pytest:

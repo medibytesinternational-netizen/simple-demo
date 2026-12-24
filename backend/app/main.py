@@ -145,9 +145,10 @@ def _csrf_ok(request: Request) -> bool:
 
 
 # /auth/login/mfa finishes a sign-in whose password was right (the pending step is in the signed cookie, see
-# routes/auth.py); /auth/reset sets a password with an Admin-issued code. Neither has a signed-in user yet.
+# routes/auth.py), as do the two /auth/login/passkey steps (Phase 3 D); /auth/reset sets a password with an
+# Admin-issued code. None has a signed-in user yet.
 PUBLIC_API_PATHS = {"/api/health", "/api/auth/login", "/api/auth/login/mfa", "/api/auth/logout", "/api/auth/demo",
-                    "/api/auth/reset"}
+                    "/api/auth/reset", "/api/auth/login/passkey/options", "/api/auth/login/passkey"}
 
 
 def _needs_actor(request: Request) -> bool:

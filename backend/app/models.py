@@ -45,10 +45,10 @@ class UserSession(Base):
     last_seen_at = Column(DateTime, nullable=False)
     expires_at = Column(DateTime, nullable=False)  # absolute: sign-in + SESSION_MAX_AGE_SECONDS, never extended
     revoked_at = Column(DateTime)
-    revoked_reason = Column(String)  # logout | password_change | deactivated | mfa_reset | role_change | signed_out_elsewhere
+    revoked_reason = Column(String)  # logout | password_change | deactivated | mfa_reset | role_change | signed_out_elsewhere | passkey_removed
     reauth_at = Column(DateTime)  # password re-entered in this session: high-risk Admin actions for 5 minutes
     role = Column(String)  # the role granted at sign-in; a different current role ends the session (NULL: before 0015)
-    auth_method = Column(String)  # password | password_totp | password_backup_code | local_demo
+    auth_method = Column(String)  # password | password_totp | password_backup_code | password_passkey | local_demo
 
 
 register_columns("user_sessions", {"reauth_at": "DATETIME", "role": "VARCHAR", "auth_method": "VARCHAR"})
@@ -76,6 +76,57 @@ class MfaBackupCode(Base):
     user_id = Column(String, nullable=False, index=True)
     created_at = Column(DateTime, nullable=False)
     used_at = Column(DateTime)
+
+
+class PasskeyCredential(Base):
+    """A passkey registered as a second factor (services/passkeys.py): the credential id and public key only, never a
+    private key. Removed passkeys are marked, never deleted; "review" blocks one whose signature counter went back."""
+
+    __tablename__ = "passkey_credentials"
+
+    id = Column(String, primary_key=True)  # random; the handle the person's own list uses
+    user_id = Column(String, nullable=False, index=True)
+    credential_id = Column(LargeBinary, nullable=False, unique=True)
+    public_key = Column(LargeBinary, nullable=False)  # COSE public key
+    sign_count = Column(BigInteger, nullable=False, default=0)
+    transports = Column(String)  # comma-separated hints from the browser (usb, nfc, hybrid, internal...)
+    attachment = Column(String, nullable=False)  # platform | cross-platform, as the browser reported it
+    aaguid = Column(String)
+    name = Column(String, nullable=False)
+    status = Column(String, nullable=False, default="active")  # active | review | removed
+    created_at = Column(DateTime, nullable=False)
+    last_used_at = Column(DateTime)
+    flagged_at = Column(DateTime)
+    removed_at = Column(DateTime)
+    removed_reason = Column(String)  # user | mfa_reset | policy
+
+
+class PasskeyChallenge(Base):
+    """A WebAuthn challenge: one person, one purpose, five minutes, used once (used_at set before verifying)."""
+
+    __tablename__ = "passkey_challenges"
+
+    id = Column(String, primary_key=True)
+    user_id = Column(String, nullable=False, index=True)
+    purpose = Column(String, nullable=False)  # register | sign_in
+    challenge = Column(LargeBinary, nullable=False)
+    created_at = Column(DateTime, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime)
+
+
+class PasskeyException(Base):
+    """A recorded exception allowing passkeys stored in the person's own computer (not a shared ward PC): both
+    approvers by name and the reason. Set only by ``python -m app.passkey_exception``; audited."""
+
+    __tablename__ = "passkey_exceptions"
+
+    user_id = Column(String, primary_key=True)
+    allowed = Column(Boolean, nullable=False, default=False)
+    it_approver = Column(String)
+    department_approver = Column(String)
+    reason = Column(Text)
+    recorded_at = Column(DateTime, nullable=False)
 
 
 class PasswordResetCode(Base):

@@ -1,8 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  changePassword, confirmMfaSetup, endMyOtherSessions, endMySession, get, mfaStatus, mySessions, newBackupCodes, post,
-  setPasswordPrompt, startMfaSetup, type MfaStatus, type MySession,
+  addPasskey, changePassword, confirmMfaSetup, endMyOtherSessions, endMySession, get, mfaStatus, myPasskeys, mySessions,
+  newBackupCodes, passkeysSupported, post, removePasskey, removePasskeyWithPasskey, setPasswordPrompt, startMfaSetup, type MfaStatus, type MyPasskey,
+  type MySession,
 } from "../api";
 import { formatHospitalDateTime } from "../dates";
 import { Modal } from "./Modal";
@@ -46,7 +47,7 @@ function BackupCodes({ codes }: { codes: string[] }) {
   );
 }
 
-/** One's own sign-in: change password; set up, replace or renew the authenticator and backup codes. */
+/** One's own sign-in: change password; set up, replace or renew the authenticator and backup codes; passkeys. */
 export function AccountDialog({ onClose }: { onClose: () => void }) {
   const status = useQuery<MfaStatus>({ queryKey: ["mfa-status"], queryFn: mfaStatus });
   const queryClient = useQueryClient();
@@ -81,6 +82,8 @@ export function AccountDialog({ onClose }: { onClose: () => void }) {
     });
   };
   const mfa = status.data;
+  // Someone with an authenticator or a passkey shows a current code (or a backup code) to change their second factor.
+  const needsCode = Boolean(mfa?.has_second_factor);
 
   return (
     <Modal title="Your sign-in" onClose={onClose} width={520}>
@@ -101,7 +104,9 @@ export function AccountDialog({ onClose }: { onClose: () => void }) {
           ) : (
             <>
               <p style={{ margin: 0 }}>
-                {mfa.enrolled ? `On. ${mfa.backup_codes_left} backup code(s) left.` : mfa.required ? "Required for your role, not set up yet." : "Not set up."}
+                {mfa.enrolled ? `Authenticator app on. ${mfa.backup_codes_left} backup code(s) left.`
+                  : mfa.has_second_factor ? `You use a passkey. ${mfa.backup_codes_left} backup code(s) left.`
+                  : mfa.required ? "Required for your role, not set up yet." : "Not set up."}
               </p>
               {setup ? (
                 <form onSubmit={submitCode} style={{ display: "grid", gap: 8 }}>
@@ -113,16 +118,16 @@ export function AccountDialog({ onClose }: { onClose: () => void }) {
                 </form>
               ) : (
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                  {mfa.enrolled ? (
+                  {needsCode ? (
                     <input className="input" aria-label="Current code from your authenticator app, or a backup code"
                       placeholder="Current code or backup code" value={currentCode} onChange={(e) => setCurrentCode(e.target.value)}
                       autoComplete="one-time-code" style={{ flexBasis: "100%" }} />
                   ) : null}
-                  <button type="button" className="btn" disabled={busy || (mfa.enrolled && !currentCode.trim())}
-                    onClick={() => void run(async () => { setSetup(await startMfaSetup(mfa.enrolled ? currentCode : undefined)); setCurrentCode(""); })}>
+                  <button type="button" className="btn" disabled={busy || (needsCode && !currentCode.trim())}
+                    onClick={() => void run(async () => { setSetup(await startMfaSetup(needsCode ? currentCode : undefined)); setCurrentCode(""); })}>
                     {mfa.enrolled ? "Move to a new phone" : "Set up authenticator app"}
                   </button>
-                  {mfa.enrolled ? (
+                  {needsCode ? (
                     <button type="button" className="btn" disabled={busy || !currentCode.trim()}
                       onClick={() => void run(async () => { setCodes((await newBackupCodes(currentCode)).backup_codes); setCurrentCode(""); await queryClient.invalidateQueries({ queryKey: ["mfa-status"] }); })}>
                       New backup codes
@@ -136,9 +141,106 @@ export function AccountDialog({ onClose }: { onClose: () => void }) {
         </section>
         {message ? <Banner tone={message.ok ? "success" : "danger"} role={message.ok ? "status" : "alert"}>{message.text}</Banner> : null}
 
+        {mfa && mfa.mode !== "off" ? <YourPasskeys status={mfa} /> : null}
+
         <YourSessions />
       </div>
     </Modal>
+  );
+}
+
+/** One's own passkeys: a second step after the password (never instead of it), on a security key or a phone. Adding
+ * or removing one asks for the password again (server rule); adding also asks for a current code once a second factor
+ * is set up. Removing one signs out the person's other sessions. */
+function YourPasskeys({ status }: { status: MfaStatus }) {
+  const queryClient = useQueryClient();
+  const list = useQuery({ queryKey: ["my-passkeys"], queryFn: myPasskeys });
+  const [name, setName] = useState("");
+  const [code, setCode] = useState("");
+  const [codes, setCodes] = useState<string[] | null>(null);
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const keys: MyPasskey[] = list.data?.passkeys ?? [];
+  const supported = passkeysSupported();
+
+  const act = async (work: () => Promise<string>) => {
+    setBusy(true);
+    setMessage(null);
+    try { setMessage({ ok: true, text: await work() }); } catch (err: any) { setMessage({ ok: false, text: err?.message || "That did not work" }); }
+    finally {
+      setBusy(false);
+      await queryClient.invalidateQueries({ queryKey: ["my-passkeys"] });
+      await queryClient.invalidateQueries({ queryKey: ["mfa-status"] });
+    }
+  };
+  const add = (event: FormEvent) => {
+    event.preventDefault();
+    void act(async () => {
+      const result = await addPasskey(name.trim(), status.has_second_factor ? code : undefined);
+      setName(""); setCode("");
+      if (result.backup_codes?.length) setCodes(result.backup_codes);
+      return "Passkey added. Next time, use it after your password.";
+    });
+  };
+
+  return (
+    <section style={{ display: "grid", gap: 10 }}>
+      <h3 style={{ margin: 0 }}>Passkeys</h3>
+      <p className="muted" style={{ margin: 0 }}>
+        A passkey is a second step after your password, like the authenticator app. Use a security key or your own phone.
+        {list.data?.this_computer_allowed ? " An exception lets you also use a passkey saved on your own assigned computer."
+          : " Passkeys saved on a shared ward computer are not allowed."}
+      </p>
+      {!status.passkeys_available ? <p style={{ margin: 0 }}>Not switched on for this hospital.</p> : null}
+      {list.isError ? <Banner tone="danger" role="alert">Your passkeys could not be loaded.</Banner> : null}
+      {keys.length ? (
+        <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: 8 }}>
+          {keys.map((k) => (
+            <li key={k.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <span>
+                <b>{k.name}</b>{" · "}{k.kind === "this_computer" ? "Saved on a computer" : "Security key or phone"}
+                {k.needs_review ? <> · <b>Blocked: it may have been copied. Ask an Admin.</b></> : null}
+                <br />
+                <span className="muted">Added {when(k.created_at)} · {k.last_used_at ? `last used ${when(k.last_used_at)}` : "not used yet"}</span>
+              </span>
+              <button type="button" className="btn btn-sm" disabled={busy}
+                onClick={() => {
+                  if (!window.confirm(`Remove the passkey "${k.name}"? Your other sessions are signed out.`)) return;
+                  // The last second factor needs more than the password (server rule): a code, or the passkey itself.
+                  const last = !status.enrolled && keys.length === 1;
+                  const proof = last ? window.prompt("This is your last second factor. Enter a backup code, or leave this "
+                    + "empty and press OK to confirm with this passkey.") : null;
+                  if (last && proof === null) return;
+                  void act(async () => {
+                    if (!last) await removePasskey(k.id);
+                    else if (proof!.trim()) await removePasskey(k.id, proof!.trim());
+                    else await removePasskeyWithPasskey(k.id);
+                    return "Passkey removed. Your other sessions were signed out.";
+                  });
+                }}>
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : list.isSuccess ? <p className="muted" style={{ margin: 0 }}>No passkeys yet.</p> : null}
+      {status.passkeys_available ? (
+        supported ? (
+          <form onSubmit={add} style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <input className="input" aria-label="Passkey name" placeholder="Name, e.g. Blue security key" value={name}
+              onChange={(e) => setName(e.target.value)} maxLength={64} style={{ flex: "1 1 200px" }} />
+            {status.has_second_factor ? (
+              <input className="input" aria-label="Current code from your authenticator app, or a backup code"
+                placeholder="Current code or backup code" value={code} onChange={(e) => setCode(e.target.value)}
+                autoComplete="one-time-code" style={{ flex: "1 1 200px" }} required />
+            ) : null}
+            <button type="submit" className="btn" disabled={busy}>Add passkey</button>
+          </form>
+        ) : <p style={{ margin: 0 }}>This browser cannot use passkeys.</p>
+      ) : null}
+      {codes ? <BackupCodes codes={codes} /> : null}
+      {message ? <Banner tone={message.ok ? "success" : "danger"} role={message.ok ? "status" : "alert"}>{message.text}</Banner> : null}
+    </section>
   );
 }
 
@@ -146,6 +248,7 @@ const METHOD_LABELS: Record<string, string> = {
   password: "Password",
   password_totp: "Password + authenticator app",
   password_backup_code: "Password + backup code",
+  password_passkey: "Password + passkey",
   local_demo: "Local demo sign-in",
 };
 
@@ -204,7 +307,8 @@ function YourSessions() {
   );
 }
 
-type AccountRow = { id: string; name: string; role: string; has_password: boolean; mfa_enrolled: boolean; mfa_required: boolean; is_self: boolean };
+type AccountRow = { id: string; name: string; role: string; has_password: boolean; mfa_enrolled: boolean; mfa_required: boolean;
+  passkeys: number; passkeys_needing_review: number; is_self: boolean };
 
 /** Admin: help someone who cannot sign in. A one-time reset code to hand over in person, or reset a lost
  * authenticator (which signs that person out everywhere). Each asks for the Admin's password again. */
@@ -222,11 +326,11 @@ export function AdminAccounts() {
     } catch (err: any) { setMessage({ ok: false, text: err?.message || "No code was issued" }); }
   };
   const resetMfa = async (row: AccountRow) => {
-    if (!window.confirm(`Reset ${row.name}'s authenticator? They are signed out everywhere and set it up again.`)) return;
+    if (!window.confirm(`Reset ${row.name}'s authenticator and passkeys? They are signed out everywhere and set them up again.`)) return;
     setMessage(null);
     try {
       await post(`/accounts/${encodeURIComponent(row.id)}/mfa-reset`);
-      setMessage({ ok: true, text: `${row.name}'s authenticator was reset and their sessions ended.` });
+      setMessage({ ok: true, text: `${row.name}'s authenticator and passkeys were reset and their sessions ended.` });
       await queryClient.invalidateQueries({ queryKey: ["accounts"] });
     } catch (err: any) { setMessage({ ok: false, text: err?.message || "Nothing was reset" }); }
   };
@@ -249,11 +353,15 @@ export function AdminAccounts() {
             <tr key={row.id}>
               <td>{row.name}</td>
               <td>{row.role}</td>
-              <td>{row.mfa_enrolled ? "On" : row.mfa_required ? "Required, not set up" : "Off"}</td>
+              <td>
+                {[row.mfa_enrolled ? "Authenticator app" : null, row.passkeys ? `${row.passkeys} passkey(s)` : null].filter(Boolean).join(" + ")
+                  || (row.mfa_required ? "Required, not set up" : "Off")}
+                {row.passkeys_needing_review ? <><br /><b>{row.passkeys_needing_review} passkey(s) blocked for review</b></> : null}
+              </td>
               <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
                 {row.is_self ? <span className="muted">You</span> : (<>
                   <button type="button" className="btn btn-sm" onClick={() => void issue(row)}>Reset code</button>{" "}
-                  {row.mfa_enrolled ? <button type="button" className="btn btn-sm" onClick={() => void resetMfa(row)}>Reset authenticator</button> : null}
+                  {row.mfa_enrolled || row.passkeys ? <button type="button" className="btn btn-sm" onClick={() => void resetMfa(row)}>Reset authenticator and passkeys</button> : null}
                 </>)}
               </td>
             </tr>

@@ -358,7 +358,7 @@ def test_the_sign_in_method_is_recorded_for_each_way_in(browser, monkeypatch):
     monkeypatch.setattr(mfa, "_epoch", lambda: __import__("time").time() + 30)
     by_code, by_backup = browser(), browser()
     for page, code in ((by_code, mfa.totp(seed, mfa.current_step())), (by_backup, backup[0])):
-        assert page.post("/api/auth/login", json={"username": SENIOR, "password": PASSWORD}, headers=CSRF).json() == {"mfa": "verify"}
+        assert page.post("/api/auth/login", json={"username": SENIOR, "password": PASSWORD}, headers=CSRF).json() == {"mfa": "verify", "passkey": False}
         assert page.post("/api/auth/login/mfa", json={"code": code}, headers=CSRF).status_code == 200
         remember_sid(page)
     assert row_of(by_code).auth_method == "password_totp" and row_of(by_backup).auth_method == "password_backup_code"

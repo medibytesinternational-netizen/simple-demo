@@ -1,9 +1,9 @@
 """Reset one person's authenticator from the server: ``python -m app.reset_mfa <user_id>`` (from backend/).
 
 For the operator when no other Admin can do it in the app (an Admin who lost their phone and their backup codes).
-Forgets the authenticator and backup codes, ends every session of the person, and writes an audit entry naming the
-operator command line. The person then sets up a new authenticator at their next sign-in (MFA_MODE=enforce) or
-from their account menu.
+Forgets the authenticator, every passkey (marked removed, never deleted) and the backup codes, ends every session of
+the person, and writes an audit entry naming the operator command line. The person then sets up a new authenticator
+at their next sign-in (MFA_MODE=enforce) or from their account menu, and may register passkeys again.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ def main(argv: list[str]) -> int:
         return 1
     with SessionLocal() as db:
         mfa.reset(db, user_id, actor_type="system", actor_name="Operator command line")
-    print(f"The authenticator of {user_id} was reset and their sessions ended.")
+    print(f"The authenticator, passkeys and backup codes of {user_id} were reset and their sessions ended.")
     return 0
 
 

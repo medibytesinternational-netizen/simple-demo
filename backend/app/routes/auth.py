@@ -6,7 +6,11 @@ Sign-in with an authenticator is two requests. The right password does not start
 step in the signed session cookie (who, which name was typed, when; plus the new seed when setting up), valid for
 MFA_PENDING_SECONDS, and the session starts only when POST /auth/login/mfa gets a right code. The sign-in attempt
 stays counted in the throttle until then, and every code tried is counted too, so the right password cannot be
-used to get unlimited code guesses. The path is under /api/auth/login so the browser sends its device cookie."""
+used to get unlimited code guesses. The path is under /api/auth/login so the browser sends its device cookie.
+
+A passkey (Phase 3 D) is the other way to finish that same pending step: POST /auth/login/passkey/options gives a
+single-use challenge for the person whose password was right, and POST /auth/login/passkey checks the response, is
+counted in the same throttle and starts the session through the same _signed_in. It is never a sign-in on its own."""
 
 from __future__ import annotations
 
@@ -21,7 +25,7 @@ from ..config import settings
 from ..db import get_db
 from .. import local_demo
 from ..errors import UserFacingError
-from ..services import auth, identity, login_limits, mfa, password_reset, security_events
+from ..services import auth, identity, login_limits, mfa, passkeys, password_reset, security_events
 from .platform import allowed_actions, user_dict
 
 router = APIRouter()
@@ -80,7 +84,8 @@ def login(body: SignIn, request: Request, response: Response, db: Session = Depe
         seed = mfa.new_seed()
         request.session["mfa_setup"] = mfa.seed_text(seed)
         return {"mfa": "setup", "secret": mfa.seed_text(seed), "uri": mfa.provisioning_uri(seed, user.id)}
-    return {"mfa": "verify"}
+    # Only after the right password: whether this person can finish with a passkey as well as a code.
+    return {"mfa": "verify", "passkey": passkeys.available() and bool(passkeys.usable(db, user.id))}
 
 
 def _signed_in(db: Session, request: Request, response: Response, user: identity.User, device: str | None,
@@ -142,6 +147,59 @@ def login_mfa(body: Code, request: Request, response: Response, db: Session = De
     if codes is not None:
         result["backup_codes"] = codes
     return result
+
+
+BAD_PASSKEY = "That passkey could not be verified. Try again, or use your authenticator app or a backup code"
+PASSKEY_BLOCKED = ("That passkey has been blocked because it may have been copied. Use your authenticator app or a "
+                   "backup code, and ask an Admin to check it")
+
+
+class PasskeyResponse(BaseModel):
+    credential: dict
+
+
+@router.post("/auth/login/passkey/options")
+def login_passkey_options(request: Request, db: Session = Depends(get_db)):
+    """A challenge for the second step, for the person whose password was right. Not counted: it proves nothing."""
+    user = _pending(request.session)
+    if user is None or request.session.get("mfa_setup"):
+        request.session.clear()
+        raise HTTPException(401, SIGN_IN_AGAIN)
+    if not passkeys.available():
+        raise HTTPException(409, "Passkeys are not available. Use your authenticator app or a backup code")
+    try:
+        challenge_id, options = passkeys.sign_in_options(db, user)
+    except passkeys.PasskeyError as exc:
+        raise HTTPException(409, str(exc)) from None
+    request.session["passkey_challenge"] = challenge_id
+    return {"options": options}
+
+
+@router.post("/auth/login/passkey")
+def login_passkey(body: PasskeyResponse, request: Request, response: Response, db: Session = Depends(get_db)):
+    """The second step with a passkey: counted in the shared throttle like a code, until it is right."""
+    user = _pending(request.session)
+    if user is None or request.session.get("mfa_setup"):
+        request.session.clear()
+        raise HTTPException(401, SIGN_IN_AGAIN)
+    if not passkeys.available():
+        raise HTTPException(409, "Passkeys are not available. Use your authenticator app or a backup code")
+    challenge_id = request.session.pop("passkey_challenge", None)  # one try per challenge, whatever happens
+    name = request.session.get("mfa_name") or user.id
+    device = request.cookies.get(auth.DEVICE_COOKIE)
+    nonce = auth.trusted_device(db, name, device)
+    try:
+        attempt = login_limits.start(name, nonce)  # every passkey response tried counts, until one is right
+    except login_limits.Throttled as exc:
+        security_events.record(security_events.SIGN_IN_THROTTLED, name, 429, trusted_device=nonce is not None, retry_after=exc.retry_after)
+        raise HTTPException(429, TOO_MANY, headers={"Retry-After": str(exc.retry_after)})
+    result = passkeys.authenticate(db, user.id, challenge_id, body.credential)
+    if result != "ok":
+        if result == "invalid":
+            security_events.record_account_event(security_events.MFA_FAILED, account=user.id, status=401)
+        raise HTTPException(401, PASSKEY_BLOCKED if result == "rollback" else BAD_PASSKEY)
+    login_limits.succeeded(attempt)
+    return _signed_in(db, request, response, user, device, "password_passkey")  # clears the pending step
 
 
 @router.post("/auth/logout")
@@ -271,10 +329,11 @@ NEED_CURRENT_CODE = "Enter a current code from your authenticator app, or a back
 
 
 def _prove_current_factor(db: Session, user: identity.User, body: CurrentCode | None) -> bool:
-    """Someone with an authenticator must show a code from it (or a backup code) to replace it or get new backup
-    codes, so a known password and an open session are not enough to take the second factor over. Throttled with
-    the person's other code and password checks. True when a code was checked, False when there is no authenticator."""
-    if not mfa.is_enrolled(db, user.id):
+    """Someone with an authenticator or a passkey must show a code (authenticator or backup code) to replace or add a
+    second factor or get new backup codes, so a known password and an open session are not enough to take the second
+    factor over. Throttled with the person's other code and password checks. True when a code was checked, False when
+    there is no second factor yet (first-time setup, as approved in Phase 2)."""
+    if not mfa.has_second_factor(db, user.id):
         return False
     if body is None or not body.code or not body.code.strip():
         raise HTTPException(400, NEED_CURRENT_CODE)
@@ -339,6 +398,114 @@ def mfa_new_backup_codes(body: CurrentCode | None = None, db: Session = Depends(
         raise UserFacingError(str(exc)) from None
 
 
+# ---------- Phase 3 D: one's own passkeys ----------
+
+class NewPasskey(BaseModel):
+    credential: dict
+    name: str = Field(default="", max_length=passkeys.MAX_NAME_LENGTH)
+
+
+class PasskeyRemoval(BaseModel):
+    id: str = Field(max_length=64)
+    code: str | None = Field(default=None, max_length=64)  # last second factor: authenticator or backup code
+    credential: dict | None = None  # last second factor: or the passkey itself (challenge from confirm-options)
+
+
+LAST_FACTOR = ("This is your last second factor. Confirm with a current code from your authenticator app, a backup "
+               "code, or this passkey")
+
+
+def _passkeys_ready() -> None:
+    if not passkeys.available():
+        raise HTTPException(409, "Passkeys are not switched on for this hospital")
+
+
+@router.get("/auth/passkeys")
+def my_passkeys(db: Session = Depends(get_db)):
+    """One's own passkeys: name, when added and last used, the kind, and whether it is blocked. No key material."""
+    user = identity.acting_user()
+    return {"passkeys": [passkeys.describe(row) for row in passkeys.registered(db, user.id)],
+            "available": passkeys.available(), "this_computer_allowed": passkeys.platform_allowed(db, user.id)}
+
+
+@router.post("/auth/passkeys/options", dependencies=[Depends(auth.require_recent_password)])
+def passkey_registration_options(request: Request, body: CurrentCode | None = None, db: Session = Depends(get_db)):
+    """Start adding a passkey: the password re-entered in the last five minutes and, for someone who already has an
+    authenticator or a passkey, a current code or an unused backup code (used up here)."""
+    _passkeys_ready()
+    user = _own_session(request)  # a real signed-in session, never the test harness's header identity
+    _prove_current_factor(db, user, body)
+    try:
+        challenge_id, options = passkeys.registration_options(db, user)
+    except passkeys.PasskeyError as exc:
+        raise HTTPException(409, str(exc)) from None
+    request.session["passkey_register"] = challenge_id
+    return {"options": options}
+
+
+@router.post("/auth/passkeys", dependencies=[Depends(auth.require_recent_password)])
+def add_passkey(body: NewPasskey, request: Request, db: Session = Depends(get_db)):
+    """Finish adding a passkey with the browser's response. The first second factor also returns backup codes."""
+    _passkeys_ready()
+    user = _own_session(request)
+    challenge_id = request.session.pop("passkey_register", None)
+    try:
+        codes = passkeys.register(db, user, challenge_id, body.credential, body.name)
+    except passkeys.PolicyRefused as exc:
+        raise HTTPException(403, str(exc)) from None
+    except passkeys.PasskeyError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return {"ok": True, "backup_codes": codes} if codes else {"ok": True}
+
+
+@router.post("/auth/passkeys/confirm-options", dependencies=[Depends(auth.require_recent_password)])
+def passkey_confirm_options(request: Request, db: Session = Depends(get_db)):
+    """A challenge to confirm removing one's last second factor with the passkey itself."""
+    _passkeys_ready()
+    user = _own_session(request)
+    try:
+        challenge_id, options = passkeys.sign_in_options(db, user)
+    except passkeys.PasskeyError as exc:
+        raise HTTPException(409, str(exc)) from None
+    request.session["passkey_confirm"] = challenge_id
+    return {"options": options}
+
+
+def _confirm_last_factor(db: Session, request: Request, user: identity.User, body: PasskeyRemoval) -> None:
+    """Removing the only second factor left (no authenticator app, no other passkey) needs more than the password,
+    or a known password and an open session could turn two-step sign-in off. Throttled like every code check."""
+    challenge_id = request.session.pop("passkey_confirm", None)
+    if body.credential is None and not (body.code and body.code.strip()):
+        raise HTTPException(400, LAST_FACTOR)
+    try:
+        attempt = login_limits.start(user.id, None)
+    except login_limits.Throttled as exc:
+        raise HTTPException(429, TOO_MANY, headers={"Retry-After": str(exc.retry_after)})
+    if body.credential is not None:
+        ok = passkeys.available() and passkeys.authenticate(db, user.id, challenge_id, body.credential) == "ok"
+    else:
+        ok = mfa.verify(db, user.id, body.code) is not None
+    if not ok:
+        security_events.record_account_event(security_events.MFA_FAILED, account=user.id, status=400)
+        raise HTTPException(400, "That did not confirm it. " + LAST_FACTOR)
+    login_limits.succeeded(attempt)
+
+
+@router.post("/auth/passkeys/remove", dependencies=[Depends(auth.require_recent_password)])
+def remove_passkey(body: PasskeyRemoval, request: Request, db: Session = Depends(get_db)):
+    """Remove one of one's own passkeys; every other session ends, this one stays. 404 for anyone else's. The last
+    second factor also needs a current code, a backup code or the passkey itself (_confirm_last_factor)."""
+    user = _own_session(request)
+    mine = passkeys.registered(db, user.id)
+    if body.id not in {row.id for row in mine}:
+        raise HTTPException(404, "No such passkey")
+    if not mfa.is_enrolled(db, user.id) and len(mine) == 1:
+        _confirm_last_factor(db, request, user, body)
+    if not passkeys.remove_own(db, request.session, user.id, body.id):
+        raise HTTPException(404, "No such passkey")
+    return {"ok": True}
+
+
 # ---------- Phase 3: one's own sessions ----------
 
 SESSION_ENDED = "That session has already ended"
@@ -347,7 +514,7 @@ SESSION_ENDED = "That session has already ended"
 def _own_session(request: Request) -> identity.User:
     """The signed-in person, from a real session (the test harness's header identity has none to show or keep)."""
     if not isinstance(request.session.get("sid"), str):
-        raise HTTPException(403, "Sign in with a password to see your sessions")
+        raise HTTPException(403, "Sign in with a password to do this")
     return identity.acting_user()
 
 
