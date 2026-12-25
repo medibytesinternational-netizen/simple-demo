@@ -1,14 +1,21 @@
 """Sign-in throttling, after OWASP's "device cookie" protocol: lockouts that an attacker cannot turn
 against staff, and a cap on password checks running at once.
 
-Two kinds of counter, each with a progressive cooldown (it doubles with every further failure, up to
-15 minutes; a failure older than 15 minutes is forgotten; locks are always temporary):
+Three counters, each with a progressive cooldown (it doubles with every further failure, up to 15 minutes; locks
+are always temporary). Failures are forgotten only after 15 quiet minutes counted from the last failure AND from the
+end of any lock, so the count keeps climbing across cooldowns instead of starting again the moment the longest one
+ends (ASVS 6.3.1: an attacker gets one guess per 15 minutes once at the cap, not a fresh run of guesses):
 
 * untrusted, per user name: attempts from browsers with no device cookie for that account (unknown
   names are counted the same way, so a cooldown never tells whether an account exists).
 * per device: attempts from one browser holding a valid device cookie for the account, issued after an
   earlier successful sign-in there (services/auth.py). While the account's untrusted counter is cooling
   down, that browser can still sign in, within its own limit.
+* signed in, per account: the password or code a signed-in person re-enters for a sensitive action (start_signed_in).
+  Kept apart from the sign-in counter, so wrong passwords typed at the sign-in screen by anyone cannot block the
+  real person's re-authentication, password change or Admin recovery actions; it needs a session to touch.
+* reset code, per typed name: attempts to use a reset code (start_reset). Kept apart from sign-in for the same reason:
+  wrong sign-ins by anyone must not stop the person from using the code an Admin handed them.
 
 So someone hammering a predictable staff id locks out only browsers that never signed in as that person,
 never the staff member's own browser. There is deliberately no per-address counter: behind Railway's
@@ -37,7 +44,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from sqlalchemy import case, delete, select, update
+from sqlalchemy import and_, case, delete, select, update
 
 from ..config import settings
 from ..db import SessionLocal
@@ -48,6 +55,10 @@ MAX_COOLDOWN_SECONDS = 15 * 60
 HASH_WAIT_SECONDS = 5
 TRUSTED_HASH_SLOTS = 2  # password checks kept for browsers with a device cookie, so a flood cannot crowd them out
 ACCOUNT, DEVICE = "account", "device"
+# Signed-in checks: their own namespace in the keyed hash, stored under the account kind so the table and its CHECK
+# need no change. No typed sign-in name can reach this hash: the namespace is a separate field of the hashed text.
+SIGNED_IN = "signed_in"
+RESET = "reset"  # reset-code attempts: the same arrangement, their own namespace
 
 _now = time.time  # wall-clock seconds, the same in every worker; replaced in tests
 
@@ -125,7 +136,20 @@ def check(name: str, device_nonce: str | None) -> None:
 
 def start(name: str, device_nonce: str | None) -> Attempt:
     """Count an attempt for this user name (or this trusted browser), or raise Throttled while it cools down."""
-    attempt = _attempt(name, device_nonce)
+    return _count(_attempt(name, device_nonce))
+
+
+def start_signed_in(user_id: str) -> Attempt:
+    """Count a signed-in person's re-entered password or code (their own counter), or raise Throttled."""
+    return _count(Attempt(ACCOUNT, _key_hash(SIGNED_IN, user_id)))
+
+
+def start_reset(name: str) -> Attempt:
+    """Count an attempt to use a reset code for this typed name (its own counter), or raise Throttled."""
+    return _count(Attempt(ACCOUNT, _key_hash(RESET, name)))
+
+
+def _count(attempt: Attempt) -> Attempt:
     kind, key_hash = attempt.kind, attempt.key_hash
     now = _now()
     with SessionLocal() as db:
@@ -134,7 +158,9 @@ def start(name: str, device_nonce: str | None) -> Attempt:
         failures = db.execute(
             update(LoginThrottle)
             .where(*_this_key(kind, key_hash), LoginThrottle.locked_until <= now)
-            .values(failures=case((LoginThrottle.last_failure < now - WINDOW_SECONDS, 1), else_=LoginThrottle.failures + 1),
+            .values(failures=case((and_(LoginThrottle.last_failure < now - WINDOW_SECONDS,
+                                        LoginThrottle.locked_until < now - WINDOW_SECONDS), 1),
+                                  else_=LoginThrottle.failures + 1),
                     last_failure=now)
             .returning(LoginThrottle.failures)
         ).scalar_one_or_none()
@@ -174,6 +200,19 @@ def hash_slot(trusted: bool):
         yield
     finally:
         slots.release()
+
+
+STALE_SECONDS = 24 * 60 * 60  # quiet for a day: far past the counting window, so the row's count is already void
+
+
+def delete_stale(db) -> int:
+    """Delete counters with no failure and no lock in the last day (junk names leave one each). Needs DELETE, so
+    only `python -m app.purge_ended_sessions` (owner login) calls it; the caller commits."""
+    cutoff = _now() - STALE_SECONDS
+    where = [LoginThrottle.last_failure < cutoff, LoginThrottle.locked_until < cutoff]
+    if hasattr(LoginThrottle, "tenant_id"):
+        where.append(LoginThrottle.tenant_id == settings.tenant_id)
+    return db.execute(delete(LoginThrottle).where(*where)).rowcount
 
 
 def reset() -> None:

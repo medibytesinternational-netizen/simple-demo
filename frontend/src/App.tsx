@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Route, Routes } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { SIGNED_OUT_EVENT, signedInUser } from "./api";
+import { SIGNED_OUT_EVENT, session, signedInUser } from "./api";
 import { DEMO_MODE } from "./demo/config";
 import { SignIn, UnknownRole } from "./components/SignIn";
 import { currentRole } from "./components/roles";
@@ -33,7 +33,8 @@ export default function App() {
   const [auth, setAuth] = useState<"checking" | "signed-in" | "signed-out">(DEMO_MODE ? "signed-in" : "checking");
   useEffect(() => {
     if (DEMO_MODE) return;
-    signedInUser().then(() => setAuth("signed-in"), () => setAuth("signed-out"));
+    // Signed out (e.g. the session expired): the next person to sign in must not inherit the open patient.
+    signedInUser().then(() => setAuth("signed-in"), () => { session.setPatient(null); setAuth("signed-out"); });
     // Drop everything read as the last user, so the next one never sees it.
     const onSignedOut = () => { queryClient.clear(); setAuth("signed-out"); };
     window.addEventListener(SIGNED_OUT_EVENT, onSignedOut);

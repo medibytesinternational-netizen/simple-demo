@@ -14,6 +14,7 @@ counted in the same throttle and starts the session through the same _signed_in.
 
 from __future__ import annotations
 
+import hmac
 import time
 from typing import Literal
 
@@ -51,6 +52,7 @@ def login(body: SignIn, request: Request, response: Response, db: Session = Depe
     if len(body.username) > auth.MAX_USERNAME_LENGTH or len(body.password) > auth.MAX_PASSWORD_LENGTH:
         raise HTTPException(400, "User name or password is too long")
     name = auth.normalise_username(body.username)
+    key = auth.throttle_key(db, body.username)  # id and email of one account share one budget
     # No client address is used: behind Railway's proxy it is the proxy's, and staff share one anyway.
     device = request.cookies.get(auth.DEVICE_COOKIE)
     nonce = auth.trusted_device(db, body.username, device)
@@ -58,7 +60,7 @@ def login(body: SignIn, request: Request, response: Response, db: Session = Depe
     try:
         # Counted (a shared database write) before waiting for a check slot, so a slot is held only for the hash;
         # a cooling-down key is refused here without one. An attempt refused as busy stays counted.
-        attempt = login_limits.start(name, nonce)  # counted as a failure until the password is right
+        attempt = login_limits.start(key, nonce)  # counted as a failure until the password is right
         with login_limits.hash_slot(trusted=trusted):
             user = auth.authenticate(db, body.username, body.password)
     except login_limits.Throttled as exc:
@@ -79,7 +81,8 @@ def login(body: SignIn, request: Request, response: Response, db: Session = Depe
         return _signed_in(db, request, response, user, device, "password")
     # The password was right but a code is still needed: no session yet, and the attempt stays counted.
     request.session.clear()
-    request.session.update(mfa_user=user.id, mfa_name=name, mfa_at=int(time.time()), tenant_id=settings.tenant_id)
+    request.session.update(mfa_user=user.id, mfa_name=key, mfa_at=int(time.time()), tenant_id=settings.tenant_id,
+                           mfa_cred=auth.credential_fingerprint(db, user.id))
     if step == "setup":
         seed = mfa.new_seed()
         request.session["mfa_setup"] = mfa.seed_text(seed)
@@ -103,19 +106,23 @@ class Code(BaseModel):
     code: str = Field(max_length=64)
 
 
-def _pending(session: dict) -> identity.User | None:
-    """The person whose password was right and who still owes a code, or None if there is none or it ran out."""
+def _pending(db: Session, session: dict) -> identity.User | None:
+    """The person whose password was right and who still owes a code, or None if there is none, it ran out, or the
+    password has changed since (a reset must also end a sign-in left half-way by whoever had the old password)."""
     at = session.get("mfa_at")
     if session.get("tenant_id") != settings.tenant_id or not isinstance(at, int) or not 0 <= time.time() - at <= MFA_PENDING_SECONDS:
         return None
-    return identity.DIRECTORY.get(session.get("mfa_user") or "")
+    user = identity.DIRECTORY.get(session.get("mfa_user") or "")
+    if user is None or not hmac.compare_digest(str(session.get("mfa_cred") or ""), auth.credential_fingerprint(db, user.id)):
+        return None
+    return user
 
 
 @router.post("/auth/login/mfa")
 def login_mfa(body: Code, request: Request, response: Response, db: Session = Depends(get_db)):
     """The second step: a code from the authenticator app, or a backup code; when setting up, the first code from
     the new app, which also returns the backup codes (shown once)."""
-    user = _pending(request.session)
+    user = _pending(db, request.session)
     if user is None:
         request.session.clear()
         raise HTTPException(401, SIGN_IN_AGAIN)
@@ -161,7 +168,7 @@ class PasskeyResponse(BaseModel):
 @router.post("/auth/login/passkey/options")
 def login_passkey_options(request: Request, db: Session = Depends(get_db)):
     """A challenge for the second step, for the person whose password was right. Not counted: it proves nothing."""
-    user = _pending(request.session)
+    user = _pending(db, request.session)
     if user is None or request.session.get("mfa_setup"):
         request.session.clear()
         raise HTTPException(401, SIGN_IN_AGAIN)
@@ -178,7 +185,7 @@ def login_passkey_options(request: Request, db: Session = Depends(get_db)):
 @router.post("/auth/login/passkey")
 def login_passkey(body: PasskeyResponse, request: Request, response: Response, db: Session = Depends(get_db)):
     """The second step with a passkey: counted in the shared throttle like a code, until it is right."""
-    user = _pending(request.session)
+    user = _pending(db, request.session)
     if user is None or request.session.get("mfa_setup"):
         request.session.clear()
         raise HTTPException(401, SIGN_IN_AGAIN)
@@ -258,10 +265,12 @@ class PasswordChange(BaseModel):
 
 
 def _check_own_password(db: Session, user: identity.User, password: str) -> None:
-    """Throttled like sign-in (by the person's id), so a session left open cannot be used to guess the password."""
+    """Throttled on the person's own signed-in counter, so a session left open cannot be used to guess the password,
+    and wrong guesses at the sign-in screen cannot lock them out of it. A signed-in check uses the trusted
+    password-check slots, so a flood of unknown sign-in names cannot crowd it out either."""
     try:
-        attempt = login_limits.start(user.id, None)
-        with login_limits.hash_slot(trusted=False):
+        attempt = login_limits.start_signed_in(user.id)
+        with login_limits.hash_slot(trusted=True):
             ok = auth.password_is_right(db, user.id, password)
     except login_limits.Throttled as exc:
         raise HTTPException(429, TOO_MANY, headers={"Retry-After": str(exc.retry_after)})
@@ -301,10 +310,11 @@ class ResetWithCode(BaseModel):
 
 @router.post("/auth/reset")
 def reset_with_code(body: ResetWithCode, db: Session = Depends(get_db)):
-    """Set a new password with an Admin-issued code (no e-mail). Throttled like sign-in, by the name typed."""
+    """Set a new password with an Admin-issued code (no e-mail). Throttled by the name typed, on its own counter, so
+    wrong sign-ins by anyone cannot stop the person from using their code."""
     name = auth.normalise_username(body.username)
     try:
-        attempt = login_limits.start(name, None)
+        attempt = login_limits.start_reset(auth.throttle_key(db, body.username))  # id and email: one budget
     except login_limits.Throttled as exc:
         security_events.record(security_events.SIGN_IN_THROTTLED, name, 429, trusted_device=False, retry_after=exc.retry_after)
         raise HTTPException(429, TOO_MANY, headers={"Retry-After": str(exc.retry_after)})
@@ -338,7 +348,7 @@ def _prove_current_factor(db: Session, user: identity.User, body: CurrentCode | 
     if body is None or not body.code or not body.code.strip():
         raise HTTPException(400, NEED_CURRENT_CODE)
     try:
-        attempt = login_limits.start(user.id, None)
+        attempt = login_limits.start_signed_in(user.id)
     except login_limits.Throttled as exc:
         raise HTTPException(429, TOO_MANY, headers={"Retry-After": str(exc.retry_after)})
     if mfa.verify(db, user.id, body.code) is None:
@@ -369,7 +379,7 @@ def mfa_confirm(body: Code, request: Request, db: Session = Depends(get_db)):
     if not isinstance(seed, str) or not isinstance(at, int) or not 0 <= time.time() - at <= MFA_SETUP_SECONDS:
         raise HTTPException(409, "Start setting up the authenticator again")
     try:
-        attempt = login_limits.start(user.id, None)
+        attempt = login_limits.start_signed_in(user.id)
     except login_limits.Throttled as exc:
         raise HTTPException(429, TOO_MANY, headers={"Retry-After": str(exc.retry_after)})
     try:
@@ -478,7 +488,7 @@ def _confirm_last_factor(db: Session, request: Request, user: identity.User, bod
     if body.credential is None and not (body.code and body.code.strip()):
         raise HTTPException(400, LAST_FACTOR)
     try:
-        attempt = login_limits.start(user.id, None)
+        attempt = login_limits.start_signed_in(user.id)
     except login_limits.Throttled as exc:
         raise HTTPException(429, TOO_MANY, headers={"Retry-After": str(exc.retry_after)})
     if body.credential is not None:
@@ -499,8 +509,14 @@ def remove_passkey(body: PasskeyRemoval, request: Request, db: Session = Depends
     mine = passkeys.registered(db, user.id)
     if body.id not in {row.id for row in mine}:
         raise HTTPException(404, "No such passkey")
-    if not mfa.is_enrolled(db, user.id) and len(mine) == 1:
+    confirmed = not mfa.is_enrolled(db, user.id) and len(mine) == 1
+    if confirmed:
         _confirm_last_factor(db, request, user, body)
+    # Then lock and count again: two removals at once must not both have seen "one more left" and skipped the check.
+    # Locked only after the code check, which writes the throttle in its own session (SQLite has one write lock).
+    auth.lock_account(db, user.id)
+    if not confirmed and not mfa.is_enrolled(db, user.id) and len(passkeys.registered(db, user.id)) <= 1:
+        raise HTTPException(409, "That is now your last second factor. " + LAST_FACTOR)
     if not passkeys.remove_own(db, request.session, user.id, body.id):
         raise HTTPException(404, "No such passkey")
     return {"ok": True}

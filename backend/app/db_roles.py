@@ -87,6 +87,22 @@ def audit_problems(connection: Connection) -> list[str]:
     return problems
 
 
+def grant_problems(connection: Connection) -> list[str]:
+    """Tenant tables the login cannot use as provision_app_role grants: SELECT and INSERT everywhere, UPDATE except on
+    audit_entries. A table added by a migration is not granted until the login is provisioned again, and then every
+    write to it fails (for user_notices: every credential change), so production refuses to start instead."""
+    missing = []
+    for (table,) in connection.execute(text(_TENANT_TABLES + " ORDER BY c.relname")).all():
+        needed = ("SELECT", "INSERT") if table == "audit_entries" else ("SELECT", "INSERT", "UPDATE")
+        lacking = [p for p in needed
+                   if not connection.execute(text("SELECT has_table_privilege(current_user, :t, :p)"),
+                                             {"t": table, "p": p}).scalar_one()]
+        if lacking:
+            missing.append(f"table {table}: the application login lacks {', '.join(lacking)} "
+                           "(run python -m app.provision_db_role again after the migration)")
+    return missing
+
+
 def login_can_delete(db) -> bool:
     """Whether the session's login may DELETE from the clinical tables, which the demo reset and purge need.
     On SQLite: whether the database is marked 'demo' (db._ensure_sqlite_audit_guard), as its audit trigger refuses otherwise."""

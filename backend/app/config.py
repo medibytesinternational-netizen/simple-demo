@@ -277,6 +277,17 @@ def startup_problems(config: Settings, under_pytest: bool) -> list[str]:
             "MEDIBYTES_ENV is not set but the database is not on this machine. Set MEDIBYTES_ENV=production "
             "for a real deployment, or MEDIBYTES_ENV=development to say this is a development setup"
         )
+    if not config.medibytes_env:
+        import os
+
+        from .local_demo import HOSTED_ENV_VARS  # imported here: local_demo imports this module
+
+        if hosted := [name for name in HOSTED_ENV_VARS if os.environ.get(name)]:
+            # AUD-13 too: a hosting platform with its database on its own disk (SQLite) is just as real a deployment.
+            problems.append(
+                f"MEDIBYTES_ENV is not set but this is a hosting platform ({hosted[0]} is set). Set MEDIBYTES_ENV=production "
+                "for a real deployment, or MEDIBYTES_ENV=development to say this is a development setup"
+            )
     if config.storage_backend not in STORAGE_BACKENDS:
         problems.append(f"STORAGE_BACKEND={config.storage_backend!r} is not one of: {', '.join(STORAGE_BACKENDS)}")
     elif config.storage_backend != "database":

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from ..repositories.work_items import AlertRepository
 
 from ..services.identity import require
+from ..services.row_lock import lock_row
 from ..services.identity import acting_name, can
 from ..db import get_db, utcnow
 from ..models import (
@@ -107,9 +108,19 @@ def evaluate_alerts(db: Session = Depends(get_db)):
     return {"created": [{"id": alert.id, "rule_id": alert.rule_id, "title": alert.title} for alert in created]}
 
 
+def _open_alert(db: Session, alert_id: str) -> Alert:
+    """The alert, locked, if it is still open: a second click, or a later acknowledge after a dismiss, must not
+    overwrite who closed it and when."""
+    alert = owned_record(db, Alert, alert_id, "Alert")
+    lock_row(db, alert)
+    if alert.status != "open":
+        raise HTTPException(409, f"This alert is already {alert.status}")
+    return alert
+
+
 @router.post("/alerts/{alert_id}/acknowledge", dependencies=[Depends(require("acknowledge_alert"))])
 def acknowledge_alert(alert_id: str, db: Session = Depends(get_db)):
-    alert = owned_record(db, Alert, alert_id, "Alert")
+    alert = _open_alert(db, alert_id)
     if alert.severity == "critical" and not can("acknowledge_critical_alert"):
         raise HTTPException(403, f"{acting_name()} may not acknowledge a critical alert; a senior doctor must")
     alert.status = "acknowledged"
@@ -129,7 +140,7 @@ def acknowledge_alert(alert_id: str, db: Session = Depends(get_db)):
 
 @router.post("/alerts/{alert_id}/dismiss", dependencies=[Depends(require("dismiss_alert"))])
 def dismiss_alert(alert_id: str, body: AlertDismissRequest, db: Session = Depends(get_db)):
-    alert = owned_record(db, Alert, alert_id, "Alert")
+    alert = _open_alert(db, alert_id)
     alert.status = "dismissed"
     alert.dismissed_by = acting_name()
     alert.dismissal_reason = body.reason.strip()

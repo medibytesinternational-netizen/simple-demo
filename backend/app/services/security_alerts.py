@@ -31,7 +31,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from sqlalchemy import case, func, select, update
+from sqlalchemy import case, delete, func, select, update
 
 from ..config import settings
 from ..db import SessionLocal
@@ -132,6 +132,19 @@ def _write(rule: str, severity: str, request_id: str | None = None, **fields) ->
 def failed_sign_in(name_fp: str, account: str | None = None) -> None:
     """A sign-in for this name fingerprint failed or was refused while throttled (account: its id, when known)."""
     _submit(_failed_sign_in, name_fp, account, _now(), _request_id())
+
+
+STALE_SECONDS = 24 * 60 * 60  # quiet for a day: longer than every alert window, so the row no longer counts
+
+
+def delete_stale(db) -> int:
+    """Delete counters with no failure and no alert in the last day (junk names leave one each). Needs DELETE, so
+    only `python -m app.purge_ended_sessions` (owner login) calls it; the caller commits."""
+    cutoff = _now() - STALE_SECONDS
+    where = [SecurityAlertCounter.last_at < cutoff, SecurityAlertCounter.last_alert_at < cutoff]
+    if hasattr(SecurityAlertCounter, "tenant_id"):
+        where.append(SecurityAlertCounter.tenant_id == settings.tenant_id)
+    return db.execute(delete(SecurityAlertCounter).where(*where)).rowcount
 
 
 def notify(account: str, kind: str) -> None:

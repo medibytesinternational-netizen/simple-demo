@@ -37,8 +37,11 @@ CREDENTIAL_CHANGES = {
     "passkey_removed": "A passkey was removed from your account",
     "passkey_blocked_for_review": "One of your passkeys was blocked because it may have been copied",
 }
-_BY = {"admin": " by an Admin", "operator": " by the server operator", "self": "", None: ""}
+_BY = {"admin": " by an Admin", "operator": " by the server operator", "self": ""}
 NOT_YOU = ". If this was not you, tell an Admin now."
+# actor None on a credential change: an automatic security check (e.g. "Passkey counter check"), never a person.
+AUTOMATIC = ". The security system did this automatically. Tell an Admin so they can review it."
+OPERATOR_COMMAND_LINE = "Operator command line"  # actor_name of every operator command (set_password, reset_mfa, ...)
 MAX_SHOWN = 20
 
 
@@ -50,13 +53,16 @@ def _hospital() -> list:
     return [UserNotice.tenant_id == settings.tenant_id] if hasattr(UserNotice, "tenant_id") else []
 
 
-def on_audit(db, action: str, user_id: str, actor_type: str, actor_id: str | None) -> None:
+def on_audit(db, action: str, user_id: str, actor_type: str, actor_id: str | None, actor_name: str | None = None) -> None:
     """Called by add_audit for an entry about a user: a credential change becomes that person's notice."""
     if not enabled() or action not in CREDENTIAL_CHANGES:
         return
     from .timeline import new_id
 
-    actor = "operator" if actor_type == "system" else "self" if actor_id in (None, user_id) else "admin"
+    if actor_type == "system":  # only the operator commands are a person; any other system actor is automatic
+        actor = "operator" if actor_name == OPERATOR_COMMAND_LINE else None
+    else:
+        actor = "self" if actor_id in (None, user_id) else "admin"
     now = utcnow()
     db.add(UserNotice(id=new_id("ntc"), user_id=user_id, kind=action, actor=actor, count=1, created_at=now, last_at=now))
 
@@ -87,6 +93,8 @@ def text(notice: UserNotice) -> str:
         return f"{notice.count} failed sign-in attempt(s) used your user name" + NOT_YOU
     if notice.kind == FAILED_SECOND_STEP:
         return f"{notice.count} sign-in attempt(s) had your correct password but a wrong second step. Change your password" + NOT_YOU
+    if notice.actor is None:
+        return CREDENTIAL_CHANGES[notice.kind] + AUTOMATIC
     return CREDENTIAL_CHANGES[notice.kind] + _BY[notice.actor] + NOT_YOU
 
 

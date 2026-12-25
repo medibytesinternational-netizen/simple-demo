@@ -102,8 +102,9 @@ function GiveForm({ med, onDone }: { med: ActiveMedicine; onDone: () => void }) 
   const [status, setStatus] = useState<DoseStatus>("given");
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
+  const [requestId] = useState(() => crypto.randomUUID()); // one per form: a double-click or retry is the same dose
   const give = useMutation({
-    mutationFn: () => post(`/medications/orders/${med.event_id}/administrations`, { status, note: note.trim() || undefined }),
+    mutationFn: () => post(`/medications/orders/${med.event_id}/administrations`, { status, note: note.trim() || undefined, request_id: requestId }),
     onSuccess: () => {
       setNote("");
       setError("");

@@ -5,8 +5,8 @@ from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, defer
 
 from ..errors import UserFacingError
 from . import identity
@@ -110,7 +110,7 @@ def add_audit(
     if entity_type == "user":  # a credential change also tells its owner (ASVS 6.3.7), in this same transaction
         from . import user_notices
 
-        user_notices.on_audit(db, action, entity_id, actor_type, context.get("user_id") if context else None)
+        user_notices.on_audit(db, action, entity_id, actor_type, context.get("user_id") if context else None, entry.actor_name)
     return entry
 
 
@@ -160,6 +160,9 @@ def add_event(
     return event
 
 
+PREFETCH_READINGS = 1000  # device readings kept per stay by prefetched(); every caller's device_limit
+
+
 @contextmanager
 def prefetched(db: Session):
     """For a read-only view that opens EVERY patient (the hospital dashboard and patient list): load what
@@ -177,13 +180,32 @@ def prefetched(db: Session):
     def newest_first(rows, attr):  # NULLs first, as PostgreSQL's DESC puts them
         return sorted(rows, key=lambda row: (getattr(row, attr) is None, getattr(row, attr) or datetime.min), reverse=True)
 
-    events = db.scalars(
-        select(TimelineEvent).where(TimelineEvent.status.in_(["approved", "superseded"])).order_by(TimelineEvent.occurred_at.desc())
-    )
+    # Events only for each patient's latest stay (the one these views show), and of its device readings only the
+    # newest PREFETCH_READINGS (every caller asks for device_limit=1000): years of discharged stays and ICU feeds are
+    # never loaded per request. Any other stay is not in "loaded", so list_events queries it as usual.
+    def rank(encounter: Encounter) -> tuple:  # the active stay first, else the one that ended (or began) last
+        return encounter.status == "active", encounter.discharged_at or encounter.admitted_at or datetime.min
+
+    latest: dict[str, Encounter] = {}
+    for encounter in db.scalars(select(Encounter)):
+        current = latest.get(encounter.patient_id)
+        if current is None or rank(encounter) > rank(current):
+            latest[encounter.patient_id] = encounter
+    stay_ids = [encounter.id for encounter in latest.values()]
+    shown = TimelineEvent.status.in_(["approved", "superseded"]), TimelineEvent.encounter_id.in_(stay_ids)
+    ranked = select(TimelineEvent.id, func.row_number().over(
+        partition_by=TimelineEvent.encounter_id, order_by=TimelineEvent.occurred_at.desc()).label("n")).where(
+        *shown, TimelineEvent.type == "device_reading").subquery()
+    events = sorted(
+        [*db.scalars(select(TimelineEvent).where(*shown, TimelineEvent.type != "device_reading")),
+         *db.scalars(select(TimelineEvent).where(TimelineEvent.id.in_(select(ranked.c.id).where(ranked.c.n <= PREFETCH_READINGS))))],
+        key=lambda row: row.occurred_at, reverse=True)
     by_encounter = lambda row: (row.patient_id, row.encounter_id)  # noqa: E731
-    tasks, alerts, documents = TaskRepository(db).all(), AlertRepository(db).all(), list(db.scalars(select(Document)))
+    documents = list(db.scalars(select(Document).options(defer(Document.raw_text))))  # the OCR text is read on demand
+    tasks, alerts = TaskRepository(db).all(), AlertRepository(db).all()
     db.info["prefetch"] = {
         "all": {"tasks": tasks, "alerts": alerts, "documents": documents},  # for the caller's own counts: no second load
+        "loaded": {(encounter.patient_id, encounter.id) for encounter in latest.values()},
         "events": group(events, by_encounter),
         "tasks": group(newest_first(tasks, "created_at"), by_encounter),
         "alerts": group(newest_first(alerts, "created_at"), by_encounter),
@@ -208,7 +230,8 @@ def list_events(
     """Newest first. ``limit`` caps all events. ``device_limit`` instead keeps every event except device readings
     (a minute-by-minute feed that can bury orders, labs and notes) and only the newest ``device_limit`` readings."""
     cache = db.info.get("prefetch")
-    if cache is not None and "events" in cache and patient_id and encounter_id and approved_only:
+    if (cache is not None and "events" in cache and patient_id and encounter_id and approved_only
+            and (patient_id, encounter_id) in cache["loaded"] and (device_limit or limit) <= PREFETCH_READINGS):
         cached = cache["events"].get((patient_id, encounter_id), [])
         if device_limit is None:
             return cached[:limit]

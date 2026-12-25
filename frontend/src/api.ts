@@ -15,22 +15,26 @@ export class ApiError extends Error {
 const USER_KEY = "mb_user";
 const PATIENT_KEY = "mb_patient";
 
-function stored(key: string): string | null {
+// The open patient is per tab (sessionStorage): every request names it (X-Patient-Id), so a patient opened in
+// another tab must never change where this tab's writes go.
+function stored(key: string, area: "localStorage" | "sessionStorage" = "localStorage"): string | null {
   try {
-    return window.localStorage.getItem(key);
+    return window[area].getItem(key);
   } catch {
     return null;
   }
 }
 
-function store(key: string, value: string | null) {
+function store(key: string, value: string | null, area: "localStorage" | "sessionStorage" = "localStorage") {
   try {
-    if (value) window.localStorage.setItem(key, value);
-    else window.localStorage.removeItem(key);
+    if (value) window[area].setItem(key, value);
+    else window[area].removeItem(key);
   } catch {
     // private window: the choice lasts until reload
   }
 }
+
+store(PATIENT_KEY, null); // the old shared copy (localStorage), from before the patient was kept per tab
 
 export type SignedInUser = { id: string; name: string; role: string; home: string };
 
@@ -45,10 +49,10 @@ let signedIn: SignedInUser | null = null;
 export const session = {
   signedIn: () => signedIn,
   user: () => stored(USER_KEY),
-  patient: () => stored(PATIENT_KEY),
+  patient: () => stored(PATIENT_KEY, "sessionStorage"),
   setUser: (id: string | null) => store(USER_KEY, id),
   setPatient: (id: string | null) => {
-    store(PATIENT_KEY, id);
+    store(PATIENT_KEY, id, "sessionStorage");
     // UX-01: the offline preview keeps recents in this tab; signed-in staff have theirs on the server (useRecents.ts).
     if (id) { if (DEMO_MODE) rememberPatient(id); } else clearRecents();
   },

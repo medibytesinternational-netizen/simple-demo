@@ -187,6 +187,28 @@ def _check(row: StaffUser, password: str) -> tuple[bool, bool]:
     return ok, ok and (upgrade or password_pepper.needs_reseal(row.password_hash))
 
 
+def credential_fingerprint(db: Session, user_id: str) -> str:
+    """A keyed digest of the stored password hash: it changes whenever the password is set, changed or reset. Kept in
+    the half-finished sign-in (between password and second step), so a password change ends that sign-in too."""
+    tenant = [StaffUser.tenant_id == settings.tenant_id] if hasattr(StaffUser, "tenant_id") else []
+    stored = db.scalar(select(StaffUser.password_hash).where(StaffUser.id == user_id, *tenant)) or ""
+    return hmac.new(SIGNING_KEY.encode(), f"medibytes.pending-sign-in\n{stored}".encode(), hashlib.sha256).hexdigest()
+
+
+def lock_account(db: Session, user_id: str) -> None:
+    """Take the person's users-row lock until this request ends (a no-op UPDATE), so two requests that each count
+    the person's factors and then remove one run one after the other, not side by side."""
+    tenant = [StaffUser.tenant_id == settings.tenant_id] if hasattr(StaffUser, "tenant_id") else []
+    db.execute(update(StaffUser).where(StaffUser.id == user_id, *tenant).values(is_active=StaffUser.is_active))
+
+
+def throttle_key(db: Session, username: str) -> str:
+    """What sign-in throttling counts under: the account's id when the name is a real account's id or email (so the
+    two do not give two budgets), else the name as typed. Looked up for every name, so both cost the same."""
+    row = _account(db, username)  # not account_id(): that one is for the security log, and must stay optional
+    return (row.id if row is not None else normalise_username(username)).lower()
+
+
 def account_id(db: Session, username: str) -> str | None:
     """The id of the active account a user name names, or None. For security events only, never shown to the user."""
     row = _account(db, username)
