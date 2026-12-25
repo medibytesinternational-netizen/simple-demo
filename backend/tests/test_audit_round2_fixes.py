@@ -258,6 +258,25 @@ def test_failures_by_id_and_by_email_count_together(browser):
             db.commit()
 
 
+def test_no_request_connection_is_held_while_counting(browser, mfa_on, monkeypatch):
+    """The counter opens its own connection; a request that still held one could drain the pool when many arrive at
+    once (CI: 20 parallel sign-ins from one trusted browser timed out on a pool of 15)."""
+    if not hasattr(engine.pool, "checkedout"):
+        pytest.skip("this pool does not report checked-out connections")
+    held: list[int] = []
+    real = login_limits._count
+    monkeypatch.setattr(login_limits, "_count", lambda attempt: held.append(engine.pool.checkedout()) or real(attempt))
+    _, codes = enrol(signed_in(browser, SENIOR))
+    page = browser()
+    held.clear()
+    assert sign_in(page, SENIOR, WRONG).status_code == 401  # login
+    assert sign_in(page, SENIOR).json()["mfa"] == "verify"
+    assert page.post("/api/auth/login/mfa", json={"code": "000000"}, headers=CSRF).status_code in (400, 401)  # code step
+    assert browser().post("/api/auth/reset", json={"username": SENIOR, "code": "x" * 12, "new_password": NEW_PASSWORD},
+                          headers=CSRF).status_code == 400  # reset code
+    assert len(held) >= 4 and set(held) == {0}, held
+
+
 def test_an_unknown_name_is_still_counted_by_what_was_typed(client):
     with SessionLocal() as db:
         assert auth.throttle_key(db, "  U_Nobody  ") == "u_nobody"

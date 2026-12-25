@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ..config import settings
-from ..db import get_db
+from ..db import get_db, release_if_read_only
 from .. import local_demo
 from ..errors import UserFacingError
 from ..services import auth, identity, login_limits, mfa, passkeys, password_reset, security_events, user_notices
@@ -57,6 +57,7 @@ def login(body: SignIn, request: Request, response: Response, db: Session = Depe
     device = request.cookies.get(auth.DEVICE_COOKIE)
     nonce = auth.trusted_device(db, body.username, device)
     trusted = nonce is not None
+    release_if_read_only(db)  # the counter opens its own connection: holding this one too can drain the pool
     try:
         # Counted (a shared database write) before waiting for a check slot, so a slot is held only for the hash;
         # a cooling-down key is refused here without one. An attempt refused as busy stays counted.
@@ -129,6 +130,7 @@ def login_mfa(body: Code, request: Request, response: Response, db: Session = De
     name = request.session.get("mfa_name") or user.id
     device = request.cookies.get(auth.DEVICE_COOKIE)
     nonce = auth.trusted_device(db, name, device)
+    release_if_read_only(db)  # as in login
     try:
         attempt = login_limits.start(name, nonce)  # every code tried counts, until one is right
     except login_limits.Throttled as exc:
@@ -195,6 +197,7 @@ def login_passkey(body: PasskeyResponse, request: Request, response: Response, d
     name = request.session.get("mfa_name") or user.id
     device = request.cookies.get(auth.DEVICE_COOKIE)
     nonce = auth.trusted_device(db, name, device)
+    release_if_read_only(db)  # as in login
     try:
         attempt = login_limits.start(name, nonce)  # every passkey response tried counts, until one is right
     except login_limits.Throttled as exc:
@@ -313,8 +316,10 @@ def reset_with_code(body: ResetWithCode, db: Session = Depends(get_db)):
     """Set a new password with an Admin-issued code (no e-mail). Throttled by the name typed, on its own counter, so
     wrong sign-ins by anyone cannot stop the person from using their code."""
     name = auth.normalise_username(body.username)
+    key = auth.throttle_key(db, body.username)  # id and email: one budget
+    release_if_read_only(db)  # as in login
     try:
-        attempt = login_limits.start_reset(auth.throttle_key(db, body.username))  # id and email: one budget
+        attempt = login_limits.start_reset(key)
     except login_limits.Throttled as exc:
         security_events.record(security_events.SIGN_IN_THROTTLED, name, 429, trusted_device=False, retry_after=exc.retry_after)
         raise HTTPException(429, TOO_MANY, headers={"Retry-After": str(exc.retry_after)})
