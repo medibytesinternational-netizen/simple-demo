@@ -471,5 +471,5 @@ export type Credits = {
   used: number;
   packs: number[];
   schedule: Record<string, number>;
-  ledger: CreditLedgerEntry[];
+  ledger?: CreditLedgerEntry[]; // Admin only: names who used which feature
 };

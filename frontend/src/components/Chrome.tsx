@@ -11,7 +11,7 @@ const SEP = String.fromCharCode(183);
 
 /* ---------------------------------------------------------------- top bar */
 
-export function TopBar({ role, userId, userName, counts, preview, demoRoles, onMenu, onSearch, onControls, onSwitchUser, onSwitchDemoRole, onSignOut }: {
+export function TopBar({ role, userId, userName, counts, preview, demoRoles, onMenu, onSearch, onControls, onSwitchUser, onSwitchDemoRole, onSignOut, onAccount }: {
   role: AppRole;
   userId: string;
   userName: string;
@@ -24,6 +24,7 @@ export function TopBar({ role, userId, userName, counts, preview, demoRoles, onM
   onSwitchUser: (id: string) => void;
   onSwitchDemoRole: (key: string) => void;
   onSignOut: () => void;
+  onAccount?: () => void;
 }) {
   const showAlerts = canSee(role, "alerts");
   return (
@@ -64,6 +65,7 @@ export function TopBar({ role, userId, userName, counts, preview, demoRoles, onM
               </select>
             </>) : null}
             <span className="hx-hide-sm">{ROLES[role].label} {SEP} {userName}</span>
+            {onAccount ? <button type="button" className="hx-signout" onClick={onAccount}>Your sign-in</button> : null}
             <button type="button" className="hx-signout" onClick={onSignOut}>Sign out</button>
           </span>
         )}
@@ -149,7 +151,6 @@ export function Sidebar({ role, counts, patientName, patientPlace, inPatient, op
     : visible;
   const hospital = groups.filter((g) => g.scope === "hospital");
   const patient = groups.filter((g) => g.scope === "patient");
-  const patientHome = patient[0]?.items[0];
   // The key is shown only while a badge it explains is on screen.
   const anyBadge = [...hospital, ...(inPatient ? patient : [])].some((g) => g.items.some((item) => item.count && counts[item.count] > 0));
 
@@ -187,29 +188,19 @@ export function Sidebar({ role, counts, patientName, patientPlace, inPatient, op
         <div className="hx-side-scroll">
           {hospital.map((g) => renderGroup(g, true))}
 
-          {patient.length ? (
-            inPatient ? (
-              <div className="hx-side-patient">
-                <div className="hx-side-patient-head">
-                  <span className="hx-nav-title">Patient</span>
-                  <span className="hx-side-patient-name" title={patientName}>{patientName || ""}</span>
-                  {patientPlace ? <span className="hx-side-patient-place">{patientPlace}</span> : null}
-                </div>
-                {patient.map((g, i) => renderGroup(g, i > 0))}
+          {patient.length && inPatient ? (
+            <div className="hx-side-patient">
+              <div className="hx-side-patient-head">
+                <span className="hx-nav-title">Patient</span>
+                <span className="hx-side-patient-name" title={patientName}>{patientName || ""}</span>
+                {patientPlace ? <span className="hx-side-patient-place">{patientPlace}</span> : null}
               </div>
-            ) : patientHome && !isAdmin ? (
-              <div className="hx-nav-group">
-                <div className="hx-nav-title">Patient</div>
-                <Link to={patientHome.to} className="hx-nav-item hx-open-patient" onClick={onClose} title="Open patient record">
-                  <Icon name="user" size={17} />
-                  <span className="hx-nav-label">{patientName ? `Open ${patientName}` : "Open patient"}</span>
-                  <Icon name="chevron" size={14} />
-                </Link>
-              </div>
-            ) : null
+              {patient.map((g, i) => renderGroup(g, i > 0))}
+            </div>
           ) : null}
+          {/* Recent patients, every role, under the hospital links; only on the dashboard (every role's home). The Patients page keeps its Recent tab. */}
+          {!collapsed && location.pathname === "/dashboard" ? <RecentPatients showEmpty onOpen={onClose} /> : null}
         </div>
-        {!collapsed ? <RecentPatients /> : null}
         {anyBadge ? <div className="hx-key" aria-label="What the badge colours mean">
           <span className="hx-key-title">Badge colours</span>
           <span><i className="critical" aria-hidden="true" />Red: open alerts</span>

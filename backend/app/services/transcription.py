@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from starlette.concurrency import run_in_threadpool
+from anyio import from_thread
 
 from .. import clock
 from ..integrations import medibytes_transcription
@@ -268,7 +268,7 @@ def create_report_draft(db: Session, job: TranscriptionJob) -> Draft | None:
     return draft
 
 
-async def submit_transcription(
+def submit_transcription(
     db: Session,
     *,
     audio_id: str,
@@ -282,7 +282,9 @@ async def submit_transcription(
     role: str | None = None,
     intake_id: str | None = None,
 ) -> dict[str, Any]:
-    """Create a local association and submit through the sole MediBytes HTTP client."""
+    """Create a local association and submit through the sole MediBytes HTTP client. Runs in a worker thread
+    (plain-def routes), so the database and storage work never blocks the event loop; only the HTTP call is
+    handed to it (anyio.from_thread.run)."""
     if feature not in VOICE_FEATURES:
         raise HTTPException(422, f"Voice is not available for {feature}")
     upload_name = medibytes_transcription.upload_filename(filename, content_type)
@@ -324,7 +326,7 @@ async def submit_transcription(
     # Commit the association before upload so the recording is attached even if the upload fails.
     db.commit()
     try:
-        acknowledgement = await medibytes_transcription.upload_audio(existing.upload_filename, content_type, audio)
+        acknowledgement = from_thread.run(medibytes_transcription.upload_audio, existing.upload_filename, content_type, audio)
     except medibytes_transcription.MediBytesRequestError as exc:
         if not isinstance(exc, medibytes_transcription.NotApproved):  # a refused upload sent nothing
             outside_ai.record_call(db, service="medibytes_transcription", purpose="transcription_upload", patient_id=patient_id,
@@ -346,7 +348,7 @@ async def submit_transcription(
     return job_to_dict(db, existing)
 
 
-async def refresh_transcription_status(db: Session, job: TranscriptionJob) -> str | None:
+def refresh_transcription_status(db: Session, job: TranscriptionJob) -> str | None:
     """Poll MediBytes and synchronize the local record, returning a non-fatal poll error."""
     if job.job_status in {"succeeded", "failed"}:
         return None
@@ -357,9 +359,8 @@ async def refresh_transcription_status(db: Session, job: TranscriptionJob) -> st
         return None
     status_error = None
     try:
-        payload = await medibytes_transcription.get_job(job.job_id)
-        # Saving a finished transcript sorts it with the live model: run that off the event loop.
-        await run_in_threadpool(apply_api_status, db, job, payload)
+        payload = from_thread.run(medibytes_transcription.get_job, job.job_id)
+        apply_api_status(db, job, payload)  # already off the event loop (worker thread)
     except medibytes_transcription.MediBytesRequestError as exc:
         status_error = str(exc)
         job.last_status_checked_at = clock.now()

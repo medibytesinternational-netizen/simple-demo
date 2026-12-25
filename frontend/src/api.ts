@@ -2,6 +2,7 @@ import type { Draft } from "./types";
 import { DEMO_MODE, PREVIEW_WRITE_MESSAGE } from "./demo/config";
 import { announceApi } from "./components/feedback";
 import { clearRecents, rememberPatient } from "./components/recents";
+import { BACKGROUND_HEADER, pageUnattended } from "./activity";
 
 export class ApiError extends Error {
   status: number;
@@ -14,22 +15,26 @@ export class ApiError extends Error {
 const USER_KEY = "mb_user";
 const PATIENT_KEY = "mb_patient";
 
-function stored(key: string): string | null {
+// The open patient is per tab (sessionStorage): every request names it (X-Patient-Id), so a patient opened in
+// another tab must never change where this tab's writes go.
+function stored(key: string, area: "localStorage" | "sessionStorage" = "localStorage"): string | null {
   try {
-    return window.localStorage.getItem(key);
+    return window[area].getItem(key);
   } catch {
     return null;
   }
 }
 
-function store(key: string, value: string | null) {
+function store(key: string, value: string | null, area: "localStorage" | "sessionStorage" = "localStorage") {
   try {
-    if (value) window.localStorage.setItem(key, value);
-    else window.localStorage.removeItem(key);
+    if (value) window[area].setItem(key, value);
+    else window[area].removeItem(key);
   } catch {
     // private window: the choice lasts until reload
   }
 }
+
+store(PATIENT_KEY, null); // the old shared copy (localStorage), from before the patient was kept per tab
 
 export type SignedInUser = { id: string; name: string; role: string; home: string };
 
@@ -44,11 +49,12 @@ let signedIn: SignedInUser | null = null;
 export const session = {
   signedIn: () => signedIn,
   user: () => stored(USER_KEY),
-  patient: () => stored(PATIENT_KEY),
+  patient: () => stored(PATIENT_KEY, "sessionStorage"),
   setUser: (id: string | null) => store(USER_KEY, id),
   setPatient: (id: string | null) => {
-    store(PATIENT_KEY, id);
-    if (id) rememberPatient(id); else clearRecents(); // UX-01: recents are IDs only and go with the open patient
+    store(PATIENT_KEY, id, "sessionStorage");
+    // UX-01: the offline preview keeps recents in this tab; signed-in staff have theirs on the server (useRecents.ts).
+    if (id) { if (DEMO_MODE) rememberPatient(id); } else clearRecents();
   },
 };
 
@@ -71,11 +77,22 @@ const CSRF_VALUE = "MediBytes";
 /** Fired when the server says no one is signed in (session expired or ended): the app shows sign-in. */
 export const SIGNED_OUT_EVENT = "mb:signed-out";
 
-/** A request to the API with the session cookie; a failed response throws an ApiError with the server's reason. */
-export async function apiFetch(path: string, options: RequestInit = {}): Promise<Response> {
+/** The server answers a high-risk Admin action with 403 and this header when the password was not re-entered in the
+ * last five minutes (backend auth.require_recent_password). */
+const REAUTH_HEADER = "X-MediBytes-Reauth";
+type PasswordPrompt = () => Promise<string | null>;
+let askForPassword: PasswordPrompt | null = null;
+/** Registered by the signed-in layout (ReauthPrompt): shows the "confirm your password" dialog. */
+export function setPasswordPrompt(prompt: PasswordPrompt | null) { askForPassword = prompt; }
+
+/** A request to the API with the session cookie; a failed response throws an ApiError with the server's reason.
+ * A high-risk action refused for want of a recent password asks for it once, confirms it with the server (which
+ * records it on this session only), and is sent again. */
+export async function apiFetch(path: string, options: RequestInit = {}, reauthed = false): Promise<Response> {
   const headers = new Headers(options.headers || {});
   const patient = session.patient();
   headers.set(CSRF_HEADER, CSRF_VALUE);
+  if (pageUnattended()) headers.set(BACKGROUND_HEADER, "1"); // does not keep an unattended session alive (activity.ts)
   // A caller may name the patient (a profile opened from a list); otherwise the open patient.
   if (patient && !headers.has("X-Patient-Id")) headers.set("X-Patient-Id", patient);
   if (options.body && !(options.body instanceof FormData)) {
@@ -86,6 +103,13 @@ export async function apiFetch(path: string, options: RequestInit = {}): Promise
     response = await fetch(`/api${path}`, { ...options, headers, credentials: "same-origin" });
   } catch {
     throw new ApiError(BACKEND_UNREACHABLE, 0);
+  }
+  if (response.status === 403 && response.headers.get(REAUTH_HEADER) === "required" && !reauthed && askForPassword) {
+    const password = await askForPassword();
+    if (password) {
+      await apiFetch("/auth/reauth", { method: "POST", body: JSON.stringify({ password }) }, true);
+      return apiFetch(path, options, true);
+    }
   }
   if (!response.ok) {
     let detail = response.statusText;
@@ -133,13 +157,140 @@ export const post = <T,>(path: string, body?: any) =>
 export const patch = <T,>(path: string, body: any) =>
   api<T>(path, { method: "PATCH", body: JSON.stringify(body) });
 
-/** Signs in with a user name (staff id or email) and password; the server sets the session cookie. */
-export async function signIn(username: string, password: string): Promise<SignedInUser> {
+/** After the right password: signed in, or a code still owed (an authenticator app to use, or to set up now). */
+export type SignInResult =
+  | { user: SignedInUser }
+  | { mfa: "verify"; passkey?: boolean } // passkey: this person can also finish with a passkey
+  | { mfa: "setup"; secret: string; uri: string };
+
+/** Signs in with a user name (staff id or email) and password; the server sets the session cookie, unless it asks
+ * for an authenticator code first (finishSignIn). */
+export async function signIn(username: string, password: string): Promise<SignInResult> {
   const response = await apiFetch("/auth/login", { method: "POST", body: JSON.stringify({ username, password }) });
-  const { user } = (await response.json()) as { user: SignedInUser };
-  signedIn = user;
-  return user;
+  const result = (await response.json()) as SignInResult;
+  if ("user" in result) signedIn = result.user;
+  return result;
 }
+
+/** The second step: a code from the authenticator app or a backup code. backup_codes come back once, after set-up. */
+export async function finishSignIn(code: string): Promise<{ user: SignedInUser; backup_codes?: string[] }> {
+  const response = await apiFetch("/auth/login/mfa", { method: "POST", body: JSON.stringify({ code }) });
+  const result = (await response.json()) as { user: SignedInUser; backup_codes?: string[] };
+  signedIn = result.user;
+  return result;
+}
+
+// ---------- passkeys (WebAuthn), Phase 3 D: the browser's own navigator.credentials, no library ----------
+// The server sends options and expects responses in the WebAuthn JSON form (binary values as base64url text).
+
+const toBytes = (text: string): ArrayBuffer => {
+  const plain = atob(text.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (text.length % 4)) % 4));
+  const bytes = new Uint8Array(plain.length);
+  for (let i = 0; i < plain.length; i += 1) bytes[i] = plain.charCodeAt(i);
+  return bytes.buffer;
+};
+const toText = (buffer: ArrayBuffer | null): string | null => {
+  if (!buffer) return null;
+  let plain = "";
+  new Uint8Array(buffer).forEach((b) => { plain += String.fromCharCode(b); });
+  return btoa(plain).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+};
+const withIds = (list: any[] | undefined) => (list ?? []).map((c) => ({ ...c, id: toBytes(c.id) }));
+
+export const passkeysSupported = () => typeof window !== "undefined" && "PublicKeyCredential" in window && !!navigator.credentials;
+
+function passkeyError(err: any): Error {
+  // NotAllowedError: cancelled, timed out, or the browser wanted a fresh click. Never shows key material.
+  if (err?.name === "NotAllowedError") return new Error("The passkey request was cancelled or timed out. Try again.");
+  if (err?.name === "InvalidStateError") return new Error("This passkey is already registered.");
+  return err instanceof Error ? err : new Error("The passkey did not work");
+}
+
+async function createPasskey(options: any): Promise<any> {
+  const publicKey = { ...options, challenge: toBytes(options.challenge), user: { ...options.user, id: toBytes(options.user.id) },
+    excludeCredentials: withIds(options.excludeCredentials) };
+  let credential: PublicKeyCredential;
+  try { credential = (await navigator.credentials.create({ publicKey })) as PublicKeyCredential; } catch (err) { throw passkeyError(err); }
+  const response = credential.response as AuthenticatorAttestationResponse;
+  return {
+    id: credential.id, rawId: toText(credential.rawId), type: credential.type,
+    authenticatorAttachment: credential.authenticatorAttachment ?? undefined,
+    response: { clientDataJSON: toText(response.clientDataJSON), attestationObject: toText(response.attestationObject),
+      transports: typeof response.getTransports === "function" ? response.getTransports() : [] },
+    clientExtensionResults: credential.getClientExtensionResults(),
+  };
+}
+
+async function getPasskey(options: any): Promise<any> {
+  const publicKey = { ...options, challenge: toBytes(options.challenge), allowCredentials: withIds(options.allowCredentials) };
+  let credential: PublicKeyCredential;
+  try { credential = (await navigator.credentials.get({ publicKey })) as PublicKeyCredential; } catch (err) { throw passkeyError(err); }
+  const response = credential.response as AuthenticatorAssertionResponse;
+  return {
+    id: credential.id, rawId: toText(credential.rawId), type: credential.type,
+    authenticatorAttachment: credential.authenticatorAttachment ?? undefined,
+    response: { clientDataJSON: toText(response.clientDataJSON), authenticatorData: toText(response.authenticatorData),
+      signature: toText(response.signature), userHandle: toText(response.userHandle) },
+    clientExtensionResults: credential.getClientExtensionResults(),
+  };
+}
+
+/** The second sign-in step with a passkey, after the right password. Never a sign-in on its own. */
+export async function finishSignInWithPasskey(): Promise<{ user: SignedInUser }> {
+  const started = await apiFetch("/auth/login/passkey/options", { method: "POST" });
+  const { options } = (await started.json()) as { options: any };
+  const credential = await getPasskey(options);
+  const response = await apiFetch("/auth/login/passkey", { method: "POST", body: JSON.stringify({ credential }) });
+  const result = (await response.json()) as { user: SignedInUser };
+  signedIn = result.user;
+  return result;
+}
+
+export type MyPasskey = { id: string; name: string; created_at: string; last_used_at: string | null;
+  kind: "security_key_or_phone" | "this_computer"; needs_review: boolean };
+export const myPasskeys = () => get<{ passkeys: MyPasskey[]; available: boolean; this_computer_allowed: boolean }>("/auth/passkeys");
+/** Add a passkey: the server asks for the password again if needed (apiFetch's prompt) and, for someone who already
+ * has an authenticator or a passkey, a current code or a backup code. The first passkey returns backup codes. */
+export async function addPasskey(name: string, currentCode?: string): Promise<{ ok: boolean; backup_codes?: string[] }> {
+  const { options } = await post<{ options: any }>("/auth/passkeys/options", { code: currentCode || null });
+  const credential = await createPasskey(options);
+  return post<{ ok: boolean; backup_codes?: string[] }>("/auth/passkeys", { credential, name });
+}
+// code: needed only for one's last second factor (a current authenticator code or a backup code).
+export const removePasskey = (id: string, code?: string) => post<{ ok: boolean }>("/auth/passkeys/remove", { id, code });
+/** Removes one's last second factor by confirming with that passkey itself. */
+export async function removePasskeyWithPasskey(id: string): Promise<void> {
+  const started = await apiFetch("/auth/passkeys/confirm-options", { method: "POST" });
+  const { options } = (await started.json()) as { options: any };
+  const credential = await getPasskey(options);
+  await apiFetch("/auth/passkeys/remove", { method: "POST", body: JSON.stringify({ id, credential }) });
+}
+
+/** Sets a new password with the one-time code an Admin handed over. Does not sign in. */
+export async function resetPasswordWithCode(username: string, code: string, newPassword: string): Promise<void> {
+  await apiFetch("/auth/reset", { method: "POST", body: JSON.stringify({ username, code, new_password: newPassword }) });
+}
+
+export type MfaStatus = { mode: "off" | "log" | "enforce"; enrolled: boolean; required: boolean; backup_codes_left: number;
+  has_second_factor: boolean; passkeys_available: boolean; passkey_on_this_computer_allowed: boolean };
+export const changePassword = (current_password: string, new_password: string) =>
+  post<{ ok: boolean }>("/auth/password", { current_password, new_password });
+export const mfaStatus = () => get<MfaStatus>("/auth/mfa");
+// currentCode: a code from the authenticator already set up (or a backup code); the server needs it to replace one.
+export const startMfaSetup = (currentCode?: string) => post<{ secret: string; uri: string }>("/auth/mfa/setup", { code: currentCode || null });
+export const confirmMfaSetup = (code: string) => post<{ backup_codes: string[] }>("/auth/mfa/confirm", { code });
+export const newBackupCodes = (currentCode: string) => post<{ backup_codes: string[] }>("/auth/mfa/backup-codes", { code: currentCode });
+
+/** One of one's own open sessions. No id, address or browser detail is ever sent: only times, how it was signed into
+ * and whether it is this browser. The handle only names it for "sign out". */
+export type MySession = {
+  handle: string; signed_in_at: string; last_active_at: string; ends_by: string;
+  method: "password" | "password_totp" | "password_backup_code" | "password_passkey" | "local_demo" | null; current: boolean;
+};
+export const mySessions = () => get<{ sessions: MySession[] }>("/auth/sessions");
+// Both ask for the password again when it was not entered in the last five minutes (apiFetch's prompt).
+export const endMySession = (handle: string) => post<{ ended: number }>("/auth/sessions/end", { handle });
+export const endMyOtherSessions = () => post<{ ended: number }>("/auth/sessions/end-others");
 
 export type DemoRole = { key: string; label: string; user_id: string };
 

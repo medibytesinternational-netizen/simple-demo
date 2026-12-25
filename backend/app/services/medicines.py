@@ -279,8 +279,10 @@ def record_administration(
     status: str,
     given_at: str | None,
     note: str | None,
+    request_id: str | None = None,
 ) -> TimelineEvent:
-    """Record that a dose was given, held or refused. Needs the CURRENT active order."""
+    """Record that a dose was given, held or refused. Needs the CURRENT active order. ``request_id`` comes from the
+    form: the same id sent again (a double-click, a retry) returns the dose already recorded instead of a second one."""
     order = db.get(TimelineEvent, order_event_id)
     patient = get_patient(db)
     if not order or order.patient_id != patient.id:
@@ -288,6 +290,15 @@ def record_administration(
     if order.type != "med_order":
         raise UserFacingError("That event is not a medicine order, so no dose can be recorded against it.")
     encounter = get_encounter(db, order.encounter_id)
+    lock_row(db, encounter)  # doses for one stay go one at a time, so a repeated request sees the first one
+    if request_id:
+        earlier = db.scalars(select(TimelineEvent).where(
+            TimelineEvent.patient_id == patient.id, TimelineEvent.encounter_id == encounter.id,
+            TimelineEvent.type == "medication_administration")).all()
+        same = next((event for event in earlier if (event.payload or {}).get("order_event_id") == order.id
+                     and (event.payload or {}).get("request_id") == request_id), None)
+        if same is not None:
+            return same
     require_open_encounter(encounter)
     state = get_state(db, patient, encounter)
     active = next((med for med in state["active_meds"] if med["event_id"] == order.id), None)
@@ -312,6 +323,7 @@ def record_administration(
             "order_event_id": order.id,
             "note": (note or "").strip(),
             "recorded_by": actor,
+            **({"request_id": request_id} if request_id else {}),
         },
         source="F6",
         author_type="human",

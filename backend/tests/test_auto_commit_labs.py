@@ -219,7 +219,7 @@ def test_credits_are_charged_once_exactly_as_before(client):
     start = balance(client)
     lab_upload(client, CRITICAL)
     assert balance(client) == start - 1
-    ledger = client.get("/api/credits").json()["ledger"]
+    ledger = client.get("/api/credits", headers=user(ADMIN)).json()["ledger"]  # the ledger is the Admin's
     assert [(e["operation"], e["units"], e["feature"]) for e in ledger[:1]] == [("report_reading", 1, "F8")]
     assert len([e for e in ledger if e["operation"] == "report_reading"]) == 1
 

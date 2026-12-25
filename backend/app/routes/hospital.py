@@ -25,7 +25,7 @@ from ..models import (
     Task,
 )
 from ..seed import reset_demo
-from ..services import credits, identity
+from ..services import auth, credits, identity
 from ..services.medicines import unresolved_discrepancies
 from ..services.my_work import my_work
 from ..services.revenue import claim_prep, leakage
@@ -413,7 +413,7 @@ def is_production_tenant(db: Session) -> bool:
     return environment == "production"
 
 
-@router.post("/demo/reset", dependencies=[Depends(identity.require("reset_workspace"))])
+@router.post("/demo/reset", dependencies=[Depends(identity.require("reset_workspace")), Depends(auth.require_recent_password)])
 def demo_reset(mode: Literal["start", "rehearsal"] = "rehearsal", db: Session = Depends(get_db)):
     # Reset deletes records and the audit trail: never on a real hospital's data.
     if is_production_tenant(db):

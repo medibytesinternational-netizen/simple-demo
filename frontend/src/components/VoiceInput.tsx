@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { activeEncounterId, ApiError, getTranscription, transcribeAudio, type MediBytesNote, type TranscriptionJob } from "../api";
 import type { Draft } from "../types";
+import { setRecordingInProgress } from "../activity";
 
 const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
 const AUDIO_EXTENSIONS = ["mp3", "wav", "m4a", "flac", "ogg", "webm"];
@@ -77,6 +78,7 @@ export function VoiceInput({
         recorder.onstop = null;
         recorder.stop();
       }
+      setRecordingInProgress(false);
       streamRef.current?.getTracks().forEach((track) => track.stop());
     };
   }, []);
@@ -157,11 +159,13 @@ export function VoiceInput({
         if (event.data.size) chunksRef.current.push(event.data);
       };
       recorder.onstop = () => {
+        setRecordingInProgress(false);
         stream.getTracks().forEach((track) => track.stop());
         const blob = new Blob(chunksRef.current, { type: recorder.mimeType || "audio/webm" });
         void transcribe(blob, "consultation.webm", "record");
       };
       recorder.start();
+      setRecordingInProgress(true);
       recorderRef.current = recorder;
       streamRef.current = stream;
       setRecording(true);

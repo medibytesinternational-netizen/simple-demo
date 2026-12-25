@@ -211,7 +211,7 @@ def test_a_session_from_another_hospital_is_refused(browser, monkeypatch):
 def test_the_session_records_the_hospital_it_was_signed_in_for(browser):
     session: dict = {}
     with SessionLocal() as db:
-        auth.start_session(db, session, identity.DIRECTORY[SENIOR])
+        auth.start_session(db, session, identity.DIRECTORY[SENIOR], method="password")
         assert session["tenant_id"] == settings.tenant_id
         assert auth.session_user_id(db, session) == SENIOR
         assert auth.session_user_id(db, {**session, "tenant_id": "other_hospital"}) is None
@@ -221,6 +221,7 @@ def test_the_session_records_the_hospital_it_was_signed_in_for(browser):
 
 def test_writes_with_the_cookie_need_the_custom_header(browser):
     page = signed_in(browser, ADMIN)
+    assert page.post("/api/auth/reauth", json={"password": PASSWORD}, headers=CSRF).status_code == 200  # Phase 2 high-risk action
     assert page.post("/api/demo/reset?mode=start").status_code == 403
     assert page.post("/api/demo/reset?mode=start", headers=CSRF).status_code == 200
     assert page.get("/api/meta").status_code == 200  # reads need no header
@@ -484,10 +485,10 @@ def test_sign_in_sets_a_signed_random_device_cookie_with_strict_flags(browser):
     assert PASSWORD not in header
 
 
-def test_production_marks_the_device_cookie_secure(browser, monkeypatch):
-    from app.routes import auth as auth_route
-    monkeypatch.setattr(auth_route, "settings", dataclasses.replace(settings, medibytes_env="production"))
-    header = next(h for h in sign_in(browser(), SENIOR).headers.get_list("set-cookie") if h.startswith(auth.DEVICE_COOKIE))
+def test_production_marks_the_device_cookie_secure(tmp_path):
+    from .test_phase1_auth_hardening import production_check  # names and flags are fixed at start-up: a real process
+
+    header = next(h for h in production_check(tmp_path)["set_cookie"] if h.startswith("__Secure-mb_device="))
     assert "secure" in {part.strip().lower() for part in header.split(";")}
 
 
@@ -911,6 +912,7 @@ def test_cleanup_deletes_only_sessions_that_ended_over_a_week_ago(browser):
 
 def test_reset_workspace_keeps_everyone_signed_in(browser):
     admin, nurse = signed_in(browser, ADMIN), signed_in(browser, NURSE)
+    assert admin.post("/api/auth/reauth", json={"password": PASSWORD}, headers=CSRF).status_code == 200  # Phase 2 high-risk action
     assert admin.post("/api/demo/reset?mode=rehearsal", headers=CSRF).status_code == 200
     assert admin.get("/api/auth/me").status_code == 200
     assert nurse.get("/api/auth/me").json()["user"]["id"] == NURSE
@@ -919,7 +921,7 @@ def test_reset_workspace_keeps_everyone_signed_in(browser):
 
 def test_all_four_roles_keep_their_permissions_through_a_session_row(browser):
     # Today's PERMISSIONS table, pinned: a session must never widen or narrow what a role may do.
-    expected = {ADMIN: 10, SENIOR: 27, JUNIOR: 17, NURSE: 7}
+    expected = {ADMIN: 11, SENIOR: 27, JUNIOR: 17, NURSE: 7}  # Admin gained manage_accounts (Phase 2)
     for user_id, count in expected.items():
         page = signed_in(browser, user_id)
         me = page.get("/api/auth/me").json()

@@ -114,6 +114,18 @@ def load_database_users() -> None:
     TASK_ASSIGNEES.clear()
     TASK_ASSIGNEES.update({user.role: user for user in loaded if user.role in TASK_ROLES})
 
+
+def refresh_if_changed(row) -> None:
+    """Clinical mode: reload this worker's copy of the directory when an active person in it has a users row that
+    disagrees with it (a role or name changed since start-up, by another worker or the operator). Someone not in the
+    copy is not added back here: who is in the directory still changes only at start-up, as before Phase 3. Other
+    modes use the list in code."""
+    if not settings.clinical_pg_schema or not row.is_active or not row.is_person:
+        return
+    known = DIRECTORY.get(row.id)
+    if known is not None and (known.role != row.role or known.name != row.display_name):
+        load_database_users()
+
 # action -> roles allowed. Admin (role id "doctor") runs the hospital: registration, billing, audit and
 # the dashboard. Clinical work belongs to the clinical roles; Admin keeps read-only patient pages.
 ADMIN, SENIOR, JUNIOR, NURSE = "doctor", "senior_doctor", "junior_doctor", "nurse"
@@ -125,6 +137,7 @@ PERMISSIONS: dict[str, set[str]] = {
     "buy_credits": {ADMIN},
     "view_audit": {ADMIN},
     "reset_workspace": {ADMIN},
+    "manage_accounts": {ADMIN},  # issue a password reset code, reset someone's authenticator (never one's own)
     "view_dashboard": {ADMIN, SENIOR},
     "view_insights": {ADMIN},  # the Admin tabs: hospital activity, staff workload, MediBytes performance, credits
     "progress_report": {ADMIN, *CLINICAL},
@@ -251,6 +264,12 @@ def require_browsable_patient(request: Request) -> None:
     for patient_id in (current_patient_id(), request.path_params.get("patient_id")):
         if patient_id is not None and not is_browsable(patient_id):
             raise HTTPException(403, f"Patient {patient_id} is not available in this view")
+    # Only a patient the request names (never the default patient), and not the break-glass and review routes.
+    patient_id = request.path_params.get("patient_id") or request.headers.get("x-patient-id")
+    if patient_id and not request.url.path.startswith("/api/care-team/"):
+        from . import care_team
+
+        care_team.observe(patient_id)  # CARE_TEAM_MODE=log only: records, never refuses
 
 
 def system_secret_ok(request: Request) -> bool:

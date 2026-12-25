@@ -125,7 +125,8 @@ if settings.database_url.startswith("postgresql+psycopg://"):
         pool_timeout=30,
     )
 
-engine = create_engine(settings.database_url, **_engine_options)
+# hide_parameters: a database error logged with its query never carries the values (names, notes) it was given.
+engine = create_engine(settings.database_url, hide_parameters=True, **_engine_options)
 SessionLocal = sessionmaker(
     bind=engine, class_=TenantSession, autoflush=False, autocommit=False, expire_on_commit=False
 )
@@ -349,12 +350,12 @@ def _check_database_security() -> None:
     """The login the app runs as must be unable to bypass row-level security, and every tenant table must
     be secured; in production it must also be unable to DELETE. In production a failure stops the start;
     elsewhere (tests run as the superuser, demo databases need DELETE) it is logged."""
-    from .db_roles import audit_problems, delete_problems, rls_problems, role_problems
+    from .db_roles import audit_problems, delete_problems, grant_problems, rls_problems, role_problems
 
     with engine.connect() as connection:
         problems = role_problems(connection) + rls_problems(connection) + audit_problems(connection)
         if settings.medibytes_env == "production":
-            problems += delete_problems(connection)
+            problems += delete_problems(connection) + grant_problems(connection)
     if not problems:
         return
     if settings.medibytes_env == "production":

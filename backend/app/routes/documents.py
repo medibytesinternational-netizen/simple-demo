@@ -23,6 +23,7 @@ from ..models import (
 from ..services.lab_values import lab_flag
 from ..services.note_document import GENERATED_KIND
 from ..services.ocr import DOC_TYPES, new_document, run_ocr, sample_svg
+from ..services.row_lock import lock_row
 from ..services.rules import evaluate_rules
 from ..services.timeline import (
     add_audit,
@@ -109,7 +110,8 @@ def document_upload(
         raise HTTPException(400, "File too large (max 12 MB)")
     # PDF, JPEG, PNG or WEBP by name and by content; the stored type is the one read from the bytes.
     mime = uploads.document_type(file.filename, contents)
-    credits.charge(db, CREDIT_OPERATION[doc_type], feature="F8")
+    # Checked now, charged after the outside call: the balance row is never held locked during it (as in F9).
+    credits.ensure_enough(db, CREDIT_OPERATION[doc_type])
     safe = re.sub(r"[^A-Za-z0-9_.-]", "_", file.filename or "upload.png")
     key = file_store.put(db, f"{uuid.uuid4().hex[:10]}_{safe}", contents, mime)
     document = new_document(
@@ -123,6 +125,7 @@ def document_upload(
         doc_type=doc_type,
     )
     run_ocr(db, document)
+    credits.charge(db, CREDIT_OPERATION[doc_type], feature="F8")
     # Persist the document, the OCR audit entry and the credit charge first. If the auto-commit below
     # fails, this is the state the document is left in (reviewed, nothing on the timeline).
     db.commit()
@@ -282,6 +285,7 @@ def _commit_document(db: Session, document: Document, actor: str, *, auto: bool 
     ``auto`` is the upload handler saving a clean lab report: the author and audit actor are the
     system, not a person, and a single ``document_auto_committed`` entry replaces ``document_confirmed``.
     """
+    lock_row(db, document)  # a double-click or retry waits here, then sees "confirmed" and gets the 409
     if document.ocr_status == "confirmed":
         raise HTTPException(409, "This document is already on the timeline")
     fields = (document.extracted or {}).get("fields", [])

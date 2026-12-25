@@ -14,4 +14,6 @@ alembic==1.20.1
 argon2-cffi==25.1.0
 itsdangerous==2.2.0
 cryptography==51.0.1
+# Passkeys (Phase 3 D): py_webauthn by Duo Security, BSD-3-Clause. Pulls in cbor2, pyasn1, pyasn1-modules, pyOpenSSL.
+webauthn==3.1.0
 boto3==1.45.1

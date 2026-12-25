@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from ..errors import UserFacingError
@@ -72,6 +72,7 @@ class AdministrationRequest(BaseModel):
     status: Literal["given", "held", "refused"]
     given_at: str | None = None
     note: str | None = None
+    request_id: str | None = Field(default=None, max_length=64)  # one per dose form: a repeat is the same dose
 
 
 @router.get("/medications")
@@ -92,12 +93,14 @@ def medication_reconciliation(encounter_id: str | None = None, db: Session = Dep
 @router.post("/medications/reconciliation/generate", dependencies=[Depends(require("reconcile"))])
 def generate_reconciliation(encounter_id: str | None = None, db: Session = Depends(get_db)):
     patient, encounter, state = _state(db, encounter_id)
-    credits.charge(db, "medicine_reconciliation", feature="F6")
+    # Checked now, charged after the outside call: the balance row is never held locked during it (as in F9).
+    credits.ensure_enough(db, "medicine_reconciliation")
     recon = medicines.reconciliation_with_decisions(db, patient, encounter, state)
     if not isinstance(recon, dict) or not isinstance(recon.get("discrepancies"), list):
         raise HTTPException(502, "Medication reconciliation results could not be loaded")
     context = build_context(db, patient, encounter, state, "F6", extra={"reconciliation": recon})
     content, llm_call = generate_draft(db, "F6", context)
+    credits.charge(db, "medicine_reconciliation", feature="F6", mode=llm_call.mode, llm_call_id=llm_call.id)
     draft = create_draft(db, feature="F6", patient=patient, encounter=encounter, content=content, llm_call=llm_call)
     db.commit()
     return {"draft": draft_to_dict(draft), "reconciliation": recon, "llm": {"mode": llm_call.mode}}
@@ -177,7 +180,7 @@ def give_medicine(event_id: str, body: AdministrationRequest, db: Session = Depe
     """A nurse records a dose as given, held or refused against the current active order."""
     try:
         event = medicines.record_administration(
-            db, event_id, status=body.status, given_at=body.given_at, note=body.note
+            db, event_id, status=body.status, given_at=body.given_at, note=body.note, request_id=body.request_id
         )
     except LookupError:
         raise HTTPException(404, "Medicine order not found")

@@ -6,7 +6,6 @@ import re
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -15,12 +14,12 @@ from ..db import get_db, utcnow
 from ..models import Encounter, Patient
 from ..config import settings
 from ..repositories.intake_captures import IntakeCaptureRepository
-from ..services import credits, intake, uploads
+from ..services import auth, credits, intake, uploads
 from ..services.context import create_transcript_event
 from ..services.drafts import create_draft
 from ..services.ocr import new_document, run_ocr
 from ..services import identity
-from ..services.identity import DIRECTORY, PERMISSIONS, acting_name, acting_user, require
+from ..services.identity import DIRECTORY, PERMISSIONS, acting_name, acting_user, can, require
 from ..services.timeline import add_audit, add_event, new_id
 from ..services.medibytes_note import format_note_sections, note_segments
 from ..services.report_templates import generate_report_template
@@ -209,13 +208,15 @@ def intake_document(file: UploadFile = File(...), doc_type: str = Form("auto"), 
     # PDF, JPEG, PNG or WEBP by name and by content; the browser's declared type is not trusted.
     mime = uploads.document_type(file.filename, contents)
     is_image = mime.startswith("image/")
-    credits.charge(db, "report_reading", feature="F8", mode=settings.effective_llm_mode)
+    # Checked now, charged after the outside call: the balance row is never held locked during it (as in F9).
+    credits.ensure_enough(db, "report_reading")
     meta = intake.create(db, "document", file.filename or "document", mime, contents, doc_type=doc_type)
     text = intake.document_text(contents, mime, file.filename or "")
     if doc_type == "auto":
         # No type is asked for: a page of medicines is a prescription, anything else a discharge summary.
         doc_type = meta["doc_type"] = intake.guess_doc_type(text, file.filename or "")
     fields, method = intake.extract("document", text, (contents, mime) if is_image else None, db)
+    credits.charge(db, "report_reading", feature="F8", mode=settings.effective_llm_mode)
     from ..services.ocr import parse_report
 
     values = parse_report(doc_type, [text] if text else [], utcnow().date().isoformat()).get("fields", []) if text else []
@@ -231,7 +232,7 @@ def intake_document(file: UploadFile = File(...), doc_type: str = Form("auto"), 
 
 
 @router.post("/intake/audio", dependencies=[Depends(require("register_patient"))])
-async def intake_audio(file: UploadFile = File(...), consent: bool = Form(False), db: Session = Depends(get_db)):
+def intake_audio(file: UploadFile = File(...), consent: bool = Form(False), db: Session = Depends(get_db)):
     """The consultation recording, taken with consent before registration. It pre-fills the form now
     and becomes the OPD draft once the patient is registered."""
     from .notes import _looks_like_audio
@@ -240,7 +241,7 @@ async def intake_audio(file: UploadFile = File(...), consent: bool = Form(False)
         raise HTTPException(403, "Record the patient's consent before capturing audio")
     if not _looks_like_audio(file.filename, file.content_type):
         raise HTTPException(415, "That file is not audio. Upload wav, flac, mp3, m4a, ogg or webm.")
-    contents = await file.read(INTAKE_AUDIO_BYTES + 1)
+    contents = file.file.read(INTAKE_AUDIO_BYTES + 1)  # plain def: encryption and storage run in a worker thread
     if len(contents) > INTAKE_AUDIO_BYTES:
         raise HTTPException(413, "Audio too large (max 25 MB)")
     if not contents:
@@ -259,7 +260,7 @@ async def intake_audio(file: UploadFile = File(...), consent: bool = Form(False)
     # Keep the recording even if the upload below rolls the session back (for example, no credits left).
     db.commit()
     try:
-        job = await submit_transcription(
+        job = submit_transcription(
             db,
             audio_id=audio_id,
             patient_id=None if clinical else f"intake:{meta['id']}",
@@ -285,24 +286,24 @@ async def intake_audio(file: UploadFile = File(...), consent: bool = Form(False)
 
 
 @router.get("/intake/{intake_id}", dependencies=[Depends(require("register_patient"))])
-async def intake_status(intake_id: str, db: Session = Depends(get_db)):
+def intake_status(intake_id: str, db: Session = Depends(get_db)):
     try:
         meta = intake.load(db, intake_id)
     except KeyError:
         raise HTTPException(404, "Intake not found") from None
     if meta["kind"] == "audio" and meta["status"] == "running":
         job = get_intake_job(db, intake_id)
-        await refresh_transcription_status(db, job)
+        refresh_transcription_status(db, job)
         if job.job_status == "failed":
             meta.update(status="failed", error=job.job_error or "The recording could not be processed")
         elif job.job_status == "succeeded" and job.note_content:
             from ..services.transcription import job_to_dict
             result = job_to_dict(db, job)
             note = result.get("note_content") or {}
-            # The model calls are slow blocking calls: run them off the event loop.
-            content, _ = await run_in_threadpool(generate_report_template, db, "F1", note, result.get("needs_review") or [], "")
+            # The model calls are slow blocking calls; this plain-def route already runs in a worker thread.
+            content, _ = generate_report_template(db, "F1", note, result.get("needs_review") or [], "")
             # Details the patient stated aloud (name, age, allergies) pre-fill the registration form.
-            fields, method = await run_in_threadpool(intake.extract, "audio", job.raw_response or "")
+            fields, method = intake.extract("audio", job.raw_response or "")
             meta.update(
                 status="ready",
                 note_content=note,
@@ -365,10 +366,14 @@ def _attach_intake(db: Session, patient: Patient, encounter: Encounter, intake_i
 
 @router.get("/credits")
 def credit_status(db: Session = Depends(get_db)):
-    return credits.status(db)
+    """Balance for everyone (the header shows it); the ledger names who used which feature, so only the Admin."""
+    status = credits.status(db)
+    if not can("view_insights"):
+        status.pop("ledger")
+    return status
 
 
-@router.post("/credits/packs", dependencies=[Depends(require("buy_credits"))])
+@router.post("/credits/packs", dependencies=[Depends(require("buy_credits")), Depends(auth.require_recent_password)])
 def credit_pack(body: PackRequest, db: Session = Depends(get_db)):
     result = credits.add_pack(db, body.size)
     db.commit()

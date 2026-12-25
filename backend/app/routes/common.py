@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-import re
 from typing import Any, Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from ..errors import UserFacingError
 from ..db import utcnow
 from ..models import (
     AuditEntry,
@@ -17,12 +15,9 @@ from ..models import (
     InvestigationRequest,
     Referral,
     Task,
-    TimelineEvent,
 )
 from ..services.identity import current_patient_id
 from ..services.timeline import (
-    add_audit,
-    add_event,
     get_encounter,
     get_patient,
     get_state,
@@ -290,80 +285,3 @@ def _audit_dict(entry: AuditEntry) -> dict[str, Any]:
         "meta": entry.meta or {},
         "created_at": entry.created_at.isoformat(),
     }
-
-
-def _document_to_labs(db: Session, document: Document, actor: str) -> list[TimelineEvent]:
-    fields = (document.extracted or {}).get("fields", [])
-    pending = [field for field in fields if float(field.get("confidence", 1)) < 0.8]
-    if pending:
-        raise UserFacingError(
-            "Confirm low-confidence fields before committing: "
-            + ", ".join(str(field.get("name")) for field in pending)
-        )
-    created = []
-    for field in fields:
-        value = field.get("value")
-        flag = "unknown"
-        reference = str(field.get("reference_range", ""))
-        match = re.findall(r"\d+(?:\.\d+)?", reference)
-        try:
-            numeric = float(value)
-            if len(match) >= 2:
-                low, high = float(match[0]), float(match[1])
-                if numeric < low:
-                    flag = "low"
-                elif numeric > high:
-                    flag = "high"
-                else:
-                    flag = "normal"
-        except (TypeError, ValueError):
-            pass
-        event = add_event(
-            db,
-            patient_id=document.patient_id,
-            encounter_id=document.encounter_id,
-            type="lab_result",
-            title=f"{field.get('name')} — {value} {field.get('unit', '')}".strip(),
-            body_text=(
-                f"{field.get('name')}: {value} {field.get('unit', '')} "
-                f"(reference {reference}); confirmed from {document.filename}."
-            ),
-            payload={
-                "name": field.get("name"),
-                "value": value,
-                "unit": field.get("unit", ""),
-                "reference_range": reference,
-                "flag": flag,
-                "review_status": "reviewed",
-                "collected_at": field.get("collected_at", ""),
-                "document_id": document.id,
-                "confidence": 1.0,
-            },
-            source="F8",
-            author_type="human",
-            author_name=actor,
-            document_id=document.id,
-        )
-        created.append(event)
-    document.ocr_status = "confirmed"
-    document.confirmed_by = actor
-    document.confirmed_at = utcnow()
-    add_audit(
-        db,
-        "document_confirmed",
-        "document",
-        document.id,
-        document.patient_id,
-        actor_name=actor,
-        after={"labs_created": [event.id for event in created]},
-    )
-    for event in created:
-        add_audit(
-            db,
-            "timeline_committed",
-            "timeline_event",
-            event.id,
-            document.patient_id,
-            after={"type": event.type, "title": event.title, "source": "F8"},
-        )
-    return created

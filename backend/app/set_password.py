@@ -1,6 +1,8 @@
 """Set a staff member's sign-in password: ``python -m app.set_password u_arjun`` (run from backend/).
 
-The password is read from the terminal without echo, never from the command line or a file.
+The password is read from the terminal without echo, never from the command line or a file. With
+SET_PASSWORD_BOOTSTRAP_ONLY=1 it only sets the first Admin's password while nobody has one (ASVS 6.4.1, 6.4.6):
+everyone else gets a reset code and chooses their own (``python -m app.issue_reset_code``).
 """
 
 from __future__ import annotations
@@ -8,8 +10,24 @@ from __future__ import annotations
 import getpass
 import sys
 
+from sqlalchemy import select
+
+from .config import settings
 from .db import SessionLocal, init_db
-from .services import auth
+from .models import StaffUser
+from .services import auth, identity
+
+BOOTSTRAP_ONLY = ("SET_PASSWORD_BOOTSTRAP_ONLY=1: this command only sets the first Admin's password, while nobody has one. "
+                  "Give the person a reset code instead: python -m app.issue_reset_code <user_id>")
+
+
+def bootstrap_refusal(db, user_id: str) -> str | None:
+    """Why the bootstrap-only rule refuses this, or None. Someone with a password already, or anyone but an Admin."""
+    if not settings.set_password_bootstrap_only:
+        return None
+    person = identity.DIRECTORY.get(user_id)
+    anyone = db.scalars(select(StaffUser.id).where(StaffUser.password_hash.is_not(None), StaffUser.is_person.is_(True))).first()
+    return BOOTSTRAP_ONLY if anyone is not None or person is None or person.role != "doctor" else None
 
 
 def main(argv: list[str]) -> int:
@@ -17,7 +35,12 @@ def main(argv: list[str]) -> int:
         print("Usage: python -m app.set_password <user_id>", file=sys.stderr)
         return 2
     init_db()
-    password = getpass.getpass("New password: ")
+    with SessionLocal() as db:
+        refusal = bootstrap_refusal(db, argv[0])
+    if refusal:
+        print(f"{refusal}; nothing was changed.", file=sys.stderr)
+        return 1
+    password = getpass.getpass(f"New password (at least {auth.MIN_PASSWORD_LENGTH} characters): ")
     if password != getpass.getpass("Repeat it: "):
         print("The two passwords differ; nothing was changed.", file=sys.stderr)
         return 1

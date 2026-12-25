@@ -26,6 +26,7 @@ EXPECTED = {
     "buy_credits": {A},
     "view_audit": {A},
     "reset_workspace": {A},
+    "manage_accounts": {A},
     "view_dashboard": {A, S},
     "view_insights": {A},
     "progress_report": {A, S, J, N},
@@ -143,8 +144,10 @@ def _insert_draft(feature: str, content: dict) -> str:
     return draft_id
 
 
-def _steps(client, draft_id: str, staff: str) -> set[str]:
+def _steps(client, draft_id: str, staff: str) -> set[str] | None:
     response = client.get(f"/api/drafts/{draft_id}", headers=user(staff))
+    if response.status_code == 404:
+        return None  # not even readable (billing drafts for anyone but the Admin)
     assert response.status_code == 200, response.text
     return set(response.json()["allowed_steps"])
 
@@ -156,9 +159,9 @@ def _steps(client, draft_id: str, staff: str) -> set[str]:
         ("F2", {}, {A: set(), S: {"edit", "approve", "reject"}, J: {"edit"}, N: set()}),
         # Discharge: signing needs sign_discharge (senior); junior drafts and edits.
         ("F9", {}, {A: set(), S: {"edit", "approve", "reject"}, J: {"edit"}, N: set()}),
-        # Billing drafts are Admin's only.
-        ("F12", {}, {A: {"edit", "approve", "reject"}, S: set(), J: set(), N: set()}),
-        ("F13", {}, {A: {"edit", "approve", "reject"}, S: set(), J: set(), N: set()}),
+        # Billing drafts are Admin's only: the clinical roles cannot even read them (404, like an unknown id).
+        ("F12", {}, {A: {"edit", "approve", "reject"}, S: None, J: None, N: None}),
+        ("F13", {}, {A: {"edit", "approve", "reject"}, S: None, J: None, N: None}),
         # A doctor's progress row: the junior writes it, the senior approves it.
         ("F4", {"format": "progress_v2", "role": "doctor"}, {A: set(), S: {"edit", "approve", "reject"}, J: {"edit"}, N: set()}),
         # The nurse table: the nurse writes and signs it; the senior keeps clinical approval rights.

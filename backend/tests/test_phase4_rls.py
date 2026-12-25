@@ -424,11 +424,11 @@ def test_the_tenants_migration_steps_down_and_up_and_the_app_starts_on_it(rls, t
                         conn.execute(text("SELECT count(*) FROM pg_policy WHERE polrelid = 'tenants'::regclass")).scalar_one())
 
         alembic("upgrade", "head")
-        assert state() == ("0012_stored_files_objects", (True, True), 1)
-        alembic("downgrade", "0009_user_sessions")  # steps back over 0012 (Phase 7), 0011 (Phase 5) and 0010
+        assert state() == ("0019_user_notices", (True, True), 1)
+        alembic("downgrade", "0009_user_sessions")  # steps back over 0016 (passkeys), 0015 (sessions, Phase 3), 0014 (auth Phase 2), 0013 (recent patients), 0012 (Phase 7), 0011 (Phase 5) and 0010
         assert state() == ("0009_user_sessions", (False, False), 0)
         alembic("upgrade", "head")
-        assert state() == ("0012_stored_files_objects", (True, True), 1)
+        assert state() == ("0019_user_notices", (True, True), 1)
     finally:
         with rls.admin.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
             conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))

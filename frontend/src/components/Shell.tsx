@@ -6,15 +6,18 @@ import { useCan } from "../session";
 import type { AppState, Credits, Meta } from "../types";
 import { EvidenceDrawer } from "./Evidence";
 import { Modal } from "./Modal";
+import { AccountDialog, ReauthPrompt, SecurityNotices } from "./AccountSecurity";
 import { Launchpad } from "./Launchpad";
 import { NotForRole, PatientBar, Sidebar, TopBar } from "./Chrome";
 import { Toaster } from "./Toaster";
 import { ShortcutHelp, useShortcuts } from "./shortcuts";
 import { rememberPatient } from "./recents";
+import { RECENTS_QUERY_KEY } from "./useRecents";
 import { Tour, tourSeen } from "./Tour";
-import { findActive, isPatientRoute } from "./modules";
+import { ALL_ITEMS, findActive, isPatientRoute } from "./modules";
 import { ROLES, STAFF, canSee, previewStaff, type AppRole } from "./roles";
 import { DEMO_MODE, PREVIEW_LABEL } from "../demo/config";
+import { NotFoundPage } from "../pages/NotFound";
 
 // This file stays ASCII-only: a backend test reads it with the platform default encoding.
 const SEP = String.fromCharCode(183);
@@ -41,6 +44,7 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
   const location = useLocation();
   const tab = new URLSearchParams(location.search).get("tab");
   const [resetOpen, setResetOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -130,8 +134,17 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
   // Admin's Billing without a chosen patient is the hospital overview: no patient bar.
   const billingOverview = role === "admin" && location.pathname === "/revenue" && !new URLSearchParams(location.search).get("patient");
   const inPatient = isPatientRoute(location.pathname) && !billingOverview;
-  // UX-01: the patient on screen goes into this session's recent list (the ID only).
-  useEffect(() => { if (inPatient && patientId) rememberPatient(patientId); }, [inPatient, patientId]);
+  // UX-01: the patient on screen (as the server's /meta names it) goes to the top of this person's recent list.
+  // The server keeps the list per signed-in person and refuses a patient they may not open; the offline preview
+  // has no server and keeps it in this tab.
+  useEffect(() => {
+    if (!inPatient || !patientId) return;
+    if (DEMO_MODE) rememberPatient(patientId);
+    else void post(`/recent-patients/${encodeURIComponent(patientId)}`).then(() => queryClient.invalidateQueries({ queryKey: RECENTS_QUERY_KEY }), () => undefined);
+  }, [inPatient, patientId, queryClient]);
+  // A known page with a ?tab= it does not have is a 404, never the page's default tab (fail closed). A real page or
+  // tab this role may not open is not a 404: it gets the "Not available" panel below.
+  const unknownTab = !active && ALL_ITEMS.some((item) => item.to.split("?")[0] === location.pathname);
   const allowed = !active || canSee(role, active.id);
   const me = DEMO_MODE ? previewStaff(session.user()) : session.signedIn();
   const userId = me?.id ?? "";
@@ -146,6 +159,8 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
       return !v;
     });
   };
+
+  if (unknownTab) return <NotFoundPage />;
 
   return (
     <div className="app hx-app">
@@ -173,6 +188,7 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
           void demoSignIn(key).then(() => { queryClient.clear(); window.location.assign("/"); }, () => { window.location.assign("/"); });
         }}
         onSignOut={() => { void signOut().then(() => navigate("/")); }}
+        onAccount={DEMO_MODE ? undefined : () => setAccountOpen(true)}
       />
 
       <div className={`hx-body${collapsed ? " nav-collapsed" : ""}`}>
@@ -203,6 +219,7 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
 
           <main className="content-scroll" id="main-content" tabIndex={-1}>
             <div className="content">
+              {DEMO_MODE ? null : <SecurityNotices />}
               {allowed ? <Outlet /> : <NotForRole role={role} page={active!.label} />}
             </div>
           </main>
@@ -215,6 +232,8 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
       {searchOpen ? <Launchpad role={role} counts={counts} onClose={() => setSearchOpen(false)} /> : null}
       <EvidenceDrawer />
 
+      {DEMO_MODE ? null : <ReauthPrompt />}
+      {accountOpen ? <AccountDialog onClose={() => setAccountOpen(false)} /> : null}
       {resetOpen ? (
         <Modal
           title="Workspace"

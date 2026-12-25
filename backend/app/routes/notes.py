@@ -5,7 +5,6 @@ import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from sqlalchemy import select
-from starlette.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from ..db import get_db
@@ -63,7 +62,7 @@ def _looks_like_audio(filename: str | None, content_type: str | None) -> bool:
 # Notes (F1, F2, F3, F4)
 # --------------------------------------------------------------------------
 @router.post("/notes/transcribe", dependencies=[Depends(require("transcribe_voice"))])
-async def transcribe_consultation(
+def transcribe_consultation(  # plain def: its database, storage and crypto work runs in a worker thread
     file: UploadFile = File(...),
     feature: str = Form("F1"),
     role: str = Form(""),
@@ -104,14 +103,14 @@ async def transcribe_consultation(
         raise HTTPException(422, f"Voice is not available for {feature}")
     if not _looks_like_audio(file.filename, file.content_type):
         raise HTTPException(415, "Unsupported audio type. Upload wav, flac, mp3, m4a, ogg or webm.")
-    contents = await file.read(MAX_AUDIO_BYTES + 1)
+    contents = file.file.read(MAX_AUDIO_BYTES + 1)
     if len(contents) > MAX_AUDIO_BYTES:
         raise HTTPException(413, "Audio too large (max 25 MB)")
     if not contents:
         raise HTTPException(400, "The audio file is empty")
     uploads.require_audio_content(contents)
 
-    return await submit_transcription(
+    return submit_transcription(
         db,
         audio_id=audio_id or str(uuid.uuid4()),
         patient_id=patient.id,
@@ -134,24 +133,24 @@ def consultation_transcriptions(
 
 
 @router.get("/notes/transcriptions/{audio_id}", dependencies=[Depends(require("transcribe_voice"))])
-async def consultation_transcription_status(
+def consultation_transcription_status(
     audio_id: str,
     encounter_id: str | None = Query(default=None),
     db: Session = Depends(get_db),
 ):
     patient, encounter = _patient_encounter(db, encounter_id)
     job = get_job(db, audio_id, patient, encounter)
-    status_error = await refresh_transcription_status(db, job)
+    status_error = refresh_transcription_status(db, job)
     result = job_to_dict(db, job, status_check_error=status_error)
     result["can_retry_upload"] = job.job_status == "failed" and not job.transcript_event_id
-    draft = await run_in_threadpool(create_report_draft, db, job)  # may call the live model
+    draft = create_report_draft(db, job)  # may call the live model: this plain-def route is in a worker thread
     if draft:
         result["draft"] = draft_to_dict(draft)
     return result
 
 
 @router.get("/notes/transcribe/{audio_id}", dependencies=[Depends(require("transcribe_voice"))])
-async def legacy_transcription_status(
+def legacy_transcription_status(
     audio_id: str,
     encounter_id: str | None = Query(default=None),
     db: Session = Depends(get_db),
@@ -159,8 +158,8 @@ async def legacy_transcription_status(
     """Compatibility poll route; new clients use /notes/transcriptions/{audio_id}."""
     patient, encounter = _patient_encounter(db, encounter_id)
     job = get_job(db, audio_id, patient, encounter)
-    status_error = await refresh_transcription_status(db, job)
-    draft = await run_in_threadpool(create_report_draft, db, job)  # may call the live model
+    status_error = refresh_transcription_status(db, job)
+    draft = create_report_draft(db, job)  # may call the live model: this plain-def route is in a worker thread
     result = {"status": job.job_status, "error": job.job_error, "status_check_error": status_error}
     if draft:
         result["draft"] = draft_to_dict(draft)

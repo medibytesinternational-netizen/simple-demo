@@ -19,9 +19,9 @@ from .api import router
 from .routes import MODULE_ROUTERS
 from .errors import UserFacingError
 from .request_limits import BodyLimitMiddleware
-from .security_headers import security_headers
+from .security_headers import API_CACHE_CONTROL, security_headers
 from . import local_demo
-from .config import settings, startup_problems
+from .config import security_notices, settings, startup_problems
 from .db import SessionLocal, init_db
 from .seed import ensure_seed, latest_recorded_time
 from .services import auth, identity
@@ -89,9 +89,10 @@ async def identity_middleware(request: Request, call_next):
     """
     patient_id = request.headers.get("x-patient-id")
     system_id = request.headers.get(identity.SYSTEM_ACTOR_HEADER)
-    user_id = await run_in_threadpool(_session_user, request.session) if request.session else None
+    active = request.headers.get(BACKGROUND_HEADER) != "1"
+    user_id = await run_in_threadpool(_session_user, request.session, active) if request.session else None
     signed_in = user_id is not None
-    if request.session and not signed_in:
+    if "sid" in request.session and not signed_in:
         request.session.clear()  # unknown, expired, revoked or for another hospital: the cookie is removed
     if signed_in and user_id not in identity.DIRECTORY:
         request.session.clear()  # deactivated or removed since sign-in
@@ -123,9 +124,15 @@ async def identity_middleware(request: Request, call_next):
     return response
 
 
-def _session_user(session: dict) -> str | None:
+def _session_user(session: dict, active: bool) -> str | None:
     with SessionLocal() as db:
-        return auth.session_user_id(db, session)
+        return auth.session_user_id(db, session, active)
+
+
+# Sent by the app's own pages on a request made while nobody has used the page for a minute (a background refresh).
+# Such a request is checked like any other but does not keep the session from going idle. It can only withhold
+# activity, never add it, so trusting the browser's word here cannot extend a session.
+BACKGROUND_HEADER = "X-MediBytes-Background"
 
 
 CSRF_HEADER = "X-Requested-With"
@@ -137,7 +144,11 @@ def _csrf_ok(request: Request) -> bool:
     return request.method in SAFE_METHODS or request.headers.get(CSRF_HEADER) == CSRF_VALUE
 
 
-PUBLIC_API_PATHS = {"/api/health", "/api/auth/login", "/api/auth/logout", "/api/auth/demo"}
+# /auth/login/mfa finishes a sign-in whose password was right (the pending step is in the signed cookie, see
+# routes/auth.py), as do the two /auth/login/passkey steps (Phase 3 D); /auth/reset sets a password with an
+# Admin-issued code. None has a signed-in user yet.
+PUBLIC_API_PATHS = {"/api/health", "/api/auth/login", "/api/auth/login/mfa", "/api/auth/logout", "/api/auth/demo",
+                    "/api/auth/reset", "/api/auth/login/passkey/options", "/api/auth/login/passkey"}
 
 
 def _needs_actor(request: Request) -> bool:
@@ -171,6 +182,8 @@ def _is_system_route(request: Request) -> bool:
 _problems = startup_problems(settings, under_pytest="pytest" in sys.modules)
 if _problems:
     raise RuntimeError("Refusing to start:\n- " + "\n- ".join(_problems))
+for _notice in security_notices(settings):
+    logging.getLogger("medibytes.startup").warning(_notice)
 if settings.outside_ai_notice():
     logging.getLogger("medibytes.startup").warning(settings.outside_ai_notice())
 if settings.local_demo_login:  # said once at start-up, so nobody wonders why the one-click sign-in is (not) there
@@ -183,10 +196,11 @@ if settings.local_demo_login:  # said once at start-up, so nobody wonders why th
 app.add_middleware(
     SessionMiddleware,
     secret_key=auth.SIGNING_KEY,
-    session_cookie="mb_session",
+    session_cookie=auth.SESSION_COOKIE,
+    path="/",  # required by the __Host- prefix in production; no domain is ever set
     max_age=settings.session_max_age_seconds,
     same_site="strict",
-    https_only=settings.medibytes_env == "production",
+    https_only=auth.SECURE_COOKIES,
 )
 
 
@@ -202,6 +216,10 @@ async def security_headers_middleware(request: Request, call_next):
     response = await call_next(request)
     for name, value in _SECURITY_HEADERS.items():
         response.headers[name] = value
+    if request.url.path.startswith("/api/"):
+        # Every API answer may hold patient data: never kept in the browser or a proxy cache. The app's own files
+        # (outside /api/) keep normal caching.
+        response.headers["Cache-Control"] = API_CACHE_CONTROL
     return response
 
 

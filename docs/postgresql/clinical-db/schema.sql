@@ -1090,7 +1090,8 @@ CREATE INDEX ix_outbound_due ON outbound_messages (tenant_id, status, next_attem
 -- One row per signed-in browser. The cookie carries a random 256-bit id; only its SHA-256 is stored.
 -- Logout, a password change or deactivating the user revokes the row, so a copied cookie stops working.
 -- No IP address or user agent is kept. Runtime only: never seeded. Same table as
--- alembic/sql/0009_user_sessions.sql.
+-- alembic/sql/0009_user_sessions.sql, with 0014's reauth_at and 'mfa_reset' reason, 0015's role and auth_method,
+-- and 0016's passkey sign-in method and 'passkey_removed' reason.
 CREATE TABLE user_sessions (
   tenant_id      varchar(32) NOT NULL REFERENCES tenants (id),
   id_hash        bytea       NOT NULL CHECK (octet_length(id_hash) = 32),
@@ -1099,13 +1100,229 @@ CREATE TABLE user_sessions (
   last_seen_at   timestamptz NOT NULL DEFAULT now(),
   expires_at     timestamptz NOT NULL,
   revoked_at     timestamptz,
-  revoked_reason text        CHECK (revoked_reason IN ('logout', 'password_change', 'deactivated')),
+  revoked_reason text        CONSTRAINT user_sessions_revoked_reason_check
+                             CHECK (revoked_reason IN ('logout', 'password_change', 'deactivated', 'mfa_reset',
+                                                       'role_change', 'signed_out_elsewhere', 'passkey_removed')),
+  reauth_at      timestamptz,            -- password re-entered: high-risk Admin actions open for 5 minutes (0014)
+  role           varchar(32) CONSTRAINT user_sessions_role_check
+                             CHECK (role IN ('doctor', 'senior_doctor', 'junior_doctor', 'nurse')),  -- granted at sign-in (0015)
+  auth_method    text        CONSTRAINT user_sessions_auth_method_check
+                             CHECK (auth_method IN ('password', 'password_totp', 'password_backup_code',
+                                                    'password_passkey', 'local_demo')),  -- 0015, 0016
   PRIMARY KEY (tenant_id, id_hash),
   FOREIGN KEY (tenant_id, user_id) REFERENCES users (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
   CHECK (expires_at > created_at),
   CHECK ((revoked_at IS NULL) = (revoked_reason IS NULL))
 );
 CREATE INDEX ix_user_sessions_user ON user_sessions (tenant_id, user_id) WHERE revoked_at IS NULL;
+
+-- ─────────────────────────────────────────────────────────────── recently viewed patients
+-- One row per staff member and patient they opened; viewed_at moves forward on each view. IDs and a time
+-- only. Never trimmed (the production login has no DELETE): the app reads the newest 20. Runtime only:
+-- never seeded. Same table as alembic/sql/0013_recent_patients.sql.
+CREATE TABLE recent_patients (
+  tenant_id  varchar(32) NOT NULL REFERENCES tenants (id),
+  user_id    varchar(64) NOT NULL,
+  patient_id varchar(64) NOT NULL,
+  viewed_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, user_id, patient_id),
+  FOREIGN KEY (tenant_id, user_id) REFERENCES users (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, patient_id) REFERENCES patients (tenant_id, id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX ix_recent_patients_user ON recent_patients (tenant_id, user_id, viewed_at DESC);
+
+-- ─────────────────────────────────────────────────────────────── authentication, Phase 2
+-- Runtime only: never seeded. Same tables as alembic/sql/0014_auth_phase2.sql. No secret in the clear: the
+-- seed is AES-256-GCM ciphertext, codes are SHA-256 hashes, throttle keys are keyed hashes of the name.
+-- One authenticator app per person. A reset clears the seed and keeps the row.
+CREATE TABLE mfa_factors (
+  tenant_id    varchar(32) NOT NULL REFERENCES tenants (id),
+  user_id      varchar(64) NOT NULL,
+  secret_enc   bytea,
+  key_id       varchar(32),
+  last_step    bigint,                 -- the last 30-second step accepted: a code is never accepted twice
+  confirmed_at timestamptz,
+  PRIMARY KEY (tenant_id, user_id),
+  FOREIGN KEY (tenant_id, user_id) REFERENCES users (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
+  CHECK ((secret_enc IS NULL) = (key_id IS NULL)),
+  CHECK (confirmed_at IS NULL OR secret_enc IS NOT NULL)
+);
+
+-- Ten single-use codes per person, SHA-256 of 80 random bits each; used_at also marks codes replaced by new ones.
+CREATE TABLE mfa_backup_codes (
+  tenant_id  varchar(32) NOT NULL REFERENCES tenants (id),
+  code_hash  bytea       NOT NULL CHECK (octet_length(code_hash) = 32),
+  user_id    varchar(64) NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  used_at    timestamptz,
+  PRIMARY KEY (tenant_id, code_hash),
+  FOREIGN KEY (tenant_id, user_id) REFERENCES users (tenant_id, id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX ix_mfa_backup_codes_user ON mfa_backup_codes (tenant_id, user_id) WHERE used_at IS NULL;
+
+-- A one-time code an Admin hands over in person: SHA-256 of 32 random bytes, 15 minutes, single use.
+CREATE TABLE password_reset_codes (
+  tenant_id  varchar(32) NOT NULL REFERENCES tenants (id),
+  code_hash  bytea       NOT NULL CHECK (octet_length(code_hash) = 32),
+  user_id    varchar(64) NOT NULL,
+  issued_by  varchar(64) NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz NOT NULL,
+  used_at    timestamptz,
+  PRIMARY KEY (tenant_id, code_hash),
+  FOREIGN KEY (tenant_id, user_id) REFERENCES users (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
+  CHECK (expires_at > created_at)
+);
+CREATE INDEX ix_password_reset_codes_user ON password_reset_codes (tenant_id, user_id) WHERE used_at IS NULL;
+
+-- Sign-in failure counters shared by every worker (services/login_limits.py). Times are Unix seconds.
+CREATE TABLE login_throttle (
+  tenant_id    varchar(32)      NOT NULL REFERENCES tenants (id),
+  kind         varchar(8)       NOT NULL CHECK (kind IN ('account', 'device')),
+  key_hash     bytea            NOT NULL CHECK (octet_length(key_hash) = 32),
+  failures     integer          NOT NULL DEFAULT 0 CHECK (failures >= 0),
+  last_failure double precision NOT NULL DEFAULT 0,
+  locked_until double precision NOT NULL DEFAULT 0,
+  PRIMARY KEY (tenant_id, kind, key_hash)
+);
+
+-- ─────────────────────────────────────────────────────────────── passkeys, Phase 3 D
+-- Runtime only: never seeded. Same tables as alembic/sql/0016_passkeys.sql. Public keys and counters only.
+-- One row per passkey. status: active; review (blocked: its signature counter went backwards); removed.
+CREATE TABLE passkey_credentials (
+  tenant_id      varchar(32) NOT NULL REFERENCES tenants (id),
+  id             varchar(32) NOT NULL,
+  user_id        varchar(64) NOT NULL,
+  credential_id  bytea       NOT NULL CHECK (octet_length(credential_id) BETWEEN 1 AND 1023),
+  public_key     bytea       NOT NULL CHECK (octet_length(public_key) BETWEEN 1 AND 4096),
+  sign_count     bigint      NOT NULL DEFAULT 0 CHECK (sign_count >= 0),
+  transports     text,
+  attachment     varchar(16) NOT NULL CHECK (attachment IN ('platform', 'cross-platform')),
+  aaguid         varchar(36),
+  name           varchar(64) NOT NULL,
+  status         varchar(8)  NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'review', 'removed')),
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  last_used_at   timestamptz,
+  flagged_at     timestamptz,
+  removed_at     timestamptz,
+  removed_reason varchar(16) CHECK (removed_reason IN ('user', 'mfa_reset', 'policy')),
+  PRIMARY KEY (tenant_id, id),
+  UNIQUE (tenant_id, credential_id),  -- one passkey can never belong to two people
+  FOREIGN KEY (tenant_id, user_id) REFERENCES users (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
+  CHECK ((status = 'removed') = (removed_at IS NOT NULL)),
+  CHECK ((removed_at IS NULL) = (removed_reason IS NULL)),
+  CHECK (status <> 'review' OR flagged_at IS NOT NULL)
+);
+CREATE INDEX ix_passkey_credentials_user ON passkey_credentials (tenant_id, user_id) WHERE status <> 'removed';
+
+-- A challenge: 32 random bytes for one person and one purpose, five minutes, used once (used_at set before verifying).
+CREATE TABLE passkey_challenges (
+  tenant_id  varchar(32) NOT NULL REFERENCES tenants (id),
+  id         varchar(32) NOT NULL,
+  user_id    varchar(64) NOT NULL,
+  purpose    varchar(8)  NOT NULL CHECK (purpose IN ('register', 'sign_in')),
+  challenge  bytea       NOT NULL CHECK (octet_length(challenge) = 32),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz NOT NULL,
+  used_at    timestamptz,
+  PRIMARY KEY (tenant_id, id),
+  FOREIGN KEY (tenant_id, user_id) REFERENCES users (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
+  CHECK (expires_at > created_at)
+);
+CREATE INDEX ix_passkey_challenges_user ON passkey_challenges (tenant_id, user_id) WHERE used_at IS NULL;
+
+-- A recorded exception for passkeys stored in the person's own computer (never a shared ward PC): both approvers by
+-- name, who must differ, and the reason. Set only by the operator command `python -m app.passkey_exception`.
+CREATE TABLE passkey_exceptions (
+  tenant_id           varchar(32)  NOT NULL REFERENCES tenants (id),
+  user_id             varchar(64)  NOT NULL,
+  allowed             boolean      NOT NULL DEFAULT false,
+  it_approver         varchar(128),
+  department_approver varchar(128),
+  reason              text,
+  recorded_at         timestamptz  NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, user_id),
+  FOREIGN KEY (tenant_id, user_id) REFERENCES users (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
+  CHECK (NOT allowed OR (it_approver IS NOT NULL AND department_approver IS NOT NULL AND reason IS NOT NULL
+                         AND lower(it_approver) <> lower(department_approver)))
+);
+
+-- ─────────────────────────────────────────────────────────────── suspicious-login alerts, Phase 4
+-- Runtime only: never seeded. Same table as alembic/sql/0017_security_alerts.sql. Keyed fingerprints and counts only.
+CREATE TABLE security_alert_counters (
+  tenant_id     varchar(32)      NOT NULL REFERENCES tenants (id),
+  rule          varchar(32)      NOT NULL CHECK (rule IN ('sign_in_failed', 'mfa_failed', 'account_failures',
+                                                         'mfa_failures', 'password_spraying')),
+  subject       varchar(64)      NOT NULL,
+  window_start  double precision NOT NULL DEFAULT 0,
+  failures      integer          NOT NULL DEFAULT 0 CHECK (failures >= 0),
+  last_at       double precision NOT NULL DEFAULT 0,
+  last_alert_at double precision NOT NULL DEFAULT 0,
+  PRIMARY KEY (tenant_id, rule, subject)
+);
+CREATE INDEX ix_security_alert_counters_recent ON security_alert_counters (tenant_id, rule, last_at);
+
+-- ─────────────────────────────────────────────────────────────── sign-in security notices (ASVS 6.3.5, 6.3.7)
+-- Runtime only: never seeded. Same table as alembic/sql/0019_user_notices.sql. Shown to the owner only.
+CREATE TABLE user_notices (
+  tenant_id    varchar(32) NOT NULL REFERENCES tenants (id),
+  id           varchar(64) NOT NULL,
+  user_id      varchar(64) NOT NULL,
+  kind         varchar(40) NOT NULL CHECK (kind IN ('password_change', 'password_reset', 'password_reset_code_issued',
+                                                    'mfa_enrolled', 'mfa_backup_codes_replaced', 'mfa_reset',
+                                                    'passkey_registered', 'passkey_removed', 'passkey_blocked_for_review',
+                                                    'failed_sign_ins', 'failed_second_step')),
+  actor        varchar(16) CHECK (actor IN ('self', 'admin', 'operator')),
+  count        integer     NOT NULL DEFAULT 1 CHECK (count >= 1),
+  created_at   timestamptz NOT NULL,
+  last_at      timestamptz NOT NULL,
+  dismissed_at timestamptz,
+  PRIMARY KEY (tenant_id, id),
+  FOREIGN KEY (tenant_id, user_id) REFERENCES users (tenant_id, id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX ix_user_notices_open ON user_notices (tenant_id, user_id, dismissed_at);
+
+-- ─────────────────────────────────────────────────────────────── care-team access, Phase 4 (log only)
+-- Runtime only: never seeded. Same tables as alembic/sql/0018_care_team.sql.
+CREATE TABLE care_team_assignments (
+  tenant_id  varchar(32)  NOT NULL REFERENCES tenants (id),
+  id         varchar(64)  NOT NULL,
+  user_id    varchar(64)  NOT NULL,
+  scope      varchar(16)  NOT NULL CHECK (scope IN ('patient', 'encounter', 'ward')),
+  target     varchar(128) NOT NULL CHECK (length(target) > 0),
+  kind       varchar(16)  NOT NULL DEFAULT 'primary' CHECK (kind IN ('primary', 'cross_cover')),
+  starts_at  timestamptz  NOT NULL,
+  ends_at    timestamptz,
+  granted_by varchar(128) NOT NULL CHECK (length(granted_by) > 0),
+  reason     text,
+  created_at timestamptz  NOT NULL DEFAULT now(),
+  revoked_at timestamptz,
+  PRIMARY KEY (tenant_id, id),
+  FOREIGN KEY (tenant_id, user_id) REFERENCES users (tenant_id, id) DEFERRABLE INITIALLY DEFERRED,
+  CHECK (ends_at IS NULL OR ends_at > starts_at)
+);
+CREATE INDEX ix_care_team_assignments_user ON care_team_assignments (tenant_id, user_id, scope, target);
+CREATE TABLE break_glass_access (
+  tenant_id  varchar(32) NOT NULL REFERENCES tenants (id),
+  id         varchar(64) NOT NULL,
+  user_id    varchar(64) NOT NULL,
+  patient_id varchar(64) NOT NULL,
+  reason     text        NOT NULL CHECK (length(reason) BETWEEN 10 AND 500),
+  started_at timestamptz NOT NULL,
+  expires_at timestamptz NOT NULL CHECK (expires_at > started_at),
+  PRIMARY KEY (tenant_id, id),
+  FOREIGN KEY (tenant_id, user_id) REFERENCES users (tenant_id, id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX ix_break_glass_access_user ON break_glass_access (tenant_id, user_id, patient_id);
+CREATE TABLE care_team_observations (
+  tenant_id  varchar(32) NOT NULL REFERENCES tenants (id),
+  user_id    varchar(64) NOT NULL,
+  patient_id varchar(64) NOT NULL,
+  first_seen timestamptz NOT NULL,
+  last_seen  timestamptz NOT NULL,
+  hits       integer     NOT NULL DEFAULT 1 CHECK (hits > 0),
+  PRIMARY KEY (tenant_id, user_id, patient_id)
+);
 
 -- ─────────────────────────────────────────────────────────────── row-level security
 -- Every table with tenant_id is visible only to the tenant named in the session setting

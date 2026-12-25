@@ -32,6 +32,15 @@ def _positive_int(value: str | None, default: int) -> int:
         return default
 
 
+def _non_negative_int(value: str | None, default: int) -> int:
+    """Like _positive_int, but 0 is kept (it turns a rule off)."""
+    try:
+        parsed = int(value if value not in (None, "") else default)
+        return parsed if parsed >= 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
 def _normalise_url(value: str) -> str:
     """Normalize PostgreSQL URLs to the explicit psycopg 3 SQLAlchemy driver."""
     if value.startswith("postgres://"):
@@ -120,12 +129,78 @@ class Settings:
     # or the repository: whoever holds it can sign a checkpoint, so it belongs with the administrator.
     audit_checkpoint_key: str = os.getenv("AUDIT_CHECKPOINT_KEY", "")
     session_max_age_seconds: int = _positive_int(os.getenv("SESSION_MAX_AGE_SECONDS"), 8 * 60 * 60)
+    # A session with no user activity for this long is ended on the server (services/auth.session_user_id).
+    # Provisional 30 minutes, pending the clinical lead's approval; the absolute limit above still applies.
+    session_idle_seconds: int = _positive_int(os.getenv("SESSION_IDLE_SECONDS"), 30 * 60)
     # Sign-in throttling (services/login_limits.py). A policy choice: defaults pending the lead's approval.
     # Per account from browsers that never signed in as that person, and per trusted browser (device cookie).
     login_max_failures_per_account: int = _positive_int(os.getenv("LOGIN_MAX_FAILURES_PER_ACCOUNT"), 5)
     login_max_failures_per_device: int = _positive_int(os.getenv("LOGIN_MAX_FAILURES_PER_DEVICE"), 5)
     login_cooldown_seconds: int = _positive_int(os.getenv("LOGIN_COOLDOWN_SECONDS"), 60)
     login_max_concurrent_hashes: int = _positive_int(os.getenv("LOGIN_MAX_CONCURRENT_HASHES"), 4)
+    # Suspicious-login alerts (services/security_alerts.py): log only, never block. PROVISIONAL defaults, pending the
+    # lead's approval. A count of 0 turns that rule off.
+    alert_account_failures: int = _non_negative_int(os.getenv("SECURITY_ALERT_ACCOUNT_FAILURES"), 10)
+    alert_account_window_seconds: int = _positive_int(os.getenv("SECURITY_ALERT_ACCOUNT_WINDOW_SECONDS"), 15 * 60)
+    alert_spray_names: int = _non_negative_int(os.getenv("SECURITY_ALERT_SPRAY_ACCOUNTS"), 20)
+    alert_spray_window_seconds: int = _positive_int(os.getenv("SECURITY_ALERT_SPRAY_WINDOW_SECONDS"), 10 * 60)
+    alert_mfa_failures: int = _non_negative_int(os.getenv("SECURITY_ALERT_MFA_FAILURES"), 5)
+    alert_mfa_window_seconds: int = _positive_int(os.getenv("SECURITY_ALERT_MFA_WINDOW_SECONDS"), 10 * 60)
+    # Two-step sign-in with an authenticator app (services/mfa.py). off: nobody is asked. log: anyone who set it up is
+    # asked; staff in MFA_REQUIRED_ROLES without it still sign in and a security event is written. enforce: staff in
+    # those roles must use it, and set it up at their next sign-in. Roll out as Admin ("doctor"), then senior_doctor,
+    # then the rest. The seeds are encrypted with MFA_ENCRYPTION_KEY (base64 of 32 random bytes), kept like
+    # FILE_ENCRYPTION_KEY: environment only, with MFA_ENCRYPTION_PREVIOUS_KEYS="id:base64" for rotation.
+    mfa_mode: str = os.getenv("MFA_MODE", "off").strip().lower()
+    mfa_required_roles: frozenset = frozenset(r.strip() for r in os.getenv("MFA_REQUIRED_ROLES", "").split(",") if r.strip())
+    mfa_encryption_key: str = os.getenv("MFA_ENCRYPTION_KEY", "").strip()
+    mfa_encryption_key_id: str = os.getenv("MFA_ENCRYPTION_KEY_ID", "m1").strip()
+    mfa_encryption_previous_keys: str = os.getenv("MFA_ENCRYPTION_PREVIOUS_KEYS", "").strip()
+    # Pending the lead's decisions; the defaults keep today's behaviour. TOTP_ACCEPT_PREVIOUS_STEP=0 accepts the
+    # current 30-second step only (ASVS 6.5.5). LEGACY_BACKUP_CODES_ACCEPTED=0 refuses backup codes issued before
+    # they were raised to 120 bits (ASVS 6.5.2); their owners make new ones, or an Admin resets their factors.
+    totp_accept_previous_step: bool = _bool(os.getenv("TOTP_ACCEPT_PREVIOUS_STEP", "1"))
+    legacy_backup_codes_accepted: bool = _bool(os.getenv("LEGACY_BACKUP_CODES_ACCEPTED", "1"))
+    # Pending the lead's onboarding decision (ASVS 6.4.1, 6.4.6). SET_PASSWORD_BOOTSTRAP_ONLY=1 limits
+    # `python -m app.set_password` to the first Admin while nobody has a password yet; everyone else is then
+    # onboarded with a reset code (in the app, or `python -m app.issue_reset_code`) and chooses their own password.
+    set_password_bootstrap_only: bool = _bool(os.getenv("SET_PASSWORD_BOOTSTRAP_ONLY", "0"))
+    # ASVS 6.4.4: an authenticator reset records how the person's identity was checked when the Admin (or operator)
+    # gives it; MFA_RESET_REQUIRES_IDENTITY_CHECK=1 refuses a reset without it, once the hospital approves the procedure.
+    mfa_reset_requires_identity_check: bool = _bool(os.getenv("MFA_RESET_REQUIRES_IDENTITY_CHECK", "0"))
+    # In-app sign-in security notices to their owner (services/user_notices.py, ASVS 6.3.5, 6.3.7): off | on. Off until
+    # the hospital approves the events and the wording.
+    user_notices: str = os.getenv("USER_NOTICES", "off").strip().lower()
+    # Known-breached passwords (services/breached_passwords.py): an offline, sorted file of SHA-1 hashes (the Have I
+    # Been Pwned download format); nothing is sent anywhere. log: a match is accepted and a security event written.
+    # enforce: a match is refused. Without a file there is nothing to compare, whatever the mode.
+    breached_passwords_mode: str = os.getenv("BREACHED_PASSWORDS_MODE", "log").strip().lower()
+    breached_passwords_file: str = os.getenv("BREACHED_PASSWORDS_FILE", "").strip()
+    # Context-specific words (ASVS 6.1.2, 6.2.11): words a new password may not be made of, comma separated, such as
+    # the hospital's name, wards and departments; the hospital supplies them. The product name and the person's own
+    # id and name are always checked (auth.check_password_policy).
+    password_context_words: frozenset = frozenset(
+        w.strip() for w in os.getenv("PASSWORD_CONTEXT_WORDS", "").split(",") if w.strip())
+    # Passkeys as a second factor (services/passkeys.py), Phase 3 D. Off unless PASSKEYS_ENABLED; then the RP ID (the
+    # approved host name) and the allowed origins must be set here: they are never read from a request. Start-up
+    # refuses unsafe values. A passkey only works for the RP ID it was made for, so changing the domain later means
+    # everyone registers their passkeys again.
+    passkeys_enabled: bool = _bool(os.getenv("PASSKEYS_ENABLED", "0"))
+    # Care-team access (services/care_team.py). off: not evaluated. log: every patient-record request by a role in
+    # CARE_TEAM_ROLES is checked against assignments and break-glass, and would-be denials are recorded for review;
+    # nobody is ever refused. There is no enforcing mode until the clinical lead approves it. PROVISIONAL values.
+    care_team_mode: str = os.getenv("CARE_TEAM_MODE", "off").strip().lower()
+    care_team_roles: frozenset = frozenset(r.strip() for r in os.getenv("CARE_TEAM_ROLES", "senior_doctor,junior_doctor,nurse").split(",") if r.strip())
+    break_glass_minutes: int = _positive_int(os.getenv("BREAK_GLASS_MINUTES"), 60)
+    # Password pepper (services/password_pepper.py): the stored Argon2id hash is encrypted with this key (base64 of 32
+    # bytes), kept like MFA_ENCRYPTION_KEY. Off while unset. REQUIRED refuses to start without the key.
+    password_pepper_key: str = os.getenv("PASSWORD_PEPPER_KEY", "").strip()
+    password_pepper_key_id: str = os.getenv("PASSWORD_PEPPER_KEY_ID", "p1").strip()
+    password_pepper_previous_keys: str = os.getenv("PASSWORD_PEPPER_PREVIOUS_KEYS", "").strip()
+    password_pepper_required: bool = _bool(os.getenv("PASSWORD_PEPPER_REQUIRED", "0"))
+    webauthn_rp_id: str = os.getenv("WEBAUTHN_RP_ID", "").strip()
+    webauthn_origins: str = os.getenv("WEBAUTHN_ORIGINS", "").strip()
+    webauthn_rp_name: str = os.getenv("WEBAUTHN_RP_NAME", "MediBytes").strip() or "MediBytes"
     demo_user: str = "Dr. Meera Shah"
     demo_role: str = "Attending physician"
 
@@ -187,6 +262,7 @@ def _remote_database(url: str) -> bool:
         return True  # unreadable: do not assume it is local
     return bool(host) and host not in LOCAL_HOSTS
 STORAGE_BACKENDS = ("database", "filesystem", "s3")
+ROLLOUT_MODES = ("off", "log", "enforce")
 MIN_SECRET_LENGTH = 32
 
 
@@ -201,6 +277,17 @@ def startup_problems(config: Settings, under_pytest: bool) -> list[str]:
             "MEDIBYTES_ENV is not set but the database is not on this machine. Set MEDIBYTES_ENV=production "
             "for a real deployment, or MEDIBYTES_ENV=development to say this is a development setup"
         )
+    if not config.medibytes_env:
+        import os
+
+        from .local_demo import HOSTED_ENV_VARS  # imported here: local_demo imports this module
+
+        if hosted := [name for name in HOSTED_ENV_VARS if os.environ.get(name)]:
+            # AUD-13 too: a hosting platform with its database on its own disk (SQLite) is just as real a deployment.
+            problems.append(
+                f"MEDIBYTES_ENV is not set but this is a hosting platform ({hosted[0]} is set). Set MEDIBYTES_ENV=production "
+                "for a real deployment, or MEDIBYTES_ENV=development to say this is a development setup"
+            )
     if config.storage_backend not in STORAGE_BACKENDS:
         problems.append(f"STORAGE_BACKEND={config.storage_backend!r} is not one of: {', '.join(STORAGE_BACKENDS)}")
     elif config.storage_backend != "database":
@@ -214,6 +301,35 @@ def startup_problems(config: Settings, under_pytest: bool) -> list[str]:
         from .services import file_crypto  # names only: never a key value
 
         problems.extend(file_crypto.config_problems(config))
+    for name, value in (("MFA_MODE", config.mfa_mode), ("BREACHED_PASSWORDS_MODE", config.breached_passwords_mode)):
+        if value not in ROLLOUT_MODES:
+            problems.append(f"{name}={value!r} is not one of: {', '.join(ROLLOUT_MODES)}")
+    if config.mfa_mode != "off":
+        from .services import file_crypto  # names only: never a key value
+
+        problems.extend(file_crypto.key_problems(config.mfa_encryption_key, config.mfa_encryption_key_id,
+                                                 config.mfa_encryption_previous_keys, "MFA_ENCRYPTION_KEY"))
+    from .services.identity import ROLE_LABELS  # the server's role ids; the Admin's is "doctor"
+
+    unknown = sorted(config.mfa_required_roles - ROLE_LABELS.keys())
+    if unknown:
+        problems.append(f"MFA_REQUIRED_ROLES has unknown role id(s) {', '.join(map(repr, unknown))}; use: "
+                        f"{', '.join(ROLE_LABELS)} (the Admin role's id is 'doctor')")
+    from .services.passkeys import config_problems as passkey_problems  # names and shapes only, never a secret
+
+    problems.extend(passkey_problems(config))
+    if config.user_notices not in ("off", "on"):
+        problems.append(f"USER_NOTICES={config.user_notices!r} is not one of: off, on")
+    if config.care_team_mode not in ("off", "log"):
+        problems.append("CARE_TEAM_MODE must be off or log (enforcement waits for the clinical lead's approval)")
+    unknown_care = sorted(config.care_team_roles - set(ROLE_LABELS))
+    if unknown_care:
+        problems.append(f"CARE_TEAM_ROLES has unknown role id(s) {', '.join(map(repr, unknown_care))}")
+    from .services.password_pepper import config_problems as pepper_problems  # names only, never a key
+
+    problems.extend(pepper_problems(config))
+    if config.breached_passwords_file and not Path(config.breached_passwords_file).is_file():
+        problems.append("BREACHED_PASSWORDS_FILE does not name a readable file")
     if config.medibytes_env == "test" and not under_pytest:
         problems.append("MEDIBYTES_ENV=test is for the automated tests only: it lets X-User-Id name the acting user")
     if config.medibytes_env == "production":
@@ -236,3 +352,21 @@ def startup_problems(config: Settings, under_pytest: bool) -> list[str]:
             elif config.migration_database_url == config.database_url:
                 problems.append("MIGRATION_DATABASE_URL and DATABASE_URL must be different logins")
     return problems
+
+
+def security_notices(config: Settings) -> list[str]:
+    """Production sign-in protections that are switched off or partial: warned at start-up, never refused, because
+    turning them on is a staged rollout the technical lead schedules (ASVS 6.3.3, 6.2.12)."""
+    if config.medibytes_env != "production":
+        return []
+    from .services.identity import ROLE_LABELS
+
+    notices = []
+    if config.mfa_mode != "enforce":
+        notices.append(f"MFA_MODE={config.mfa_mode}: staff can sign in with a password alone")
+    elif missing := sorted(set(ROLE_LABELS) - config.mfa_required_roles):
+        notices.append(f"MFA_REQUIRED_ROLES leaves out {', '.join(missing)}: those roles can sign in with a password alone")
+    if not config.breached_passwords_file or config.breached_passwords_mode != "enforce":
+        notices.append("Breached-password screening is not enforced: set BREACHED_PASSWORDS_FILE and "
+                       "BREACHED_PASSWORDS_MODE=enforce")
+    return notices

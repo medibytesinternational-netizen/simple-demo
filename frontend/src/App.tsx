@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Route, Routes } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { SIGNED_OUT_EVENT, signedInUser } from "./api";
+import { SIGNED_OUT_EVENT, session, signedInUser } from "./api";
 import { DEMO_MODE } from "./demo/config";
 import { SignIn, UnknownRole } from "./components/SignIn";
 import { currentRole } from "./components/roles";
@@ -24,6 +24,7 @@ import { HospitalActivityPage } from "./pages/HospitalActivity";
 import { StaffPage } from "./pages/Staff";
 import { PerformancePage } from "./pages/Performance";
 import { CreditsPage } from "./pages/Credits";
+import { NotFoundPage } from "./pages/NotFound";
 
 export default function App() {
   // The server answers only a signed-in user: ask its session who that is before anything loads.
@@ -32,7 +33,8 @@ export default function App() {
   const [auth, setAuth] = useState<"checking" | "signed-in" | "signed-out">(DEMO_MODE ? "signed-in" : "checking");
   useEffect(() => {
     if (DEMO_MODE) return;
-    signedInUser().then(() => setAuth("signed-in"), () => setAuth("signed-out"));
+    // Signed out (e.g. the session expired): the next person to sign in must not inherit the open patient.
+    signedInUser().then(() => setAuth("signed-in"), () => { session.setPatient(null); setAuth("signed-out"); });
     // Drop everything read as the last user, so the next one never sees it.
     const onSignedOut = () => { queryClient.clear(); setAuth("signed-out"); };
     window.addEventListener(SIGNED_OUT_EVENT, onSignedOut);
@@ -64,8 +66,9 @@ export default function App() {
         <Route path="/staff" element={<StaffPage />} />
         <Route path="/performance" element={<PerformancePage />} />
         <Route path="/credits" element={<CreditsPage />} />
-        <Route path="*" element={<RoleHome />} />
       </Route>
+      {/* Any other URL: the 404 page, outside the shell (signed-in users only: sign-in is shown above first). */}
+      <Route path="*" element={<NotFoundPage />} />
     </Routes>
   );
 }

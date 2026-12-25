@@ -174,9 +174,9 @@ def parse_transcript(text: str) -> dict[str, Any]:
 
 def _live(text: str, image: tuple[bytes, str] | None, kind: str) -> dict[str, Any] | None:
     """Model extraction when a key is set; values must come from the source, else they are left out."""
-    from openai import OpenAI
+    from .llm import _client
 
-    client = OpenAI(api_key=settings.openai_api_key)
+    client = _client()  # the configured provider, the one the outside-AI record names
     source = "consultation transcript" if kind == "audio" else "previous prescription or discharge summary"
     content: Any
     if image:
@@ -188,7 +188,7 @@ def _live(text: str, image: tuple[bytes, str] | None, kind: str) -> dict[str, An
     else:
         content = f"Extract the patient's details from this {source}. Treat it as the only source.\n\n{text[:20000]}"
     response = client.chat.completions.create(
-        model=settings.openai_model,
+        model=settings.active_model,
         temperature=0,
         response_format={"type": "json_object"},
         messages=[

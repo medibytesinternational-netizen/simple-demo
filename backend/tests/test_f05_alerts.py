@@ -11,7 +11,7 @@ import pytest
 from app.db import SessionLocal
 from app.models import Alert, AuditEntry, Patient
 
-from .helpers import SYSTEM, generate_note, inject_event, inject_lab
+from .helpers import ADMIN, SYSTEM, generate_note, inject_event, inject_lab, user
 
 # Running the rules by hand is the hospital system link's job (run_rules); people get them automatically.
 DISMISS = {"category": "known_and_accepted", "reason": "Reviewed and accepted by the team"}
@@ -273,7 +273,7 @@ def test_dismissal_stores_the_category_and_reason(client):
 # ---------- measuring usefulness ----------
 
 def _quality(client, **kwargs):
-    body = client.get("/api/alerts/quality", **kwargs).json()
+    body = client.get("/api/alerts/quality", **{"headers": user(ADMIN), **kwargs}).json()  # MediBytes Performance: the Admin's
     return body, {rule["rule_id"]: rule for rule in body["rules"]}
 
 
