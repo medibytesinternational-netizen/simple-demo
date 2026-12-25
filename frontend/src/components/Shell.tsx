@@ -6,7 +6,7 @@ import { useCan } from "../session";
 import type { AppState, Credits, Meta } from "../types";
 import { EvidenceDrawer } from "./Evidence";
 import { Modal } from "./Modal";
-import { AccountDialog, ReauthPrompt } from "./AccountSecurity";
+import { AccountDialog, ReauthPrompt, SecurityNotices } from "./AccountSecurity";
 import { Launchpad } from "./Launchpad";
 import { NotForRole, PatientBar, Sidebar, TopBar } from "./Chrome";
 import { Toaster } from "./Toaster";
@@ -219,6 +219,7 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
 
           <main className="content-scroll" id="main-content" tabIndex={-1}>
             <div className="content">
+              {DEMO_MODE ? null : <SecurityNotices />}
               {allowed ? <Outlet /> : <NotForRole role={role} page={active!.label} />}
             </div>
           </main>

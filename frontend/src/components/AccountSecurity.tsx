@@ -11,6 +11,29 @@ import { Banner } from "./ui";
 
 const MIN_PASSWORD = 15;
 
+type SecurityNotice = { id: string; kind: string; text: string; count: number; at: string };
+
+/** One's own sign-in security notices (credential changes, failed attempts on the account): ASVS 6.3.5, 6.3.7. The
+ * server sends only the signed-in person's own, and none while USER_NOTICES is off. */
+export function SecurityNotices() {
+  const queryClient = useQueryClient();
+  const notices = useQuery({ queryKey: ["security-notices"], queryFn: () => get<{ notices: SecurityNotice[] }>("/auth/notices") }).data?.notices ?? [];
+  const dismiss = async (id: string) => {
+    try { await post("/auth/notices/dismiss", { id }); } finally { await queryClient.invalidateQueries({ queryKey: ["security-notices"] }); }
+  };
+  if (!notices.length) return null;
+  return (
+    <>
+      {notices.map((n) => (
+        <Banner key={n.id} tone="warning" role="status" title="Sign-in security"
+          actions={<button type="button" className="btn btn-sm" onClick={() => void dismiss(n.id)}>Dismiss</button>}>
+          {n.text} <span className="muted">({formatHospitalDateTime(n.at)})</span>
+        </Banner>
+      ))}
+    </>
+  );
+}
+
 /** Asks for the password again when the server refuses a high-risk Admin action without a recent one (api.ts). The
  * server checks it and remembers it for five minutes on this session only; nothing is kept in the browser. */
 export function ReauthPrompt() {
@@ -327,9 +350,12 @@ export function AdminAccounts() {
   };
   const resetMfa = async (row: AccountRow) => {
     if (!window.confirm(`Reset ${row.name}'s authenticator and passkeys? They are signed out everywhere and set them up again.`)) return;
+    // Recorded in the audit trail (ASVS 6.4.4). Not an ID number: say how, not the number itself.
+    const check = window.prompt(`How did you confirm this is really ${row.name}? For example: in person, hospital ID badge checked. Do not type ID numbers.`);
+    if (check === null) return;
     setMessage(null);
     try {
-      await post(`/accounts/${encodeURIComponent(row.id)}/mfa-reset`);
+      await post(`/accounts/${encodeURIComponent(row.id)}/mfa-reset`, check.trim() ? { identity_check: check.trim() } : undefined);
       setMessage({ ok: true, text: `${row.name}'s authenticator and passkeys were reset and their sessions ended.` });
       await queryClient.invalidateQueries({ queryKey: ["accounts"] });
     } catch (err: any) { setMessage({ ok: false, text: err?.message || "Nothing was reset" }); }

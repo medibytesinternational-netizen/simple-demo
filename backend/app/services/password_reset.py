@@ -42,9 +42,13 @@ def _hospital() -> list:
     return [PasswordResetCode.tenant_id == settings.tenant_id] if hasattr(PasswordResetCode, "tenant_id") else []
 
 
-def issue(db: Session, target: identity.User, admin: identity.User) -> tuple[str, str]:
-    """(code to hand over, expiry as ISO text). The caller checked the Admin's permission and recent password."""
-    if target.id == admin.id:
+OPERATOR = "operator"  # issued_by for a code from `python -m app.issue_reset_code` (no Admin in the app)
+
+
+def issue(db: Session, target: identity.User, admin: identity.User | None) -> tuple[str, str]:
+    """(code to hand over, expiry as ISO text). The caller checked the Admin's permission and recent password;
+    admin None is the server operator, who has shell access instead."""
+    if admin is not None and target.id == admin.id:
         raise UserFacingError("Change your own password from your account menu instead")
     auth.ensure_staff_row(db, target)
     now = auth._now()
@@ -52,8 +56,11 @@ def issue(db: Session, target: identity.User, admin: identity.User) -> tuple[str
                                                *_hospital()).values(used_at=now))
     text = base64.b32encode(secrets.token_bytes(RESET_CODE_BYTES)).decode().rstrip("=")
     expires = now + timedelta(minutes=RESET_CODE_MINUTES)
-    db.add(PasswordResetCode(code_hash=_hash(text), user_id=target.id, issued_by=admin.id, created_at=now, expires_at=expires))
-    add_audit(db, "password_reset_code_issued", "user", target.id, meta={"expires_at": expires.isoformat(timespec="seconds")})
+    db.add(PasswordResetCode(code_hash=_hash(text), user_id=target.id, issued_by=admin.id if admin else OPERATOR,
+                             created_at=now, expires_at=expires))
+    by_operator = {"actor_type": "system", "actor_name": "Operator command line"} if admin is None else {}
+    add_audit(db, "password_reset_code_issued", "user", target.id, meta={"expires_at": expires.isoformat(timespec="seconds")},
+              **by_operator)
     db.commit()
     return "-".join(text[i:i + 4] for i in range(0, len(text), 4)), expires.isoformat(timespec="seconds")
 
@@ -63,13 +70,13 @@ def use(db: Session, username: str, code: str, new_password: str) -> str | None:
     unused, unexpired code (one answer for every reason, so nothing is learnt by guessing). The new password is
     checked before the code is spent, so a refused password does not burn the code."""
     row = auth._account(db, username)
-    if row is None or len(_normalise(code)) != (RESET_CODE_BYTES * 8 + 4) // 5:
-        return None
     now = auth._now()
+    # The code lookup runs for an unknown name or a malformed code too (it matches nothing), so every wrong answer
+    # takes the same work (ASVS 6.3.8).
     found = db.query(PasswordResetCode).filter(
-        PasswordResetCode.code_hash == _hash(code), PasswordResetCode.user_id == row.id,
+        PasswordResetCode.code_hash == _hash(code), PasswordResetCode.user_id == (row.id if row else ""),
         PasswordResetCode.used_at.is_(None), PasswordResetCode.expires_at > now, *_hospital()).first()
-    if found is None:
+    if row is None or found is None or len(_normalise(code)) != (RESET_CODE_BYTES * 8 + 4) // 5:
         return None
     new_hash = auth.hash_password(new_password, row.id)  # raises UserFacingError before anything is spent
     spent = db.execute(

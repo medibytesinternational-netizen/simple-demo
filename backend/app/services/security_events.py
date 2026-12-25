@@ -93,6 +93,8 @@ def record(event: str, normalised_name: str, status: int, *, trusted_device: boo
         who = account() if account else None  # looked up once, here, on the request's own session
         if event in (SIGN_IN_FAILED, SIGN_IN_THROTTLED):  # counted before the once-a-minute log limit below
             security_alerts.failed_sign_in(fingerprint, who)
+            if who:
+                security_alerts.notify(who, "failed_sign_ins")
         repeats = 0
         if event != SIGN_IN_FAILED:
             repeats = _repeats_to_report(event, fingerprint)
@@ -139,6 +141,8 @@ def record_account_event(event: str, *, account: str | None, status: int | None 
         log.info(json.dumps(entry, separators=(",", ":")))
         if event == MFA_FAILED:
             security_alerts.mfa_failed(account)
+            if account and status == 401:  # at sign-in: the password was right (a 400 is a code check while signed in)
+                security_alerts.notify(account, "failed_second_step")
         elif event == PASSKEY_COUNTER_ROLLBACK:
             security_alerts.passkey_counter_rollback(account)
     except Exception:  # logging must never decide a sign-in

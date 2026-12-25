@@ -134,6 +134,15 @@ def failed_sign_in(name_fp: str, account: str | None = None) -> None:
     _submit(_failed_sign_in, name_fp, account, _now(), _request_id())
 
 
+def notify(account: str, kind: str) -> None:
+    """Queue an in-app notice to the account's owner (user_notices, ASVS 6.3.5): written on this thread, never in the
+    sign-in's request."""
+    from . import user_notices
+
+    if user_notices.enabled():
+        _submit(user_notices.suspicious, account, kind)
+
+
 def mfa_failed(account: str | None) -> None:
     _submit(_mfa_failed, account, _now(), _request_id())
 

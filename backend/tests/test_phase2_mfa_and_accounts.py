@@ -476,8 +476,11 @@ def test_screening_also_covers_the_command_line_and_reset_codes(browser, monkeyp
         auth.set_password(db, NURSE, NEW_PASSWORD)
 
 
-def test_a_missing_list_never_blocks_setting_a_password(monkeypatch, tmp_path):
+def test_a_list_that_cannot_be_read_fails_closed_only_in_enforce_mode(monkeypatch, tmp_path):
     use_settings(monkeypatch, breached_passwords_mode="enforce", breached_passwords_file=str(tmp_path / "gone.txt"))
+    with pytest.raises(Exception, match="cannot be checked"):  # ASVS 6.2.12 / audit L-1: never silently unscreened
+        auth.check_password_policy(NEW_PASSWORD)
+    use_settings(monkeypatch, breached_passwords_mode="log", breached_passwords_file=str(tmp_path / "gone.txt"))
     assert auth.check_password_policy(NEW_PASSWORD) == NEW_PASSWORD
 
 

@@ -26,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
+import re
 import secrets
 import time
 import unicodedata
@@ -68,14 +69,19 @@ def normalise_password(password: str) -> str:
     return unicodedata.normalize("NFKC", password)
 
 
+CONTEXT_MESSAGE = ("This password is mostly made of your own name or user id, the hospital's words or the product name. "
+                   f"Add at least {MIN_PASSWORD_LENGTH} characters of your own")
+_PRODUCT_WORDS = frozenset({"medibytes"})
+_MIN_CONTEXT_WORD = 3  # shorter pieces of a name ("dr", "u") are not context words; removing them would refuse anything
 BREACHED_MESSAGE = "This password appears in a list of passwords exposed in data breaches. Choose a different one"
 
 
 def check_password_policy(password: str, account: str | None = None) -> str:
     """The one password rule for every way a password is set. Returns the normalised password to hash; raises
     UserFacingError (never echoing the password) when it does not qualify. Lengths count normalised characters.
-    Also screened against the offline breached list (services/breached_passwords.py) per BREACHED_PASSWORDS_MODE;
-    ``account`` only names whose password it was in the security event."""
+    Refused when it is mostly context words (relies_on_context_words), and screened against the offline breached
+    list (services/breached_passwords.py) per BREACHED_PASSWORDS_MODE. ``account`` is the person's id: their own
+    id and name are context words, and it names whose password it was in a security event."""
     if len(password) > MAX_PASSWORD_LENGTH:
         raise UserFacingError(f"A password can have at most {MAX_PASSWORD_LENGTH} characters")
     normalised = normalise_password(password)
@@ -83,6 +89,8 @@ def check_password_policy(password: str, account: str | None = None) -> str:
         raise UserFacingError(f"A password needs at least {MIN_PASSWORD_LENGTH} characters")
     if len(normalised) > MAX_PASSWORD_LENGTH:
         raise UserFacingError(f"A password can have at most {MAX_PASSWORD_LENGTH} characters")
+    if relies_on_context_words(normalised, account):
+        raise UserFacingError(CONTEXT_MESSAGE)
     if breached_passwords.is_breached(normalised):
         enforce = settings.breached_passwords_mode == "enforce"
         security_events.record_account_event(security_events.BREACHED_PASSWORD, account=account,
@@ -90,6 +98,26 @@ def check_password_policy(password: str, account: str | None = None) -> str:
         if enforce:
             raise UserFacingError(BREACHED_MESSAGE)
     return normalised
+
+
+def _context_words(account: str | None) -> set[str]:
+    """The product name, the configured hospital words and the person's own id and name, whole and in parts."""
+    words = {normalise_password(w).casefold() for w in _PRODUCT_WORDS | settings.password_context_words}
+    person = identity.DIRECTORY.get(account) if account else None
+    for text in filter(None, (account, person.name if person else None)):
+        folded = normalise_password(text).casefold()
+        words.add(folded)
+        words.update(re.split(r"[\W_]+", folded))
+    return {w for w in words if len(w) >= _MIN_CONTEXT_WORD}
+
+
+def relies_on_context_words(normalised: str, account: str | None = None) -> bool:
+    """ASVS 6.2.11: whether the password, with every context word taken out (any case), is shorter than the minimum.
+    A long passphrase that happens to contain a ward or a name still has enough of its own and is accepted."""
+    rest = normalised.casefold()
+    for word in sorted(_context_words(account), key=len, reverse=True):
+        rest = rest.replace(word, "")
+    return len(rest) < MIN_PASSWORD_LENGTH
 
 
 def hash_password(password: str, account: str | None = None) -> str:

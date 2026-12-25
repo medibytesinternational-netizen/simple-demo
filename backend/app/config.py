@@ -156,11 +156,31 @@ class Settings:
     mfa_encryption_key: str = os.getenv("MFA_ENCRYPTION_KEY", "").strip()
     mfa_encryption_key_id: str = os.getenv("MFA_ENCRYPTION_KEY_ID", "m1").strip()
     mfa_encryption_previous_keys: str = os.getenv("MFA_ENCRYPTION_PREVIOUS_KEYS", "").strip()
+    # Pending the lead's decisions; the defaults keep today's behaviour. TOTP_ACCEPT_PREVIOUS_STEP=0 accepts the
+    # current 30-second step only (ASVS 6.5.5). LEGACY_BACKUP_CODES_ACCEPTED=0 refuses backup codes issued before
+    # they were raised to 120 bits (ASVS 6.5.2); their owners make new ones, or an Admin resets their factors.
+    totp_accept_previous_step: bool = _bool(os.getenv("TOTP_ACCEPT_PREVIOUS_STEP", "1"))
+    legacy_backup_codes_accepted: bool = _bool(os.getenv("LEGACY_BACKUP_CODES_ACCEPTED", "1"))
+    # Pending the lead's onboarding decision (ASVS 6.4.1, 6.4.6). SET_PASSWORD_BOOTSTRAP_ONLY=1 limits
+    # `python -m app.set_password` to the first Admin while nobody has a password yet; everyone else is then
+    # onboarded with a reset code (in the app, or `python -m app.issue_reset_code`) and chooses their own password.
+    set_password_bootstrap_only: bool = _bool(os.getenv("SET_PASSWORD_BOOTSTRAP_ONLY", "0"))
+    # ASVS 6.4.4: an authenticator reset records how the person's identity was checked when the Admin (or operator)
+    # gives it; MFA_RESET_REQUIRES_IDENTITY_CHECK=1 refuses a reset without it, once the hospital approves the procedure.
+    mfa_reset_requires_identity_check: bool = _bool(os.getenv("MFA_RESET_REQUIRES_IDENTITY_CHECK", "0"))
+    # In-app sign-in security notices to their owner (services/user_notices.py, ASVS 6.3.5, 6.3.7): off | on. Off until
+    # the hospital approves the events and the wording.
+    user_notices: str = os.getenv("USER_NOTICES", "off").strip().lower()
     # Known-breached passwords (services/breached_passwords.py): an offline, sorted file of SHA-1 hashes (the Have I
     # Been Pwned download format); nothing is sent anywhere. log: a match is accepted and a security event written.
     # enforce: a match is refused. Without a file there is nothing to compare, whatever the mode.
     breached_passwords_mode: str = os.getenv("BREACHED_PASSWORDS_MODE", "log").strip().lower()
     breached_passwords_file: str = os.getenv("BREACHED_PASSWORDS_FILE", "").strip()
+    # Context-specific words (ASVS 6.1.2, 6.2.11): words a new password may not be made of, comma separated, such as
+    # the hospital's name, wards and departments; the hospital supplies them. The product name and the person's own
+    # id and name are always checked (auth.check_password_policy).
+    password_context_words: frozenset = frozenset(
+        w.strip() for w in os.getenv("PASSWORD_CONTEXT_WORDS", "").split(",") if w.strip())
     # Passkeys as a second factor (services/passkeys.py), Phase 3 D. Off unless PASSKEYS_ENABLED; then the RP ID (the
     # approved host name) and the allowed origins must be set here: they are never read from a request. Start-up
     # refuses unsafe values. A passkey only works for the RP ID it was made for, so changing the domain later means
@@ -287,6 +307,8 @@ def startup_problems(config: Settings, under_pytest: bool) -> list[str]:
     from .services.passkeys import config_problems as passkey_problems  # names and shapes only, never a secret
 
     problems.extend(passkey_problems(config))
+    if config.user_notices not in ("off", "on"):
+        problems.append(f"USER_NOTICES={config.user_notices!r} is not one of: off, on")
     if config.care_team_mode not in ("off", "log"):
         problems.append("CARE_TEAM_MODE must be off or log (enforcement waits for the clinical lead's approval)")
     unknown_care = sorted(config.care_team_roles - set(ROLE_LABELS))
@@ -319,3 +341,21 @@ def startup_problems(config: Settings, under_pytest: bool) -> list[str]:
             elif config.migration_database_url == config.database_url:
                 problems.append("MIGRATION_DATABASE_URL and DATABASE_URL must be different logins")
     return problems
+
+
+def security_notices(config: Settings) -> list[str]:
+    """Production sign-in protections that are switched off or partial: warned at start-up, never refused, because
+    turning them on is a staged rollout the technical lead schedules (ASVS 6.3.3, 6.2.12)."""
+    if config.medibytes_env != "production":
+        return []
+    from .services.identity import ROLE_LABELS
+
+    notices = []
+    if config.mfa_mode != "enforce":
+        notices.append(f"MFA_MODE={config.mfa_mode}: staff can sign in with a password alone")
+    elif missing := sorted(set(ROLE_LABELS) - config.mfa_required_roles):
+        notices.append(f"MFA_REQUIRED_ROLES leaves out {', '.join(missing)}: those roles can sign in with a password alone")
+    if not config.breached_passwords_file or config.breached_passwords_mode != "enforce":
+        notices.append("Breached-password screening is not enforced: set BREACHED_PASSWORDS_FILE and "
+                       "BREACHED_PASSWORDS_MODE=enforce")
+    return notices

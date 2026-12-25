@@ -43,9 +43,13 @@ from .timeline import add_audit
 STEP_SECONDS = 30
 DIGITS = 6
 ACCEPTED_STEPS = (0, -1)  # the current step and the one before it (approved roadmap: steps [-1, 0])
+CURRENT_STEP_ONLY = (0,)  # TOTP_ACCEPT_PREVIOUS_STEP=0: a code lives at most 30 seconds (ASVS 6.5.5)
 SEED_BYTES = 20
 BACKUP_CODES = 10
-BACKUP_CODE_BYTES = 10  # 80 bits: 16 base32 characters
+BACKUP_CODE_BYTES = 15  # 120 bits: 24 base32 characters. ASVS 6.5.2 allows an unsalted fast hash from 112 bits.
+# Codes issued before the change (10 bytes, 80 bits) keep working until used or replaced, unless
+# LEGACY_BACKUP_CODES_ACCEPTED=0 (forced replacement, the lead's decision).
+LEGACY_BACKUP_CODE_LENGTH = 10 * 8 // 5
 ISSUER = "MediBytes"
 
 _epoch = time.time  # replaced in tests
@@ -78,7 +82,7 @@ def _matching_step(seed: bytes, code: str, after: int | None) -> int | None:
     if len(code) != DIGITS or not code.isdigit():
         return None
     now = current_step()
-    for offset in ACCEPTED_STEPS:
+    for offset in ACCEPTED_STEPS if settings.totp_accept_previous_step else CURRENT_STEP_ONLY:
         step = now + offset
         if (after is None or step > after) and hmac.compare_digest(totp(seed, step), code):
             return step
@@ -242,7 +246,8 @@ def verify(db: Session, user_id: str, code: str) -> str | None:
             ).rowcount
             db.commit()
             return "totp" if accepted == 1 else None
-    if len(_normalise_backup(code)) == BACKUP_CODE_BYTES * 8 // 5:
+    length = len(_normalise_backup(code))
+    if length == BACKUP_CODE_BYTES * 8 // 5 or (length == LEGACY_BACKUP_CODE_LENGTH and settings.legacy_backup_codes_accepted):
         used = db.execute(
             update(MfaBackupCode)
             .where(MfaBackupCode.code_hash == _backup_hash(code), MfaBackupCode.user_id == user_id,
@@ -287,9 +292,26 @@ def regenerate_backup_codes(db: Session, user_id: str) -> list[str]:
     return codes
 
 
-def reset(db: Session, user_id: str, *, actor_type: str = "user", actor_name: str | None = None) -> None:
+IDENTITY_CHECK_MIN, IDENTITY_CHECK_MAX = 10, 300
+IDENTITY_CHECK_NEEDED = ("Say how you confirmed it is really this person (for example: in person, hospital ID badge "
+                         "checked) before resetting their authenticator")
+
+
+def identity_check_problem(identity_check: str | None) -> str | None:
+    """Why this identity-check note is refused (ASVS 6.4.4), or None. Required only with MFA_RESET_REQUIRES_IDENTITY_CHECK."""
+    text = (identity_check or "").strip()
+    if not text:
+        return IDENTITY_CHECK_NEEDED if settings.mfa_reset_requires_identity_check else None
+    if not IDENTITY_CHECK_MIN <= len(text) <= IDENTITY_CHECK_MAX:
+        return f"The identity check needs {IDENTITY_CHECK_MIN} to {IDENTITY_CHECK_MAX} characters"
+    return None
+
+
+def reset(db: Session, user_id: str, *, actor_type: str = "user", actor_name: str | None = None,
+          identity_check: str | None = None) -> None:
     """Operator-assisted recovery: forget the person's authenticator, passkeys and backup codes and end every session
-    they have, so they set up a new app at their next sign-in (enforce) or may (log). Audited; commits."""
+    they have, so they set up a new app at their next sign-in (enforce) or may (log). Audited with how their identity
+    was checked, when given (the caller validated it with identity_check_problem); commits."""
     from . import passkeys
     from .auth import revoke_user_sessions
 
@@ -300,7 +322,8 @@ def reset(db: Session, user_id: str, *, actor_type: str = "user", actor_name: st
     removed = passkeys.remove_all(db, user_id, "mfa_reset")
     revoke_user_sessions(db, user_id, "mfa_reset")
     add_audit(db, "mfa_reset", "user", user_id, actor_type=actor_type, actor_name=actor_name,
-              meta={"sessions": "revoked", "passkeys_removed": removed})
+              meta={"sessions": "revoked", "passkeys_removed": removed,
+                    **({"identity_check": identity_check.strip()} if identity_check and identity_check.strip() else {})})
     db.commit()
 
 

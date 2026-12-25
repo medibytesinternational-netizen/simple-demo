@@ -107,6 +107,10 @@ def add_audit(
         created_at=utcnow(),
     )
     db.add(entry)
+    if entity_type == "user":  # a credential change also tells its owner (ASVS 6.3.7), in this same transaction
+        from . import user_notices
+
+        user_notices.on_audit(db, action, entity_id, actor_type, context.get("user_id") if context else None)
     return entry
 
 

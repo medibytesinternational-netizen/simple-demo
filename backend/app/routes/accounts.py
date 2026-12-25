@@ -16,6 +16,7 @@ from datetime import timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
@@ -99,11 +100,18 @@ def issue_reset_code(user_id: str, db: Session = Depends(get_db)):
     return {"code": code, "expires_at": expires_at, "user_id": target.id}
 
 
+class IdentityCheck(BaseModel):
+    identity_check: str | None = Field(default=None, max_length=1000)  # length rule: mfa.identity_check_problem
+
+
 @router.post("/accounts/{user_id}/mfa-reset", dependencies=HIGH_RISK)
-def reset_authenticator(user_id: str, db: Session = Depends(get_db)):
+def reset_authenticator(user_id: str, body: IdentityCheck | None = None, db: Session = Depends(get_db)):
     """Forget the person's authenticator, passkeys and backup codes and end all their sessions (they lost their
-    phone or key, or a passkey was blocked for review)."""
+    phone or key, or a passkey was blocked for review). How their identity was checked is audited (ASVS 6.4.4)."""
     target = _other_person(user_id)
+    note = body.identity_check if body else None
+    if problem := mfa.identity_check_problem(note):
+        raise HTTPException(400, problem)
     _hold_and_separate(db, target, identity.acting_user(), "mfa_reset")
-    mfa.reset(db, target.id)
+    mfa.reset(db, target.id, identity_check=note)
     return {"ok": True, "user_id": target.id}

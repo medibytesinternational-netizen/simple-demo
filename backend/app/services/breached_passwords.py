@@ -16,8 +16,11 @@ import hashlib
 import logging
 
 from ..config import settings
+from ..errors import UserFacingError
 
 _DIGEST_HEX = 40
+UNAVAILABLE_MESSAGE = ("New passwords cannot be checked against the breached-password list right now, so none can be "
+                       "set. Ask an Admin to check the server's BREACHED_PASSWORDS_FILE")
 
 
 def _line_key(line: bytes) -> bytes:
@@ -51,12 +54,15 @@ def in_list(path: str, password: str) -> bool:
 
 
 def is_breached(password: str) -> bool:
-    """True when screening is on, a list is configured and the password is in it. A list that cannot be read is
-    reported and treated as no match, so a missing file never blocks staff from setting a password."""
+    """True when screening is on, a list is configured and the password is in it. A configured list that cannot be
+    read fails closed in enforce mode (UserFacingError: nothing is set, and a reset code is not spent) and is only
+    reported in log mode. Start-up already refuses a list file that is missing."""
     if settings.breached_passwords_mode == "off" or not settings.breached_passwords_file:
         return False
     try:
         return in_list(settings.breached_passwords_file, password)
     except OSError:
-        logging.getLogger("medibytes.auth").warning("BREACHED_PASSWORDS_FILE could not be read; the password was not screened")
+        logging.getLogger("medibytes.auth").error("BREACHED_PASSWORDS_FILE could not be read; the password was not screened")
+        if settings.breached_passwords_mode == "enforce":
+            raise UserFacingError(UNAVAILABLE_MESSAGE) from None
         return False

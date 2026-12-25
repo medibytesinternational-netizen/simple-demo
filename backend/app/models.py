@@ -169,6 +169,23 @@ class SecurityAlertCounter(Base):
     last_alert_at = Column(Float, nullable=False, default=0.0)
 
 
+class UserNotice(Base):
+    """An in-app notice to one staff member about their own sign-in security (services/user_notices.py, ASVS 6.3.5,
+    6.3.7): a credential change (kind = its audit action) or failed attempts on their account (count). Shown only to
+    its owner. Never a password, code, address or browser detail."""
+
+    __tablename__ = "user_notices"
+
+    id = Column(String, primary_key=True)
+    user_id = Column(String, nullable=False, index=True)
+    kind = Column(String, nullable=False)
+    actor = Column(String)  # self | admin | operator, for a credential change
+    count = Column(Integer, nullable=False, default=1)
+    created_at = Column(DateTime, nullable=False)
+    last_at = Column(DateTime, nullable=False)
+    dismissed_at = Column(DateTime)
+
+
 class CareTeamAssignment(Base):
     """Phase 4 care-team access (services/care_team.py, log only for now): one person may see a patient because of a
     patient assignment, an encounter assignment, or a ward assignment (patients with an active stay there).

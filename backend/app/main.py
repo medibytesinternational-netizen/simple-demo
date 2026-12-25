@@ -21,7 +21,7 @@ from .errors import UserFacingError
 from .request_limits import BodyLimitMiddleware
 from .security_headers import API_CACHE_CONTROL, security_headers
 from . import local_demo
-from .config import settings, startup_problems
+from .config import security_notices, settings, startup_problems
 from .db import SessionLocal, init_db
 from .seed import ensure_seed, latest_recorded_time
 from .services import auth, identity
@@ -182,6 +182,8 @@ def _is_system_route(request: Request) -> bool:
 _problems = startup_problems(settings, under_pytest="pytest" in sys.modules)
 if _problems:
     raise RuntimeError("Refusing to start:\n- " + "\n- ".join(_problems))
+for _notice in security_notices(settings):
+    logging.getLogger("medibytes.startup").warning(_notice)
 if settings.outside_ai_notice():
     logging.getLogger("medibytes.startup").warning(settings.outside_ai_notice())
 if settings.local_demo_login:  # said once at start-up, so nobody wonders why the one-click sign-in is (not) there

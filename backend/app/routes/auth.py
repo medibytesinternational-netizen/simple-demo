@@ -25,7 +25,7 @@ from ..config import settings
 from ..db import get_db
 from .. import local_demo
 from ..errors import UserFacingError
-from ..services import auth, identity, login_limits, mfa, passkeys, password_reset, security_events
+from ..services import auth, identity, login_limits, mfa, passkeys, password_reset, security_events, user_notices
 from .platform import allowed_actions, user_dict
 
 router = APIRouter()
@@ -503,6 +503,29 @@ def remove_passkey(body: PasskeyRemoval, request: Request, db: Session = Depends
         _confirm_last_factor(db, request, user, body)
     if not passkeys.remove_own(db, request.session, user.id, body.id):
         raise HTTPException(404, "No such passkey")
+    return {"ok": True}
+
+
+# ---------- ASVS 6.3.5 / 6.3.7: one's own sign-in security notices ----------
+
+NOTICE_GONE = "That notice was already dismissed"
+
+
+@router.get("/auth/notices")
+def my_notices(db: Session = Depends(get_db)):
+    """The signed-in person's own open notices (credential changes, failed attempts). Nobody can read another's."""
+    return {"notices": user_notices.open_for(db, identity.acting_user().id)}
+
+
+class NoticeHandle(BaseModel):
+    id: str = Field(max_length=64)
+
+
+@router.post("/auth/notices/dismiss")
+def dismiss_my_notice(body: NoticeHandle, db: Session = Depends(get_db)):
+    """Dismiss one of one's own notices; another person's id answers exactly like one that does not exist."""
+    if not user_notices.dismiss(db, identity.acting_user().id, body.id):
+        raise HTTPException(404, NOTICE_GONE)
     return {"ok": True}
 
 

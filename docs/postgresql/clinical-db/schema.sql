@@ -1262,6 +1262,26 @@ CREATE TABLE security_alert_counters (
 );
 CREATE INDEX ix_security_alert_counters_recent ON security_alert_counters (tenant_id, rule, last_at);
 
+-- ─────────────────────────────────────────────────────────────── sign-in security notices (ASVS 6.3.5, 6.3.7)
+-- Runtime only: never seeded. Same table as alembic/sql/0019_user_notices.sql. Shown to the owner only.
+CREATE TABLE user_notices (
+  tenant_id    varchar(32) NOT NULL REFERENCES tenants (id),
+  id           varchar(64) NOT NULL,
+  user_id      varchar(64) NOT NULL,
+  kind         varchar(40) NOT NULL CHECK (kind IN ('password_change', 'password_reset', 'password_reset_code_issued',
+                                                    'mfa_enrolled', 'mfa_backup_codes_replaced', 'mfa_reset',
+                                                    'passkey_registered', 'passkey_removed', 'passkey_blocked_for_review',
+                                                    'failed_sign_ins', 'failed_second_step')),
+  actor        varchar(16) CHECK (actor IN ('self', 'admin', 'operator')),
+  count        integer     NOT NULL DEFAULT 1 CHECK (count >= 1),
+  created_at   timestamptz NOT NULL,
+  last_at      timestamptz NOT NULL,
+  dismissed_at timestamptz,
+  PRIMARY KEY (tenant_id, id),
+  FOREIGN KEY (tenant_id, user_id) REFERENCES users (tenant_id, id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX ix_user_notices_open ON user_notices (tenant_id, user_id, dismissed_at);
+
 -- ─────────────────────────────────────────────────────────────── care-team access, Phase 4 (log only)
 -- Runtime only: never seeded. Same tables as alembic/sql/0018_care_team.sql.
 CREATE TABLE care_team_assignments (
