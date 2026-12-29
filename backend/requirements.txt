@@ -6,7 +6,7 @@ openai==1.59.7
 python-multipart==0.0.31
 python-dotenv==1.2.2
 pydantic==2.10.4
-pypdf==6.21.4
+pypdf==7.2.0
 httpx==0.28.1
 tzdata==2026.6
 psycopg[binary]==3.3.9
