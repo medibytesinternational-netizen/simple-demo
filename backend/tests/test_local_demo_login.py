@@ -318,3 +318,6 @@ def test_a_deactivated_account_is_not_revived_by_the_demo(demo):
         with SessionLocal() as db:
             db.get(StaffUser, JUNIOR).is_active = True
             db.commit()
+        from app.services import identity
+
+        identity.load_database_users()  # clinical mode: the directory follows the users table (AZ-17)

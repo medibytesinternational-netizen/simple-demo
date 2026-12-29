@@ -331,7 +331,7 @@ function YourSessions() {
 }
 
 type AccountRow = { id: string; name: string; role: string; has_password: boolean; mfa_enrolled: boolean; mfa_required: boolean;
-  passkeys: number; passkeys_needing_review: number; is_self: boolean };
+  passkeys: number; passkeys_needing_review: number; is_self: boolean; operator_only?: boolean };
 
 /** Admin: help someone who cannot sign in. A one-time reset code to hand over in person, or reset a lost
  * authenticator (which signs that person out everywhere). Each asks for the Admin's password again. */
@@ -364,7 +364,8 @@ export function AdminAccounts() {
   return (
     <section className="his-box ins-section" aria-labelledby="sign-in-help">
       <h2 id="sign-in-help" className="his-box-title">Sign-in help</h2>
-      <p className="muted" style={{ marginTop: 0 }}>For someone who forgot their password or lost their phone. Hand a reset code over in person only.</p>
+      <p className="muted" style={{ marginTop: 0 }}>For someone who forgot their password or lost their phone. Hand a reset code over in person only.
+        Senior Doctor and Admin accounts are recovered by the server operator, not here.</p>
       {issued ? (
         <Banner tone="success" role="status" actions={<button type="button" className="btn btn-sm" onClick={() => setIssued(null)}>Done, hide it</button>}>
           Reset code for <b>{issued.name}</b> (shown once, valid until {issued.expires_at.replace("T", " ")}):
@@ -385,7 +386,8 @@ export function AdminAccounts() {
                 {row.passkeys_needing_review ? <><br /><b>{row.passkeys_needing_review} passkey(s) blocked for review</b></> : null}
               </td>
               <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
-                {row.is_self ? <span className="muted">You</span> : (<>
+                {row.is_self ? <span className="muted">You</span>
+                  : row.operator_only ? <span className="muted">Operator recovery only</span> : (<>
                   <button type="button" className="btn btn-sm" onClick={() => void issue(row)}>Reset code</button>{" "}
                   {row.mfa_enrolled || row.passkeys ? <button type="button" className="btn btn-sm" onClick={() => void resetMfa(row)}>Reset authenticator and passkeys</button> : null}
                 </>)}

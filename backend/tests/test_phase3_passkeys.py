@@ -557,17 +557,17 @@ def test_someone_with_an_authenticator_app_removes_a_passkey_with_the_password(b
 
 def test_an_admin_reset_removes_passkeys_and_keeps_the_separation_rule(browser, keys_on):
     key = SoftKey()
-    victim = signed_in(browser, SENIOR)
+    victim = signed_in(browser, JUNIOR)
     added(victim, key)
     admin = signed_in(browser, ADMIN)
     assert reauth(admin).status_code == 200
-    assert admin.post(f"/api/accounts/{SENIOR}/mfa-reset", headers=CSRF).status_code == 200
-    assert rows()[0].status == "removed" and rows()[0].removed_reason == "mfa_reset"
+    assert admin.post(f"/api/accounts/{JUNIOR}/mfa-reset", headers=CSRF).status_code == 200
+    assert rows(JUNIOR)[0].status == "removed" and rows(JUNIOR)[0].removed_reason == "mfa_reset"
     assert victim.get("/api/auth/me").status_code == 401
     assert audit("mfa_reset")[-1].meta["passkeys_removed"] == 1
-    assert sign_in(browser(), SENIOR).json().get("mfa") is None  # nothing left: signs in with the password (log mode)
-    # H2 still holds: the same Admin cannot now also issue Senior a reset code within 24 hours.
-    assert admin.post(f"/api/accounts/{SENIOR}/reset-code", headers=CSRF).status_code == 403
+    assert sign_in(browser(), JUNIOR).json().get("mfa") is None  # nothing left: signs in with the password (log mode)
+    # H2 still holds: the same Admin cannot now also issue Junior a reset code within 24 hours.
+    assert admin.post(f"/api/accounts/{JUNIOR}/reset-code", headers=CSRF).status_code == 403
 
 
 def test_the_operator_command_line_reset_removes_passkeys(browser, keys_on, monkeypatch):
@@ -575,7 +575,7 @@ def test_the_operator_command_line_reset_removes_passkeys(browser, keys_on, monk
 
     added(signed_in(browser, ADMIN), SoftKey())
     monkeypatch.setattr(reset_mfa, "init_db", lambda: None)
-    assert reset_mfa.main([ADMIN]) == 0
+    assert reset_mfa.main([ADMIN, "--reason", "Lost phone, confirmed in person", "--operator", "IT on-call (test)"]) == 0
     assert {r.status for r in rows(ADMIN)} == {"removed"}
     assert audit("mfa_reset")[-1].actor_name == "Operator command line"
 

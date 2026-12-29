@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hmac
 import secrets
+import threading
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 
@@ -98,7 +99,10 @@ def load_database_users() -> None:
     from ..models import StaffUser
 
     with SessionLocal() as db:
-        rows = list(db.scalars(select(StaffUser).where(StaffUser.is_active.is_(True))))
+        # This hospital only, by an explicit filter: a login that bypasses row-level security (a superuser) must not
+        # load another hospital's staff, who could then be found, recovered or recreated here (AZ-02 review).
+        rows = list(db.scalars(select(StaffUser).where(StaffUser.is_active.is_(True),
+                                                       StaffUser.tenant_id == settings.tenant_id)))
     # A fixed order, not the table's: the starter staff in their usual order, then the rest by name.
     # It is the order /api/users shows, and it decides which of two same-role staff gets that role's tasks.
     starter = {user.id: index for index, user in enumerate(STARTER_USERS)}
@@ -108,22 +112,38 @@ def load_database_users() -> None:
         for row in rows
         if row.is_person
     ]
-    USERS[:] = loaded
-    DIRECTORY.clear()
-    DIRECTORY.update({user.id: user for user in loaded})
-    TASK_ASSIGNEES.clear()
-    TASK_ASSIGNEES.update({user.role: user for user in loaded if user.role in TASK_ROLES})
+    with _RELOAD:
+        _replace_in_place(DIRECTORY, {user.id: user for user in loaded})
+        _replace_in_place(TASK_ASSIGNEES, {user.role: user for user in loaded if user.role in TASK_ROLES})
+        USERS[:] = loaded  # one slice assignment: never seen empty
+
+
+# Other modules import DIRECTORY, USERS and TASK_ASSIGNEES by name, so a reload changes those objects in place;
+# replacing them would leave the importers with a stale copy. One reload at a time; readers never wait.
+_RELOAD = threading.Lock()
+
+
+def _replace_in_place(current: dict, wanted: dict) -> None:
+    """Make ``current`` equal ``wanted`` without an empty moment: add and replace first, then drop the rest, so a
+    lookup of anyone in both never misses (authorization AZ-17)."""
+    current.update(wanted)
+    for key in [key for key in list(current) if key not in wanted]:
+        current.pop(key, None)
 
 
 def refresh_if_changed(row) -> None:
-    """Clinical mode: reload this worker's copy of the directory when an active person in it has a users row that
-    disagrees with it (a role or name changed since start-up, by another worker or the operator). Someone not in the
-    copy is not added back here: who is in the directory still changes only at start-up, as before Phase 3. Other
+    """Clinical mode: reload this worker's copy of the directory when a person's users row disagrees with it: an
+    active person missing from it (added or reactivated since start-up), or whose role or name changed, or a
+    deactivated person still in it. Other workers follow at their next request that involves the person. Other
     modes use the list in code."""
-    if not settings.clinical_pg_schema or not row.is_active or not row.is_person:
+    if not settings.clinical_pg_schema or not row.is_person:
         return
     known = DIRECTORY.get(row.id)
-    if known is not None and (known.role != row.role or known.name != row.display_name):
+    if row.is_active:
+        stale = known is None or known.role != row.role or known.name != row.display_name
+    else:
+        stale = known is not None
+    if stale:
         load_database_users()
 
 # action -> roles allowed. Admin (role id "doctor") runs the hospital: registration, billing, audit and
@@ -138,9 +158,10 @@ PERMISSIONS: dict[str, set[str]] = {
     "view_audit": {ADMIN},
     "reset_workspace": {ADMIN},
     "manage_accounts": {ADMIN},  # issue a password reset code, reset someone's authenticator (never one's own)
+    "review_care_team": {ADMIN},  # who opened which patient outside a care team (was an inline Admin check)
     "view_dashboard": {ADMIN, SENIOR},
     "view_insights": {ADMIN},  # the Admin tabs: hospital activity, staff workload, MediBytes performance, credits
-    "progress_report": {ADMIN, *CLINICAL},
+    "progress_report": CLINICAL,  # Admin removed (D-AZ-12): the report is an approved entry in the patient record
     "consent": DOCTORS,
     "clinical_draft": DOCTORS,
     "edit_draft": DOCTORS,
@@ -154,13 +175,13 @@ PERMISSIONS: dict[str, set[str]] = {
     "acknowledge_critical_alert": {SENIOR},
     "dismiss_alert": {SENIOR},
     "run_rules": {SYSTEM_ROLE},  # rules run automatically after approvals and orders; no person's button
-    "order_medicine": {SENIOR},  # Junior is provisional: add JUNIOR here once the clinical lead confirms
+    "order_medicine": {SENIOR},  # Junior refused: clinical lead decision D-AZ-12 (2026-12-29)
     "give_medicine": {NURSE},
     "reconcile": DOCTORS,
     "resolve_discrepancy": DOCTORS,
     "review_lab": DOCTORS,
     "record_reading": {JUNIOR, NURSE},
-    "upload_document": {ADMIN, *CLINICAL},
+    "upload_document": CLINICAL,  # Admin removed (D-AZ-12); registration uploads use /intake/document (register_patient)
     "confirm_document": DOCTORS,
     "send_request": DOCTORS,
     "records_request": {ADMIN, SENIOR},
@@ -174,9 +195,11 @@ PERMISSIONS: dict[str, set[str]] = {
 
 # No default actor: unset means nobody is acting, and acting_user() refuses (fail closed).
 _user_id: ContextVar[str | None] = ContextVar("acting_user_id", default=None)
-_patient_id: ContextVar[str] = ContextVar("acting_patient_id", default=DEFAULT_PATIENT_ID)
+# None: the request named no patient. selected_patient_id() applies the demo default (D-AZ-11).
+_patient_id: ContextVar[str | None] = ContextVar("acting_patient_id", default=None)
 
 NO_ACTOR = "No one is signed in. Sign in and try again."
+NO_PATIENT = "No patient is selected. Open a patient from the Patients list."
 
 
 def set_context(user_id: str | None, patient_id: str | None) -> tuple[Token, Token]:
@@ -188,14 +211,14 @@ def set_context(user_id: str | None, patient_id: str | None) -> tuple[Token, Tok
     """
     if user_id is not None and user_id not in DIRECTORY:
         raise UserFacingError(f"Unknown user {user_id}")
-    return _user_id.set(user_id), _patient_id.set(patient_id or DEFAULT_PATIENT_ID)
+    return _user_id.set(user_id), _patient_id.set(patient_id or None)
 
 
 def set_system_context(system_id: str, patient_id: str | None) -> tuple[Token, Token]:
     """Act as a system actor (the hospital system link), never as a person."""
     if system_id not in SYSTEM_ACTORS:
         raise UserFacingError(f"Unknown system {system_id}")
-    return _user_id.set(system_id), _patient_id.set(patient_id or DEFAULT_PATIENT_ID)
+    return _user_id.set(system_id), _patient_id.set(patient_id or None)
 
 
 def reset_context(tokens: tuple[Token, Token]) -> None:
@@ -216,8 +239,15 @@ def acting_user() -> User:
 _request: ContextVar[dict | None] = ContextVar("audit_request", default=None)
 
 
-def set_request_context(method: str, path: str) -> Token:
-    return _request.set({"method": method, "path": path, "request_id": secrets.token_hex(8)})
+def set_request_context(method: str, path: str, scope: dict | None = None) -> Token:
+    # The ASGI scope is kept by reference so policy.refuse can read the matched route's template after routing.
+    return _request.set({"method": method, "path": path, "request_id": secrets.token_hex(8), "scope": scope or {}})
+
+
+def request_scope() -> dict:
+    """The ASGI scope of the request being served ({} outside a request)."""
+    request = _request.get()
+    return request["scope"] if request else {}
 
 
 def reset_request_context(token: Token) -> None:
@@ -240,8 +270,23 @@ def acting_name() -> str:
     return acting_user().name
 
 
+def clinical_mode() -> bool:
+    """PostgreSQL with the clinical schema: a real hospital's data, where nothing defaults to the demo patient."""
+    return settings.clinical_pg_schema and settings.database_url.startswith("postgresql")
+
+
+def selected_patient_id() -> str | None:
+    """The open patient. A request that names none gets the demo patient on SQLite and the demo, and no
+    patient in clinical mode (D-AZ-11, clinical lead approved): None, never a silent fallback."""
+    return _patient_id.get() or (None if clinical_mode() else DEFAULT_PATIENT_ID)
+
+
 def current_patient_id() -> str:
-    return _patient_id.get()
+    """The open patient, for work that needs one. In clinical mode with none selected: 400 (lazy, AZ-12)."""
+    patient_id = selected_patient_id()
+    if patient_id is None:
+        raise UserFacingError(NO_PATIENT)
+    return patient_id
 
 
 def is_browsable(patient_id: str | None) -> bool:
@@ -261,9 +306,10 @@ def require_browsable_patient(request: Request) -> None:
     Checks the patient named by ``X-Patient-Id`` and a ``{patient_id}`` path parameter.
     Hospital-level routes are left out of this dependency in ``routes/__init__.py``.
     """
-    for patient_id in (current_patient_id(), request.path_params.get("patient_id")):
-        if patient_id is not None and not is_browsable(patient_id):
-            raise HTTPException(403, f"Patient {patient_id} is not available in this view")
+    from . import policy
+
+    for patient_id in (selected_patient_id(), request.path_params.get("patient_id")):  # None: nothing to check
+        policy.enforce(policy.decide_patient(patient_id), f"Patient {patient_id} is not available in this view")
     # Only a patient the request names (never the default patient), and not the break-glass and review routes.
     patient_id = request.path_params.get("patient_id") or request.headers.get("x-patient-id")
     if patient_id and not request.url.path.startswith("/api/care-team/"):
@@ -281,7 +327,10 @@ def system_secret_ok(request: Request) -> bool:
 
 
 def can(action: str, user: User | None = None) -> bool:
-    return (user or acting_user()).role in PERMISSIONS[action]
+    """A question, not a refusal: nothing is recorded. Refuse through ``policy.refuse`` or ``require``."""
+    from . import policy
+
+    return policy.decide(action, user).allowed
 
 
 def require(action: str):
@@ -295,16 +344,17 @@ def require(action: str):
     system_only = PERMISSIONS[action] == {SYSTEM_ROLE}
 
     def check(request: Request) -> User:
+        from . import policy
+
         if system_only:
             # The secret is checked here too, so a signed-in user sending X-System-Id cannot borrow the link.
-            actor = SYSTEM_ACTORS.get(request.headers.get(SYSTEM_ACTOR_HEADER) or "")
-            if not actor or not system_secret_ok(request):
-                raise HTTPException(403, f"Only the hospital system link may {action.replace('_', ' ')}")
-            return actor
+            policy.enforce(policy.decide_system_link(action, request),
+                           f"Only the hospital system link may {action.replace('_', ' ')}")
+            return SYSTEM_ACTORS[request.headers[SYSTEM_ACTOR_HEADER]]
         user = acting_user()
-        if user.role not in PERMISSIONS[action]:
-            raise HTTPException(403, f"{user.name} ({user.role}) may not {action.replace('_', ' ')}")
+        policy.enforce(policy.decide(action, user), f"{user.name} ({user.role}) may not {action.replace('_', ' ')}")
         return user
 
     check.system_only = system_only  # the middleware lets X-System-Id act only on these routes
+    check.action = action  # read by the route-authorization guard test
     return check

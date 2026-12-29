@@ -184,7 +184,12 @@ def test_there_is_no_enforcing_mode():
 
 def test_requests_that_name_no_patient_are_not_evaluated(client, monkeypatch):
     mode(monkeypatch)
-    assert client.get("/api/recent-patients", headers=user(JUNIOR)).status_code == 200
+    saved = client.headers.pop("X-Patient-Id", None)  # clinical mode's test client names Ravi (conftest, AZ-12)
+    try:
+        assert client.get("/api/recent-patients", headers=user(JUNIOR)).status_code == 200
+    finally:
+        if saved:
+            client.headers["X-Patient-Id"] = saved
     assert observations() == {}
     assert client.get("/api/recent-patients", headers={**user(JUNIOR), "X-Patient-Id": RAVI}).status_code == 200
     assert observations() == {(JUNIOR, RAVI): 1}

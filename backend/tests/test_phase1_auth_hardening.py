@@ -22,13 +22,13 @@ import pytest
 from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 
-from app.config import settings
+from app.config import hospital_today, settings
 from app.db import SessionLocal
 from app.main import BACKGROUND_HEADER, app
 from app.models import StaffUser, UserSession
 from app.services import auth, login_limits, security_events
 
-from .helpers import ADMIN, JUNIOR, NURSE, SENIOR
+from .helpers import ADMIN, JUNIOR, NURSE, PRODUCTION_SECURITY_ENV, SENIOR
 
 # Test-only passwords. Never use a real password in test code.
 PASSWORD = "test-only-password-1"
@@ -447,7 +447,9 @@ def production_check(tmp_path) -> dict:
     env = {k: v for k, v in os.environ.items() if k not in ("TEST_DATABASE_URL", "TEST_MIGRATION_DATABASE_URL")}
     env.update(DATABASE_URL=f"sqlite:///{tmp_path.as_posix()}/prod.db", CLINICAL_PG_SCHEMA="0", MEDIBYTES_ENV="production",
                DEMO_SQLITE_OK="1", SESSION_SECRET="p" * 40, SYSTEM_LINK_SECRET="q" * 40, MIGRATION_DATABASE_URL="",
-               UPLOADS_DIR=str(tmp_path / "uploads"), MEDIBYTES_BACKGROUND="0", CHECK_PASSWORD=PASSWORD)
+               UPLOADS_DIR=str(tmp_path / "uploads"), MEDIBYTES_BACKGROUND="0", CHECK_PASSWORD=PASSWORD,
+               # the D-AZ-05 log stage (deadline today), so the check can still sign in with a password alone
+               **{**PRODUCTION_SECURITY_ENV, "MFA_MODE": "log", "MFA_LOG_UNTIL": hospital_today().isoformat()})
     result = subprocess.run([sys.executable, "-c", PRODUCTION_CHECK], cwd=backend, env=env,
                             capture_output=True, text=True, timeout=180)
     assert result.returncode == 0, result.stderr

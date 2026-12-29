@@ -27,6 +27,7 @@ from ..services.drafts import (
 )
 from ..services.llm import generate_draft
 from ..services import referral_form
+from ..services import policy
 from ..services.timeline import add_audit, add_event
 from .common import (
     ReferralCompleteRequest,
@@ -175,7 +176,9 @@ def latest_referral_form(db: Session = Depends(get_db)):
 def _open_form(db: Session, draft_id: str) -> Draft:
     patient, _, _ = _state(db)
     draft = db.get(Draft, draft_id)
-    if not draft or draft.patient_id != patient.id or (draft.content or {}).get("format") != referral_form.REFERRAL_FORMAT:
+    if draft and draft.patient_id != patient.id:
+        raise policy.refuse(policy.OTHER_PATIENT_RECORD, "Referral form not found", status=404)
+    if not draft or (draft.content or {}).get("format") != referral_form.REFERRAL_FORMAT:
         raise HTTPException(404, "Referral form not found")
     return draft
 

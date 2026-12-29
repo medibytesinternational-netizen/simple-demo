@@ -41,6 +41,7 @@ import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.main import app  # noqa: E402
+from app.services import identity  # noqa: E402
 
 from .helpers import ADMIN, SENIOR  # noqa: E402
 
@@ -48,6 +49,10 @@ from .helpers import ADMIN, SENIOR  # noqa: E402
 @pytest.fixture(scope="session")
 def _client():
     with TestClient(app) as client:
+        if identity.clinical_mode():
+            # Clinical mode has no default patient (AZ-12): the tests act as a browser with Ravi open.
+            # test_az12_no_patient_selected removes the header to test the request that names none.
+            client.headers["X-Patient-Id"] = identity.DEFAULT_PATIENT_ID
         yield client
 
 

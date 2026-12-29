@@ -28,6 +28,7 @@ export function ProgressNotes() {
   });
   const consentGranted = Boolean(consents.data?.consents?.some((item) => item.granted && ["consultation_capture", "audio_recording"].includes(item.consent_type)));
   const canRecordConsent = useCan("consent");
+  const canReport = useCan("progress_report"); // the clinical roles; the Admin reads reports but does not make them
   const rows = table.data?.entries || [];
   const canWrite = !table.isSuccess || table.data.can_write.length > 0;
   const [saved, setSaved] = useState("");
@@ -102,10 +103,12 @@ export function ProgressNotes() {
       <div className="card">
         <div className="card-header">
           <h2>Progress notes</h2>
-          <button type="button" className="btn btn-sm" disabled={!rows.length || report.isPending}
-            aria-busy={report.isPending || undefined} onClick={() => report.mutate()}>
-            {report.isPending ? <><span className="spinner" /> Generating...</> : "Generate report"}
-          </button>
+          {canReport ? (
+            <button type="button" className="btn btn-sm" disabled={!rows.length || report.isPending}
+              aria-busy={report.isPending || undefined} onClick={() => report.mutate()}>
+              {report.isPending ? <><span className="spinner" /> Generating...</> : "Generate report"}
+            </button>
+          ) : null}
         </div>
         {error ? <div className="error-box" role="alert">{error}</div> : null}
         <div className="table-wrap">

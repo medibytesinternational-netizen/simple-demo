@@ -17,6 +17,7 @@ from ..models import (
     Task,
 )
 from ..services.identity import current_patient_id
+from ..services import policy
 from ..services.timeline import (
     get_encounter,
     get_patient,
@@ -74,6 +75,7 @@ class TaskCreateRequest(BaseModel):
 class TaskUpdateRequest(BaseModel):
     status: Literal["proposed", "accepted", "acknowledged", "in_progress", "completed", "cancelled"]
     actor: str | None = None
+    reason: str = ""  # required (10+ characters) to cancel: D-AZ-10
 
 
 class TaskAssignRequest(BaseModel):
@@ -136,8 +138,10 @@ def owned_record(db: Session, model, record_id: str, label: str):
     not establish who may see which patient (see README, Patient-level checks).
     """
     record = db.get(model, record_id)
-    if record is None or record.patient_id != current_patient_id():
+    if record is None:
         raise HTTPException(404, f"{label} not found")
+    if record.patient_id != current_patient_id():  # same answer, but recorded: another patient's record was asked for
+        raise policy.refuse(policy.OTHER_PATIENT_RECORD, f"{label} not found", status=404)
     return record
 
 
@@ -149,8 +153,10 @@ def _patient_encounter(db: Session, encounter_id: str | None = None):
     if not encounter_id:
         return patient, get_encounter(db)
     encounter = db.get(Encounter, encounter_id)
-    if encounter is None or encounter.patient_id != patient.id:
+    if encounter is None:
         raise HTTPException(404, "Consultation not found for the selected patient")
+    if encounter.patient_id != patient.id:
+        raise policy.refuse(policy.OTHER_PATIENT_RECORD, "Consultation not found for the selected patient", status=404)
     return patient, encounter
 
 

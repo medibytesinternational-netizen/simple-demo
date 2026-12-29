@@ -87,13 +87,33 @@ def audit_problems(connection: Connection) -> list[str]:
     return problems
 
 
+FIXED_TABLES = ("security_rollout",)  # SELECT and INSERT only, for every login (D-AZ-05: the MFA deadline is fixed)
+
+
+def rollout_problems(connection: Connection) -> list[str]:
+    """Why the hospital's MFA deadline is not fixed for this login: it can UPDATE, DELETE or TRUNCATE security_rollout,
+    or the trigger that refuses changes is missing or switched off. Empty before migration 0020."""
+    if connection.execute(text("SELECT to_regclass('public.security_rollout')")).scalar() is None:
+        return []
+    problems = [f"the application login can {privilege} security_rollout: it may only SELECT and INSERT"
+                for privilege in ("UPDATE", "DELETE", "TRUNCATE")
+                if connection.execute(text("SELECT has_table_privilege(current_user, 'security_rollout', :p)"),
+                                      {"p": privilege}).scalar_one()]
+    triggers = set(connection.execute(text(
+        "SELECT tgname FROM pg_trigger WHERE tgrelid = 'security_rollout'::regclass AND NOT tgisinternal AND tgenabled IN ('O', 'A')"
+    )).scalars())
+    if not {"trg_security_rollout_fixed", "trg_security_rollout_no_truncate"} <= triggers:
+        problems.append("the security_rollout triggers are missing or disabled (run migration 0020)")
+    return problems
+
+
 def grant_problems(connection: Connection) -> list[str]:
     """Tenant tables the login cannot use as provision_app_role grants: SELECT and INSERT everywhere, UPDATE except on
     audit_entries. A table added by a migration is not granted until the login is provisioned again, and then every
     write to it fails (for user_notices: every credential change), so production refuses to start instead."""
     missing = []
     for (table,) in connection.execute(text(_TENANT_TABLES + " ORDER BY c.relname")).all():
-        needed = ("SELECT", "INSERT") if table == "audit_entries" else ("SELECT", "INSERT", "UPDATE")
+        needed = ("SELECT", "INSERT") if table == "audit_entries" or table in FIXED_TABLES else ("SELECT", "INSERT", "UPDATE")
         lacking = [p for p in needed
                    if not connection.execute(text("SELECT has_table_privilege(current_user, :t, :p)"),
                                              {"t": table, "p": p}).scalar_one()]
@@ -134,7 +154,8 @@ def provision_app_role(connection: Connection, role: str, password: str, *, allo
     """Create or reset the application login and grant it what the app needs, as the owner login.
 
     It gets SELECT/INSERT/UPDATE (and DELETE only with allow_delete) on the tenant tables, except audit_entries:
-    SELECT and INSERT only (and DELETE with allow_delete, never UPDATE). It gets SELECT on
+    SELECT and INSERT only (and DELETE with allow_delete, never UPDATE), and FIXED_TABLES: SELECT and INSERT only,
+    even with allow_delete. It gets SELECT on
     the shared reference tables, the tenant list and the views. It gets nothing on alembic_version.
     """
     if not ROLE_NAME.match(role):
@@ -162,7 +183,8 @@ def provision_app_role(connection: Connection, role: str, password: str, *, allo
         for table, _kind in cursor.fetchall():
             if table == "alembic_version":
                 continue
-            grant = audit_privileges if table == "audit_entries" else privileges if table in tenant_tables else "SELECT"
+            grant = ("SELECT, INSERT" if table in FIXED_TABLES else audit_privileges if table == "audit_entries"
+                     else privileges if table in tenant_tables else "SELECT")
             cursor.execute(sql.SQL("GRANT {} ON {} TO {}").format(sql.SQL(grant), sql.Identifier(table), name))
     finally:
         cursor.close()

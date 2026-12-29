@@ -287,20 +287,20 @@ def test_mfa_cannot_start_without_its_encryption_key():
 # ---------- recovery ----------
 
 def test_an_admin_reset_clears_the_authenticator_and_ends_every_session(browser, mfa_on):
-    senior = signed_in(browser, SENIOR)
+    senior = signed_in(browser, JUNIOR)
     enrol(senior)
     admin = signed_in(browser, ADMIN)
-    url = f"/api/accounts/{SENIOR}/mfa-reset"
+    url = f"/api/accounts/{JUNIOR}/mfa-reset"
     assert admin.post(url, headers=CSRF).status_code == 403  # needs a recent password
     assert reauth(admin).status_code == 200
     assert admin.post(url, headers=CSRF).status_code == 200
     assert senior.get("/api/auth/me").status_code == 401
     with SessionLocal() as db:
-        assert db.get(MfaFactor, SENIOR).secret_enc is None
-        assert db.query(UserSession).filter(UserSession.user_id == SENIOR, UserSession.revoked_reason == "mfa_reset").count() >= 1
-        assert db.query(MfaBackupCode).filter(MfaBackupCode.user_id == SENIOR, MfaBackupCode.used_at.is_(None)).count() == 0
-    assert "user" in sign_in(browser(), SENIOR).json()  # log mode, not required: signs in with the password again
-    assert audit("mfa_reset")[-1].entity_id == SENIOR
+        assert db.get(MfaFactor, JUNIOR).secret_enc is None
+        assert db.query(UserSession).filter(UserSession.user_id == JUNIOR, UserSession.revoked_reason == "mfa_reset").count() >= 1
+        assert db.query(MfaBackupCode).filter(MfaBackupCode.user_id == JUNIOR, MfaBackupCode.used_at.is_(None)).count() == 0
+    assert "user" in sign_in(browser(), JUNIOR).json()  # log mode, not required: signs in with the password again
+    assert audit("mfa_reset")[-1].entity_id == JUNIOR
 
 
 def test_nobody_resets_their_own_authenticator_and_only_admins_reset_others(browser, mfa_on):
@@ -316,8 +316,9 @@ def test_the_operator_command_line_resets_an_authenticator(browser, mfa_on, monk
 
     enrol(signed_in(browser, ADMIN))
     monkeypatch.setattr(reset_mfa, "init_db", lambda: None)
-    assert reset_mfa.main([ADMIN]) == 0
-    assert reset_mfa.main(["nobody"]) == 1
+    assert reset_mfa.main([ADMIN]) == 1  # an Admin account needs a reason and the operator's name (D-AZ-06)
+    assert reset_mfa.main([ADMIN, "--reason", "Lost phone, confirmed in person", "--operator", "IT on-call (test)"]) == 0
+    assert reset_mfa.main(["nobody", "--reason", "Lost phone, confirmed in person", "--operator", "IT on-call (test)"]) == 1
     assert audit("mfa_reset")[-1].actor_name == "Operator command line"
 
 
@@ -700,22 +701,23 @@ def test_one_admin_cannot_issue_a_reset_code_then_reset_the_authenticator(client
     assert _as(client, second_admin, f"/api/accounts/{NURSE}/mfa-reset").status_code == 200
 
 
-def test_admin_to_admin_recovery_follows_the_same_rule(client, second_admin):
-    assert _as(client, second_admin, f"/api/accounts/{ADMIN}/mfa-reset").status_code == 200
+def test_admin_to_admin_recovery_is_refused_in_the_app(client, second_admin):
+    """D-AZ-06: an Admin account is recovered by the operator command line only, even by a second Admin."""
+    assert _as(client, second_admin, f"/api/accounts/{ADMIN}/mfa-reset").status_code == 403
     assert _as(client, second_admin, f"/api/accounts/{ADMIN}/reset-code").status_code == 403
 
 
 def test_the_rule_lasts_24_hours(client, second_admin, monkeypatch):
-    assert _as(client, ADMIN, f"/api/accounts/{SENIOR}/reset-code").status_code == 200
+    assert _as(client, ADMIN, f"/api/accounts/{JUNIOR}/reset-code").status_code == 200
     with SessionLocal() as db:
-        for row in db.query(PasswordResetCode).filter(PasswordResetCode.user_id == SENIOR):
+        for row in db.query(PasswordResetCode).filter(PasswordResetCode.user_id == JUNIOR):
             row.created_at -= timedelta(hours=24, minutes=1)
         db.commit()
-    assert _as(client, ADMIN, f"/api/accounts/{SENIOR}/mfa-reset").status_code == 200  # the code is over a day old
-    assert _as(client, ADMIN, f"/api/accounts/{SENIOR}/reset-code").status_code == 403  # the reset just now counts
+    assert _as(client, ADMIN, f"/api/accounts/{JUNIOR}/mfa-reset").status_code == 200  # the code is over a day old
+    assert _as(client, ADMIN, f"/api/accounts/{JUNIOR}/reset-code").status_code == 403  # the reset just now counts
     later = accounts_routes.utcnow() + timedelta(hours=24, minutes=1)
     monkeypatch.setattr(accounts_routes, "utcnow", lambda: later)
-    assert _as(client, ADMIN, f"/api/accounts/{SENIOR}/reset-code").status_code == 200
+    assert _as(client, ADMIN, f"/api/accounts/{JUNIOR}/reset-code").status_code == 200
 
 
 def test_both_steps_sent_at_once_by_one_admin_never_both_succeed(client):

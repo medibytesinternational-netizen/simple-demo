@@ -259,7 +259,8 @@ def init_db() -> None:
             lock.execute(text("SELECT pg_advisory_lock(hashtext('medibytes.init_db'))"))
             try:
                 upgrade_clinical_schema()
-                # `tenants` is not row-secured, so only the owner login may insert into it.
+                # `tenants` is row-secured (migration 0010: a login writes only its own hospital's row); the hospital's
+                # row is added by the owner login when one is configured.
                 owner = (
                     create_engine(settings.migration_database_url, poolclass=NullPool)
                     if settings.migration_database_url else engine
@@ -284,6 +285,14 @@ def init_db() -> None:
                     if owner is not engine:
                         owner.dispose()
                 _check_database_security()
+                if settings.medibytes_env == "production":  # D-AZ-05: fix or read the hospital's MFA deadline
+                    from .config import hospital_today
+                    from .services import security_rollout
+
+                    with engine.begin() as connection:
+                        connection.execute(text("SELECT set_config('app.tenant_id', :tenant_id, true)"),
+                                           {"tenant_id": settings.tenant_id})
+                        security_rollout.establish(connection, settings, hospital_today())
                 identity.seed_database_users()
                 _import_uploaded_files()
             finally:
@@ -350,10 +359,10 @@ def _check_database_security() -> None:
     """The login the app runs as must be unable to bypass row-level security, and every tenant table must
     be secured; in production it must also be unable to DELETE. In production a failure stops the start;
     elsewhere (tests run as the superuser, demo databases need DELETE) it is logged."""
-    from .db_roles import audit_problems, delete_problems, grant_problems, rls_problems, role_problems
+    from .db_roles import audit_problems, delete_problems, grant_problems, rls_problems, role_problems, rollout_problems
 
     with engine.connect() as connection:
-        problems = role_problems(connection) + rls_problems(connection) + audit_problems(connection)
+        problems = role_problems(connection) + rls_problems(connection) + audit_problems(connection) + rollout_problems(connection)
         if settings.medibytes_env == "production":
             problems += delete_problems(connection) + grant_problems(connection)
     if not problems:

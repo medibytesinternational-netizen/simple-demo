@@ -99,3 +99,14 @@ def test_a_clinical_draft_is_not_given_the_bill(client):
         state = get_state(db, patient, encounter)
         given = {f: {e["id"] for e in build_context(db, patient, encounter, state, f)["evidence_events"]} for f in ("F9", "F12")}
     assert BILL not in given["F9"] and BILL in given["F12"]
+
+
+def test_the_senior_keeps_the_rest_of_the_dashboard(client):
+    """Everything but the audit entries and, since authorization Phase 2 (AZ-07), the billing figures."""
+    admin = client.get("/api/dashboard", headers=user(ADMIN)).json()
+    senior = client.get("/api/dashboard", headers=user(SENIOR)).json()
+    admin.pop("claim")
+    admin["operational"].pop("claim_gaps")
+    for figure in ("revenue_at_risk", "leakage_identified"):
+        admin["illustrative"].pop(figure)
+    assert {k: v for k, v in senior.items() if k != "recent_audit"} == {k: v for k, v in admin.items() if k != "recent_audit"}

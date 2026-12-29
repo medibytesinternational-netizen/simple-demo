@@ -97,6 +97,7 @@ def my_work(db: Session) -> dict[str, Any]:
                 {"id": d.id, "feature": d.feature, "status": d.status, **place[d.patient_id]}
                 for d in drafts
                 if d.feature in DRAFT_FEATURES and d.status in PENDING_DRAFT and d.patient_id in place
+                and (d.feature != "F11" or can("refer"))  # referral drafts are worked by refer holders only
             ]
 
         if can("review_lab"):

@@ -35,7 +35,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from sqlalchemy import or_, update
 from sqlalchemy.orm import Session
 
-from ..config import settings
+from ..config import effective_mfa_mode, hospital_today, settings
 from ..models import MfaBackupCode, MfaFactor
 from . import file_crypto, identity
 from .timeline import add_audit
@@ -167,8 +167,16 @@ def has_second_factor(db: Session, user_id: str) -> bool:
     return is_enrolled(db, user_id) or passkeys.has_registered(db, user_id)
 
 
+def mode() -> str:
+    """The MFA mode in force now: MFA_MODE, except that production log mode becomes enforce after its deadline
+    (config.effective_mfa_mode, with the deadline the database fixed), without a restart (D-AZ-05)."""
+    from . import security_rollout
+
+    return effective_mfa_mode(settings, hospital_today(), security_rollout.deadline())
+
+
 def required_for(user: identity.User) -> bool:
-    return settings.mfa_mode != "off" and user.role in settings.mfa_required_roles
+    return mode() != "off" and user.role in settings.mfa_required_roles
 
 
 def sign_in_step(db: Session, user: identity.User) -> str | None:
@@ -177,11 +185,12 @@ def sign_in_step(db: Session, user: identity.User) -> str | None:
     off: nothing, for anyone. log and enforce: anyone who set up an authenticator is asked for a code. enforce also
     makes staff in MFA_REQUIRED_ROLES without one set it up before the session starts; log lets them in (the caller
     writes a security event)."""
-    if settings.mfa_mode == "off":
+    current = mode()
+    if current == "off":
         return None
     if has_second_factor(db, user.id):
         return "verify"
-    if settings.mfa_mode == "enforce" and required_for(user):
+    if current == "enforce" and required_for(user):
         return "setup"
     return None
 
@@ -194,7 +203,7 @@ def unused_backup_codes(db: Session, user_id: str) -> int:
 def status(db: Session, user: identity.User) -> dict:
     from . import passkeys
 
-    return {"mode": settings.mfa_mode, "enrolled": is_enrolled(db, user.id), "required": required_for(user),
+    return {"mode": mode(), "enrolled": is_enrolled(db, user.id), "required": required_for(user),
             "backup_codes_left": unused_backup_codes(db, user.id),
             "has_second_factor": has_second_factor(db, user.id), "passkeys_available": passkeys.available(),
             "passkey_on_this_computer_allowed": passkeys.platform_allowed(db, user.id)}
@@ -308,7 +317,7 @@ def identity_check_problem(identity_check: str | None) -> str | None:
 
 
 def reset(db: Session, user_id: str, *, actor_type: str = "user", actor_name: str | None = None,
-          identity_check: str | None = None) -> None:
+          identity_check: str | None = None, operator: dict | None = None) -> None:
     """Operator-assisted recovery: forget the person's authenticator, passkeys and backup codes and end every session
     they have, so they set up a new app at their next sign-in (enforce) or may (log). Audited with how their identity
     was checked, when given (the caller validated it with identity_check_problem); commits."""
@@ -323,7 +332,8 @@ def reset(db: Session, user_id: str, *, actor_type: str = "user", actor_name: st
     revoke_user_sessions(db, user_id, "mfa_reset")
     add_audit(db, "mfa_reset", "user", user_id, actor_type=actor_type, actor_name=actor_name,
               meta={"sessions": "revoked", "passkeys_removed": removed,
-                    **({"identity_check": identity_check.strip()} if identity_check and identity_check.strip() else {})})
+                    **({"identity_check": identity_check.strip()} if identity_check and identity_check.strip() else {}),
+                    **(operator or {})})
     db.commit()
 
 

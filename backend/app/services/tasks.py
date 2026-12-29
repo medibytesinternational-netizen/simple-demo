@@ -24,6 +24,7 @@ from ..models import Task
 from ..repositories.work_items import TaskRepository
 from .row_lock import lock_row
 from .identity import TASK_ROLES, USERS, acting_name, acting_user, can
+from . import policy
 from .timeline import add_audit, add_event
 
 MIN_REASON = 10
@@ -122,7 +123,7 @@ def require_own_task(task: Task) -> None:
     user = acting_user()
     unowned = task.assignee_role not in TASK_ROLES and can("manage_task", user)
     if user.role in TASK_ROLES and not _is_own(task, user) and not unowned:
-        raise HTTPException(403, f"{acting_name()} may only work tasks assigned to their role")
+        raise policy.refuse(policy.OWN_TASK, f"{acting_name()} may only work tasks assigned to their role", action="work_task")
 
 
 def queue_key(task: Task) -> tuple:
@@ -213,16 +214,17 @@ def acknowledge(db: Session, task: Task) -> Task:
     return task
 
 
-def change_status(db: Session, task: Task, new_status: str) -> Task:
-    """Move a task along the path; the doctor acts on behalf of the assignee."""
+def change_status(db: Session, task: Task, new_status: str, reason: str | None = None) -> Task:
+    """Move a task along the path; the doctor acts on behalf of the assignee. Cancelling needs a reason (D-AZ-10)."""
     if new_status == "acknowledged":
         return acknowledge(db, task)
     lock_row(db, task)  # two simultaneous completions: the second sees "completed" and is refused
     check_transition(task, new_status)
+    reason = _clean_reason(reason) if new_status == "cancelled" else None  # 400 before anything changes
     before = {"status": task.status}
     task.status = new_status
     behalf = _behalf(task)
-    after = {"status": task.status, "title": task.title, **behalf}
+    after = {"status": task.status, "title": task.title, **behalf, **({"reason": reason} if reason else {})}
     if new_status == "completed":
         task.completed_at = utcnow()
         if task.assigned_to:

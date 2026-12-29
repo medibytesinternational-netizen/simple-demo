@@ -62,7 +62,7 @@ def allowed_actions(user=None) -> list[str]:
     return sorted(action for action, roles in PERMISSIONS.items() if role in roles)
 
 
-@router.get("/users")
+@router.get("/users", dependencies=[Depends(require("manage_accounts"))])  # staff directory: Admin only (D-AZ-12)
 def users():
     return {"users": [user_dict(user) for user in identity.USERS], "acting": user_dict(acting_user())}
 

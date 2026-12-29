@@ -17,7 +17,8 @@ export function docTypeLabel(value: string): string {
 export type F08Field = OcrField & { manual?: boolean };
 
 export type F08Document = Omit<DocumentDetail, "extracted"> & {
-  extracted: { document_type?: string; fields: F08Field[]; raw_text?: string; warnings?: string[] };
+  // result_status "unconfirmed": a Nurse's clean lab report, processed and checked, not yet confirmed by a doctor (AZ-04).
+  extracted: { document_type?: string; fields: F08Field[]; raw_text?: string; warnings?: string[]; result_status?: string };
 };
 
 export type ManualFieldInput = {
@@ -38,6 +39,7 @@ export type UploadResult = DocumentDetail & {
   labs: unknown[];
   events: unknown[];
   new_alerts: { id: string; rule_id: string; title: string }[];
+  results_status?: "unconfirmed" | null;
 };
 
 export type CommitResult = {

@@ -9,8 +9,9 @@ from sqlalchemy.orm import Session
 
 from ..errors import UserFacingError
 from ..services.identity import require
+from ..services.identity import acting_name, acting_user, can, selected_patient_id
 from ..services.drafts import REVENUE_EVENTS
-from ..services.identity import acting_name, acting_user, can
+from ..services import policy
 from .platform import allowed_actions, user_dict
 from .. import clock
 from ..config import settings
@@ -44,7 +45,8 @@ router = APIRouter()
 # --------------------------------------------------------------------------
 @router.get("/meta")
 def meta(db: Session = Depends(get_db)):
-    patient, encounter, state = _state(db)
+    # Clinical mode with no patient selected: no patient and no encounter, never the demo patient (AZ-12).
+    state = _state(db)[2] if selected_patient_id() else {"patient": None, "encounter": None}
     return {
         "product": "MediBytes ARD",
         "patient": state["patient"],
@@ -71,7 +73,7 @@ def modules():
 @router.get("/patients/{patient_id}")
 def patient_detail(patient_id: str, db: Session = Depends(get_db)):
     patient = get_patient(db, patient_id)
-    encounter = get_encounter(db)
+    encounter = get_encounter(db, patient=patient)  # the URL's patient, never the open one (AZ-11)
     return {
         "patient": {
             "id": patient.id,
@@ -89,7 +91,7 @@ def patient_detail(patient_id: str, db: Session = Depends(get_db)):
 @router.get("/patients/{patient_id}/state")
 def patient_state(patient_id: str, db: Session = Depends(get_db)):
     patient = get_patient(db, patient_id)
-    encounter = get_encounter(db)
+    encounter = get_encounter(db, patient=patient)  # the URL's patient, never the open one (AZ-11)
     return get_state(db, patient, encounter)
 
 
@@ -124,8 +126,11 @@ def record_consent(patient_id: str, body: ConsentRequest, encounter_id: str | No
     if encounter_id:
         # The consultation must be this patient's: a consent is never recorded on another patient's visit.
         encounter = db.get(Encounter, encounter_id)
-        if encounter is None or encounter.patient_id != patient.id:
+        if encounter is None:
             raise HTTPException(404, "Consultation not found for the selected patient")
+        if encounter.patient_id != patient.id:
+            raise policy.refuse(policy.OTHER_PATIENT_RECORD, "Consultation not found for the selected patient",
+                                status=404)
     else:
         encounter = get_encounter(db, patient=patient)  # the URL's patient, not whoever is open (AUD-17)
     actor = acting_name()
@@ -299,7 +304,7 @@ def patient_timeline(
     scope = [TimelineEvent.patient_id == patient.id, TimelineEvent.status.in_(VISIBLE_STATUSES)]
     if encounter_id:
         scope.append(TimelineEvent.encounter_id == encounter_id)
-    if not can("revenue_work"):  # bills and billing reviews are the Admin's, like every /revenue route
+    if not can("revenue_work"):  # bills and billing reviews are the Admin's, like every /revenue route (AZ-08)
         scope.append(TimelineEvent.type.not_in(REVENUE_EVENTS))
 
     stmt = select(TimelineEvent).where(*scope)
@@ -335,7 +340,7 @@ def patient_timeline(
 def event_detail(event_id: str, db: Session = Depends(get_db)):
     event = owned_record(db, TimelineEvent, event_id, "Event")
     if event.type in REVENUE_EVENTS and not can("revenue_work"):
-        raise HTTPException(404, "Event not found")  # answered like an unknown id
+        raise policy.refuse(policy.ROLE, "Event not found", action="revenue_work", status=404)  # answered like an unknown id
     out = enrich_event(event, _replacements(db, [event.id]).get(event.id))
     out["supersedes"] = supersedes_chain(db, event)
     return out

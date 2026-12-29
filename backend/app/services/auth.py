@@ -173,6 +173,7 @@ def authenticate(db: Session, username: str, password: str) -> identity.User | N
         return None
     if upgrade:
         _store_new_hash(db, row, password)
+    identity.refresh_if_changed(row)  # clinical mode: staff added or reactivated since start-up are found (AZ-17)
     return identity.DIRECTORY.get(row.id)
 
 
@@ -366,6 +367,8 @@ def session_user_id(db: Session, session: dict, active: bool = True) -> str | No
     if user is None or not user.is_active or not user.is_person:
         row.revoked_at, row.revoked_reason = now, "deactivated"
         db.commit()
+        if user is not None:
+            identity.refresh_if_changed(user)  # drops a deactivated person from this worker's directory (AZ-17)
         return None
     role = _role_in_force(user, row.user_id)
     if row.role is None:

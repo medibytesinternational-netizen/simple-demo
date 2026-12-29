@@ -9,6 +9,7 @@ import { DraftReview } from "../components/DraftReview";
 import { useCan } from "../session";
 import { DocTypeSelect } from "../features/f08/DocTypeSelect";
 import { ManualEntryForm } from "../features/f08/ManualEntryForm";
+import { RejectValuesForm } from "../features/f08/RejectValuesForm";
 import { uploadReport } from "../features/f08/upload";
 import {
   AUTO_ACTOR,
@@ -128,7 +129,13 @@ export function DocumentsPage() {
     onSuccess: (result: UploadResult) => {
       setSelectedId(result.id);
       setError("");
-      if (result.auto_committed) {
+      if (result.results_status === "unconfirmed") {
+        const alerts = result.new_alerts.map((alert) => alert.title);
+        setSuccess(
+          "Processing complete. These results are UNCONFIRMED: they are not in the patient record until a doctor confirms or rejects them." +
+            (alerts.length ? ` Safety alerts raised now: ${alerts.join("; ")}.` : " No safety alert was raised."),
+        );
+      } else if (result.auto_committed) {
         const alerts = result.new_alerts.map((alert) => alert.title);
         setSuccess(
           `Saved to the timeline automatically: ${commitSummary(result.doc_type, result.events.length)}. ` +
@@ -386,6 +393,20 @@ export function DocumentsPage() {
                       </div>
                     ))}
                   </div>
+                  {document.data.extracted?.result_status === "unconfirmed" && document.data.ocr_status !== "confirmed" ? (
+                    <Banner tone="warning">
+                      UNCONFIRMED results, uploaded by {document.data.uploaded_by || "a nurse"}. The safety rules have checked them and any alert says
+                      UNCONFIRMED. They are not in the patient record: a doctor confirms them with Save to timeline, or rejects them below.
+                    </Banner>
+                  ) : null}
+                  {document.data.extracted?.result_status === "rejected" && document.data.ocr_status !== "confirmed" ? (
+                    <Banner tone="info">The extracted values were rejected by a doctor. Type the correct values from the original, then save.</Banner>
+                  ) : null}
+                  {document.data.ocr_status !== "confirmed" && canConfirm && document.data.extracted?.result_status === "unconfirmed" && document.data.extracted?.fields?.length ? (
+                    <Disclosure title="Reject the extracted values">
+                      <RejectValuesForm documentId={document.data.id} onError={setError} />
+                    </Disclosure>
+                  ) : null}
                   {document.data.ocr_status !== "confirmed" ? (
                     document.data.ocr_status === "needs_manual_entry" ? (
                       <ManualEntryForm

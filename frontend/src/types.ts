@@ -8,8 +8,9 @@ export type Claim = {
 
 export type Meta = {
   product: string;
-  patient: Patient;
-  encounter: Encounter;
+  // null in clinical mode when no patient is selected (AZ-12): never the demo patient.
+  patient: Patient | null;
+  encounter: Encounter | null;
   demo_now: string;
   server_now: string;
   llm_mode: "live" | "cached";

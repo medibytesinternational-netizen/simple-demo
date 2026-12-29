@@ -88,12 +88,12 @@ def test_the_system_link_acts_only_on_its_own_routes(client):
 
 
 def test_progress_report_keeps_its_permission(client):
-    # #15 guards it with progress_report (Admin and the clinical roles); naming no one is refused.
+    # #15 guards it with progress_report (the clinical roles; Admin removed by D-AZ-12); naming no one is refused.
     client.headers.pop("X-User-Id", None)
     assert client.post("/api/progress-notes/report").status_code == 401
     from app.services.identity import PERMISSIONS
 
-    assert PERMISSIONS["progress_report"] == {"doctor", "senior_doctor", "junior_doctor", "nurse"}
+    assert PERMISSIONS["progress_report"] == {"senior_doctor", "junior_doctor", "nurse"}
 
 
 def test_service_code_outside_a_request_has_no_default_actor():

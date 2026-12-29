@@ -27,9 +27,10 @@ EXPECTED = {
     "view_audit": {A},
     "reset_workspace": {A},
     "manage_accounts": {A},
+    "review_care_team": {A},
     "view_dashboard": {A, S},
     "view_insights": {A},
-    "progress_report": {A, S, J, N},
+    "progress_report": {S, J, N},  # Admin removed (D-AZ-12)
     "consent": {S, J},
     "clinical_draft": {S, J},
     "edit_draft": {S, J},
@@ -49,7 +50,7 @@ EXPECTED = {
     "resolve_discrepancy": {S, J},
     "review_lab": {S, J},
     "record_reading": {J, N},
-    "upload_document": {A, S, J, N},
+    "upload_document": {S, J, N},  # Admin removed (D-AZ-12)
     "confirm_document": {S, J},
     "send_request": {S, J},
     "records_request": {A, S},
@@ -96,6 +97,7 @@ PROBES = {
     "work_task": ("post", "/api/tasks/tsk_missing/acknowledge", None),
     "transcribe_voice": ("get", "/api/notes/transcriptions", None),
     "refer": ("get", "/api/referrals/form", None),
+    "review_care_team": ("get", "/api/care-team/review", None),
 }
 
 

@@ -26,6 +26,8 @@ from .models import (
     TimelineEvent,
 )
 from .models_ext import RESETTABLE
+from .db import current_tenant_id
+from .repositories.base import in_this_hospital
 from .repositories.intake_captures import IntakeCaptureRepository
 from .seeds import run_hooks
 from .services.ocr import seed_extraction
@@ -34,6 +36,11 @@ from .services.timeline import add_audit, get_state
 
 DEMO_NOW = settings.demo_now
 ADMISSION = datetime(2026, 10, 18, 14, 10, 0)
+
+
+def _this_hospital(table) -> list:
+    """in_this_hospital for a Core table: only this hospital's rows, never RLS alone (authorization AZ-21)."""
+    return [table.c.tenant_id == current_tenant_id()] if "tenant_id" in table.c else []
 
 
 def _clear(db: Session) -> None:
@@ -54,9 +61,9 @@ def _clear(db: Session) -> None:
         RecentPatient,  # the reset replaces the patients these point at
         Patient,
     ):
-        db.execute(delete(model))
+        db.execute(delete(model).where(*in_this_hospital(model)))
     for model in RESETTABLE:
-        db.execute(delete(model))
+        db.execute(delete(model).where(*in_this_hospital(model)))
     IntakeCaptureRepository(db).clear()  # no ORM model: intake rows exist only in the clinical schema
     db.commit()
 
@@ -690,8 +697,8 @@ def purge_legacy_cohort(db: Session) -> int:
         return 0
     for table in Base.metadata.sorted_tables:
         if "patient_id" in table.c:
-            db.execute(delete(table).where(table.c.patient_id.in_(present)))
-    db.execute(delete(Patient).where(Patient.id.in_(present)))
+            db.execute(delete(table).where(table.c.patient_id.in_(present), *_this_hospital(table)))
+    db.execute(delete(Patient).where(Patient.id.in_(present), *in_this_hospital(Patient)))
     db.commit()
     return len(present)
 
@@ -772,11 +779,11 @@ def purge_patients_except(db: Session, keep: set[str]) -> list[str]:
     from .models import StoredFile
     from .services import file_store
 
-    gone = [pid for (pid,) in db.query(Patient.id).all() if pid not in keep]
+    gone = [pid for (pid,) in db.query(Patient.id).filter(*in_this_hospital(Patient)).all() if pid not in keep]
     if not gone:
         return []
-    file_store.delete(db, *(path for (path,) in db.query(Document.path).filter(Document.patient_id.in_(gone))))
-    for (meta_key,) in db.query(StoredFile.key).filter(StoredFile.key.like("intake/%/meta.json")).all():
+    file_store.delete(db, *(path for (path,) in db.query(Document.path).filter(Document.patient_id.in_(gone), *in_this_hospital(Document))))
+    for (meta_key,) in db.query(StoredFile.key).filter(StoredFile.key.like("intake/%/meta.json"), *in_this_hospital(StoredFile)).all():
         try:
             attached = json.loads(file_store.get(db, meta_key) or b"{}").get("attached_to")
         except ValueError:
@@ -785,11 +792,11 @@ def purge_patients_except(db: Session, keep: set[str]) -> list[str]:
             file_store.delete_prefix(db, meta_key.removesuffix("meta.json"))
     for table in Base.metadata.sorted_tables:
         if "patient_id" in table.c:
-            db.execute(delete(table).where(table.c.patient_id.in_(gone)))
+            db.execute(delete(table).where(table.c.patient_id.in_(gone), *_this_hospital(table)))
     # The same rule as the intake files above: captures never attached, or attached to a removed patient,
     # go with the transcription jobs that point at them.
     IntakeCaptureRepository(db).purge_for(gone)
-    db.execute(delete(Patient).where(Patient.id.in_(gone)))
+    db.execute(delete(Patient).where(Patient.id.in_(gone), *in_this_hospital(Patient)))
     db.commit()
     return gone
 
@@ -806,7 +813,7 @@ def ensure_seed(db: Session) -> None:
     if not login_can_delete(db):
         return  # the production login has no DELETE: it never seeds the demo or purges patients
 
-    tokens = identity.set_context(SEED_AUTHOR_ID, None)
+    tokens = identity.set_context(SEED_AUTHOR_ID, identity.DEFAULT_PATIENT_ID)  # the demo seed is about Ravi
     try:
         patient = db.get(Patient, "pat_ravi")
         if patient:

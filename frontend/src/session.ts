@@ -15,10 +15,10 @@ export function useRole(): string {
   return meta.data?.user?.role ?? "";
 }
 
-/** The patient currently open: Ravi, the one browsable patient. */
+/** The patient currently open, or "" when none is selected (clinical mode, AZ-12). */
 export function usePatientId(): string {
   const meta = useQuery<Meta>({ queryKey: ["meta"], queryFn: () => get<Meta>("/meta"), refetchInterval: 30000 });
-  return meta.data?.patient.id ?? "";
+  return meta.data?.patient?.id ?? "";
 }
 
 /**

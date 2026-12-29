@@ -13,13 +13,16 @@ def _allergies(feature: str = "F10") -> list[dict]:
     """The allergies exactly as every feature reads them from the context."""
     from app.db import SessionLocal
     from app.routes.common import _state
+    from app.services import identity
     from app.services.context import build_context
 
     db = SessionLocal()
+    tokens = identity.set_context(None, identity.DEFAULT_PATIENT_ID)  # Ravi open: clinical mode has no default (AZ-12)
     try:
         patient, encounter, state = _state(db)
         return build_context(db, patient, encounter, state, feature)["patient"]["allergies"]
     finally:
+        identity.reset_context(tokens)
         db.close()
 
 

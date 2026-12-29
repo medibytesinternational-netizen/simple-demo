@@ -11,6 +11,7 @@ from ..db import get_db
 from ..models import Draft, TimelineEvent
 from ..integrations import medibytes_transcription
 from ..services import uploads
+from ..services import policy
 from ..services.identity import acting_name, acting_user, can, require
 from ..services.context import build_context, create_transcript_event
 from ..services.drafts import (
@@ -78,16 +79,16 @@ def transcribe_consultation(  # plain def: its database, storage and crypto work
         from ..services import progress
         resolved_role = role or progress.default_role()
         if resolved_role not in progress.ROLES or not progress.may_write(resolved_role):
-            raise HTTPException(403, "You cannot write this progress-note table")
+            raise policy.refuse(policy.ROLE, "You cannot write this progress-note table")
         role = resolved_role
     elif feature == "F11":
         if not can("refer", user):
-            raise HTTPException(403, "You may not create referrals")
+            raise policy.refuse(policy.ROLE, "You may not create referrals", action="refer")
     elif feature == "F9":
-        if not can("discharge_report", user):
-            raise HTTPException(403, "You may not create discharge reports")
+        if not can("discharge_draft", user):  # the F9 draft, as POST /discharge/generate (D-AZ-12)
+            raise policy.refuse(policy.ROLE, "You may not create discharge summaries", action="discharge_draft")
     elif not can("clinical_draft", user):
-        raise HTTPException(403, "You may not create clinical drafts")
+        raise policy.refuse(policy.ROLE, "You may not create clinical drafts", action="clinical_draft")
     consents = db.scalars(
         select(TimelineEvent).where(
             TimelineEvent.patient_id == patient.id,
@@ -178,18 +179,21 @@ def generate_note(
     if body.feature == "F4":
         from ..services import progress
         if not progress.may_write(progress.default_role()):
-            raise HTTPException(403, "You cannot write this progress-note table")
+            raise policy.refuse(policy.ROLE, "You cannot write this progress-note table")
     elif body.feature == "F11":
         if not can("refer", user):
-            raise HTTPException(403, "You may not create referrals")
+            raise policy.refuse(policy.ROLE, "You may not create referrals", action="refer")
     elif body.feature == "F9":
-        if not can("discharge_report", user):
-            raise HTTPException(403, "You may not create discharge reports")
+        if not can("discharge_draft", user):  # the F9 draft, as POST /discharge/generate (D-AZ-12)
+            raise policy.refuse(policy.ROLE, "You may not create discharge summaries", action="discharge_draft")
     elif not can("clinical_draft", user):
-        raise HTTPException(403, "You may not create clinical drafts")
+        raise policy.refuse(policy.ROLE, "You may not create clinical drafts", action="clinical_draft")
     state = _state(db, encounter.id)[2]
     if body.transcript_event_id:
         transcript_event = db.get(TimelineEvent, body.transcript_event_id)
+        if transcript_event and transcript_event.patient_id != patient.id:
+            raise policy.refuse(policy.OTHER_PATIENT_RECORD, "Transcript not found for the selected consultation",
+                                status=404)
         if (
             not transcript_event
             or transcript_event.patient_id != patient.id
@@ -267,7 +271,7 @@ def latest_notes(feature: str | None = None, encounter_id: str | None = None, db
     stmt = select(Draft).where(Draft.patient_id == patient.id, Draft.encounter_id == encounter.id).order_by(Draft.created_at.desc()).limit(10)
     if feature:
         stmt = stmt.where(Draft.feature == feature)
-    if not can("revenue_work"):  # as in GET /drafts
+    if not can("revenue_work"):  # billing drafts are the Admin's, as in GET /drafts (assessment AZ-08)
         stmt = stmt.where(Draft.feature.not_in(REVENUE_DRAFTS))
     rows = list(db.scalars(stmt))
     return {"drafts": [draft_to_dict(draft) for draft in rows]}

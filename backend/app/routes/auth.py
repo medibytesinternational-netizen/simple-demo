@@ -76,7 +76,7 @@ def login(body: SignIn, request: Request, response: Response, db: Session = Depe
         raise HTTPException(401, BAD_SIGN_IN)
     step = mfa.sign_in_step(db, user)
     if step is None:
-        if settings.mfa_mode == "log" and mfa.required_for(user):
+        if mfa.mode() == "log" and mfa.required_for(user):
             security_events.record_account_event(security_events.MFA_NOT_ENROLLED, account=user.id, outcome="allowed")
         login_limits.succeeded(attempt)
         return _signed_in(db, request, response, user, device, "password")
@@ -367,7 +367,7 @@ def _prove_current_factor(db: Session, user: identity.User, body: CurrentCode | 
 def mfa_setup(request: Request, body: CurrentCode | None = None, db: Session = Depends(get_db)):
     """Start setting up (or replacing) one's authenticator: a new seed, kept in the signed cookie until confirmed.
     Replacing one needs a current code from it first (_prove_current_factor)."""
-    if settings.mfa_mode == "off":
+    if mfa.mode() == "off":
         raise HTTPException(409, "Two-step sign-in is switched off for this hospital")
     user = identity.acting_user()
     proved = _prove_current_factor(db, user, body)

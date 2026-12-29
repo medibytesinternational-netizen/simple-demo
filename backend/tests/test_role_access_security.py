@@ -144,6 +144,41 @@ def test_no_request_value_changes_who_is_acting(browser):
     assert nurse.post("/api/auth/demo", json={"role": "doctor"}, headers=CSRF).status_code == 422
 
 
+FORGED = "Mallory Forged-Name"
+
+
+def test_names_sent_in_a_request_body_are_ignored_on_every_draft_and_consent_write(client):
+    """The acting person always comes from the session: an editor, actor or approved_by in the body is never stored."""
+    from app.models import AuditEntry, TimelineEvent
+
+    from .helpers import ASTHMA, generate_note
+
+    draft = generate_note(client, "F1", ASTHMA)
+    assert client.patch(f"/api/drafts/{draft['id']}", json={"content": draft["content"], "editor": FORGED}).status_code == 200
+    consent = client.post("/api/patients/pat_ravi/consents", json={"consent_type": "consultation_capture", "granted": True,
+                                                                   "actor": FORGED, "note": "Agreed."})
+    assert consent.status_code == 200, consent.text
+    rejected = client.post(f"/api/drafts/{draft['id']}/reject", json={"reason": "Wrong history for this visit", "actor": FORGED,
+                                                                      "approved_by": FORGED})
+    assert rejected.status_code == 200, rejected.text
+    with SessionLocal() as db:
+        assert db.get(Draft, draft["id"]).edited_by == "Dr. Arjun Rao"
+        stored = [*db.query(AuditEntry.actor_name, AuditEntry.meta), *db.query(TimelineEvent.author_name,
+                                                                              TimelineEvent.approved_by,
+                                                                              TimelineEvent.payload)]
+    assert FORGED not in repr(stored)
+
+
+def test_the_frontend_sends_no_actor_name_in_a_request_body():
+    """Authorization Phase 1 (assessment AZ-20): the browser never names who is acting; the server ignores it anyway."""
+    import re
+
+    sent = re.compile(r"\b(editor|actor|approved_by)\s*:\s*(meta|me|session|user)\b")
+    offenders = [f"{path.relative_to(SRC)}:{number}" for path in SRC.rglob("*.ts*")
+                 for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1) if sent.search(line)]
+    assert offenders == []
+
+
 def test_signed_out_and_after_sign_out_every_protected_api_is_401(browser):
     anonymous = browser()
     for path in ("/api/auth/me", "/api/patients", "/api/audit", "/api/recent-patients", "/api/drafts", "/api/credits"):
@@ -173,7 +208,9 @@ def test_the_page_guard_fails_closed_on_an_unknown_tab_and_reads_the_role_from_t
     assert "if (unknownTab) return <NotFoundPage />;" in shell
     # A real page or tab the role may not open keeps the "Not available" panel; it is not treated as a 404.
     assert "const allowed = !active || canSee(role, active.id);" in shell
-    assert "{allowed ? <Outlet /> : <NotForRole role={role} page={active!.label} />}" in shell
+    assert "{!allowed ? <NotForRole role={role} page={active!.label} />" in shell
+    # Then, on a patient page with no patient open (clinical mode, AZ-12), "No patient selected"; else the page.
+    assert ": noPatient ? <NoPatientSelected " in shell and ": <Outlet />}" in shell
 
 
 def test_an_unknown_url_shows_the_404_page_only_after_sign_in_and_outside_the_shell():

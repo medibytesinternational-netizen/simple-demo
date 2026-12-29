@@ -2,13 +2,14 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from ..repositories.work_items import TaskRepository
 from ..services.timeline import require_open_encounter
 from ..services.identity import require
 from ..services.identity import acting_name, can
+from ..services import policy
 from ..db import get_db, utcnow
 from ..models import (
     Task,
@@ -162,12 +163,14 @@ def task_reopen(task_id: str, body: ReopenRequest, db: Session = Depends(get_db)
 @router.patch("/tasks/{task_id}", dependencies=[Depends(require("work_task"))])
 def task_update(task_id: str, body: TaskUpdateRequest, db: Session = Depends(get_db)):
     task = owned_record(db, Task, task_id, "Task")
-    if task.status == "proposed" and body.status == "accepted":
+    if body.status == "cancelled" and can("manage_task"):
+        pass  # the task manager may cancel any task; everyone else only one they work (D-AZ-10, AZ-09)
+    elif task.status == "proposed" and body.status == "accepted":
         # Accepting proposed work is the task manager's decision, not the assignee's.
         if not (can("manage_task") or can("accept_tasks")):
-            raise HTTPException(403, f"{acting_name()} may not accept a proposed task")
+            raise policy.refuse(policy.ROLE, f"{acting_name()} may not accept a proposed task", action="manage_task")
     else:
         engine.require_own_task(task)
-    engine.change_status(db, task, body.status)
+    engine.change_status(db, task, body.status, reason=body.reason)
     db.commit()
     return _task_dict(task)

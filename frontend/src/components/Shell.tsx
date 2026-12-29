@@ -8,7 +8,7 @@ import { EvidenceDrawer } from "./Evidence";
 import { Modal } from "./Modal";
 import { AccountDialog, ReauthPrompt, SecurityNotices } from "./AccountSecurity";
 import { Launchpad } from "./Launchpad";
-import { NotForRole, PatientBar, Sidebar, TopBar } from "./Chrome";
+import { NoPatientSelected, NotForRole, PatientBar, Sidebar, TopBar } from "./Chrome";
 import { Toaster } from "./Toaster";
 import { ShortcutHelp, useShortcuts } from "./shortcuts";
 import { rememberPatient } from "./recents";
@@ -56,7 +56,7 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
   const demoRoles = useQuery({ queryKey: ["local-demo-roles"], queryFn: localDemoRoles, staleTime: Infinity, enabled: !DEMO_MODE }).data;
 
   const meta = useQuery<Meta>({ queryKey: ["meta"], queryFn: () => get<Meta>("/meta"), refetchInterval: 30000 });
-  const patientId = meta.data?.patient.id;
+  const patientId = meta.data?.patient?.id;
   const state = useQuery<AppState>({
     queryKey: ["state", patientId],
     queryFn: () => get<AppState>(`/patients/${patientId}/state`),
@@ -65,8 +65,8 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
   // Credits are not in the preview fixtures; the preview does not ask for them.
   const credits = useQuery<Credits>({ queryKey: ["credits"], queryFn: () => get<Credits>("/credits"), refetchInterval: 15000, enabled: !DEMO_MODE });
 
-  // A patient the server refuses (a stale or removed id) falls back to the default patient instead of
-  // leaving every page in error.
+  // A patient the server refuses (a stale or removed id) is forgotten instead of leaving every page in error:
+  // the demo then opens its default patient, and clinical mode shows "No patient selected" (AZ-12).
   useEffect(() => {
     if (meta.error instanceof ApiError && meta.error.status === 403 && session.patient()) {
       session.setPatient(null);
@@ -134,6 +134,8 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
   // Admin's Billing without a chosen patient is the hospital overview: no patient bar.
   const billingOverview = role === "admin" && location.pathname === "/revenue" && !new URLSearchParams(location.search).get("patient");
   const inPatient = isPatientRoute(location.pathname) && !billingOverview;
+  // Clinical mode with no patient open: /meta names none, and a patient page asks for one (AZ-12).
+  const noPatient = inPatient && !!meta.data && !meta.data.patient;
   // UX-01: the patient on screen (as the server's /meta names it) goes to the top of this person's recent list.
   // The server keeps the list per signed-in person and refuses a patient they may not open; the offline preview
   // has no server and keeps it in this tab.
@@ -195,7 +197,7 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
         <Sidebar
           role={role}
           counts={counts}
-          patientName={meta.data?.patient.name}
+          patientName={meta.data?.patient?.name}
           patientPlace={[meta.data?.encounter?.ward, meta.data?.encounter?.bed].filter(Boolean).join(" / ")}
           inPatient={inPatient}
           open={navOpen}
@@ -205,7 +207,7 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
         />
 
         <div className="app-main">
-          {inPatient && meta.data ? (
+          {inPatient && meta.data?.patient ? (
             <PatientBar crumb={{ listTo: canSee(role, "patients") ? "/patients" : undefined, page: active && active.to !== "/patient" ? active.label : undefined }} patient={{
               name: meta.data.patient.name,
               mrn: meta.data.patient.mrn,
@@ -220,7 +222,9 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
           <main className="content-scroll" id="main-content" tabIndex={-1}>
             <div className="content">
               {DEMO_MODE ? null : <SecurityNotices />}
-              {allowed ? <Outlet /> : <NotForRole role={role} page={active!.label} />}
+              {!allowed ? <NotForRole role={role} page={active!.label} />
+                : noPatient ? <NoPatientSelected page={active?.label || "This page"} listTo={canSee(role, "patients") ? "/patients" : undefined} />
+                : <Outlet />}
             </div>
           </main>
         </div>

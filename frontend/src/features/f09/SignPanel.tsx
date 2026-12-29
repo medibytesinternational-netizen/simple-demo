@@ -35,7 +35,7 @@ export function SignPanel({ draft, readiness }: { draft: Draft; readiness: Readi
   });
 
   const reject = useMutation({
-    mutationFn: () => post<any>(`/drafts/${draft.id}/reject`, { reason: rejectReason.trim(), actor: meta.data?.user.name }),
+    mutationFn: () => post<any>(`/drafts/${draft.id}/reject`, { reason: rejectReason.trim() }),
     onSuccess: () => {
       setError("");
       setRejecting(false);

@@ -16,7 +16,7 @@ from app.db import SessionLocal
 from app.models import MfaBackupCode, MfaFactor, PasswordResetCode
 from app.services import identity, login_limits, password_reset
 
-from .helpers import ADMIN, NURSE, SENIOR
+from .helpers import ADMIN, JUNIOR, NURSE, SENIOR
 from .test_phase2_mfa_and_accounts import (CSRF, NEW_PASSWORD, TEST_MFA_KEY, _use, browser, enrol, events,  # noqa: F401
                                            reauth, sign_in, signed_in, use_settings)
 
@@ -56,14 +56,14 @@ def test_no_code_for_someone_without_a_second_factor(browser, monkeypatch, event
 
 
 def test_an_enrolled_person_gets_a_code_and_is_still_asked_for_the_second_factor(browser, monkeypatch):
-    _rule_on(monkeypatch, "log")
-    enrol(signed_in(browser, SENIOR))
-    issued = _ask(browser, SENIOR)
+    _rule_on(monkeypatch, "log")  # a Junior: Senior and Admin recovery is operator-only (D-AZ-06)
+    enrol(signed_in(browser, JUNIOR))
+    issued = _ask(browser, JUNIOR)
     assert issued.status_code == 200, issued.text
-    assert _use(browser(), SENIOR, issued.json()["code"]).status_code == 200
-    assert sign_in(browser(), SENIOR, NEW_PASSWORD).json().get("mfa") == "verify"
+    assert _use(browser(), JUNIOR, issued.json()["code"]).status_code == 200
+    assert sign_in(browser(), JUNIOR, NEW_PASSWORD).json().get("mfa") == "verify"
     _rule_on(monkeypatch, "off")  # nobody is asked for a code any more, so the enrolled factor protects nothing
-    assert _ask(browser, SENIOR).status_code == 403
+    assert _ask(browser, JUNIOR).status_code == 403
 
 
 def test_the_operator_can_still_issue_one(browser, monkeypatch):

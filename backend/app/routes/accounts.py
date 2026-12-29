@@ -2,12 +2,15 @@
 
 Both need the manage_accounts permission (Admin only) and a password re-entered in this session in the last five
 minutes (auth.require_recent_password). Neither works on one's own account: one's own password is changed from
-the account menu, and an Admin who has lost their own authenticator asks another Admin, or the operator runs
+the account menu, and an Admin who has lost their own authenticator asks the operator to run
 ``python -m app.reset_mfa``. Only active people in the hospital's directory can be chosen.
 
+D-AZ-06: Senior Doctor and Admin accounts are not recovered here at all (403, logged): only the operator command line
+(app.issue_reset_code, app.reset_mfa) recovers them, with a reason and the operator's name in the audit trail.
+
 Separation of duties: one Admin cannot both reset a person's authenticator and issue that person a reset code within
-SEPARATION (either order), or a single Admin could take over both factors and act as that person. Admin-to-Admin
-recovery follows the same rule. A second Admin, or the operator command line, does the other step.
+SEPARATION (either order), or a single Admin could take over both factors and act as that person. A second Admin,
+or the operator command line, does the other step.
 
 For the same reason an Admin may not issue a code for someone whose sign-in asks for no second factor (everyone while
 MFA_MODE=off): the code alone would sign the Admin in as them. The operator issues it (``python -m
@@ -27,7 +30,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import get_db, utcnow
 from ..models import AuditEntry, PasswordResetCode, StaffUser
-from ..services import auth, identity, mfa, passkeys, password_reset, security_events
+from ..services import auth, identity, mfa, passkeys, password_reset, policy, security_events
 
 router = APIRouter()
 
@@ -41,7 +44,10 @@ def _other_person(user_id: str) -> identity.User:
     if target is None:
         raise HTTPException(404, "No active staff member with that id")
     if target.id == identity.acting_user().id:
-        raise HTTPException(403, "Not for your own account: use your account menu, or ask another Admin")
+        raise policy.refuse(policy.OWN_ACCOUNT, "Not for your own account: use your account menu, or ask the operator",
+                            action="manage_accounts")
+    if target.role in password_reset.OPERATOR_ONLY_ROLES:
+        raise policy.refuse(policy.OPERATOR_ONLY, password_reset.OPERATOR_ONLY, action="manage_accounts")
     return target
 
 
@@ -91,8 +97,9 @@ def accounts(db: Session = Depends(get_db)):
                      "passkeys": len(keys),
                      "passkeys_needing_review": sum(row.status == passkeys.REVIEW for row in keys),
                      "mfa_required": mfa.required_for(person),
+                     "operator_only": person.role in password_reset.OPERATOR_ONLY_ROLES,
                      "is_self": person.id == identity.acting_user().id})
-    return {"accounts": rows, "mfa_mode": settings.mfa_mode}
+    return {"accounts": rows, "mfa_mode": mfa.mode()}
 
 
 @router.post("/accounts/{user_id}/reset-code", dependencies=HIGH_RISK)

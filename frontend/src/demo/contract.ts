@@ -14,8 +14,8 @@ const CLOSED_TASK_STATES = new Set(["completed", "cancelled"]);
 // The preview still refuses every write; these only decide which buttons are shown.
 const PREVIEW_USER = { id: "u_meera", name: "Dr. Meera Shah", role: "doctor", home: "/dashboard" };
 const ADMIN_ACTIONS = [
-  "buy_credits", "progress_report", "records_request", "register_patient", "reset_workspace", "revenue_work",
-  "upload_document", "view_audit", "view_dashboard",
+  "buy_credits", "records_request", "register_patient", "reset_workspace", "revenue_work", "view_audit",
+  "view_dashboard",
 ];
 
 // backend/app/routes/meta.py SOURCE_LABELS and source_label().

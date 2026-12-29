@@ -4,6 +4,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..repositories.work_items import AlertRepository
@@ -11,11 +12,13 @@ from ..repositories.work_items import AlertRepository
 from ..services.identity import require
 from ..services.row_lock import lock_row
 from ..services.identity import acting_name, can
+from ..services import policy
 from ..db import get_db, utcnow
 from ..models import (
     Alert,
+    Document,
 )
-from ..services.rules import evaluate_rules
+from ..services.rules import UNCONFIRMED_PREFIX, evaluate_rules
 from ..services.timeline import (
     add_audit,
 )
@@ -74,7 +77,11 @@ def alerts(encounter_id: str | None = None, db: Session = Depends(get_db)):
 @router.get("/alerts/quality", dependencies=[Depends(require("view_insights"))])  # the Admin's MediBytes Performance data
 def alert_quality(db: Session = Depends(get_db)):
     """How often each rule's alerts are useful, from clinician dismissals. Hospital-wide, all patients."""
-    rows = AlertRepository(db).all()
+    everything = AlertRepository(db).all()
+    # UNCONFIRMED alerts (AZ-04) are about values no doctor has checked: kept out of the per-rule figures, and a
+    # doctor's confirmation or rejection is never counted as auto-resolved. They are reported on their own below.
+    pending = [alert for alert in everything if (alert.dedupe_key or "").startswith(UNCONFIRMED_PREFIX)]
+    rows = [alert for alert in everything if not (alert.dedupe_key or "").startswith(UNCONFIRMED_PREFIX)]
     rules = []
     sample = 0
     for rule_id in RULE_IDS:
@@ -97,7 +104,25 @@ def alert_quality(db: Session = Depends(get_db)):
                 "precision": useful / categorised if categorised else None,
             }
         )
-    return {"rules": rules, "sample_size": sample, "note": QUALITY_NOTE}
+    return {"rules": rules, "sample_size": sample, "note": QUALITY_NOTE, "unconfirmed": _unconfirmed_summary(db, pending)}
+
+
+def _unconfirmed_summary(db: Session, alerts: list[Alert]) -> dict[str, int]:
+    """Raised, still open, and closed because a doctor confirmed or rejected the document's values (AZ-04)."""
+    def document_of(alert: Alert) -> str:  # the key is unconfirmed:<document id>:<rule key>
+        return (alert.dedupe_key or "")[len(UNCONFIRMED_PREFIX):].split(":", 1)[0]
+
+    ids = {document_of(alert) for alert in alerts}
+    documents = db.scalars(select(Document).where(Document.id.in_(ids))).all() if ids else []
+    outcome = {doc.id: (doc.extracted or {}).get("result_status") for doc in documents}  # confirmed | rejected
+    closed = [alert for alert in alerts if alert.status == "resolved"]
+    return {
+        "raised": len(alerts),
+        "open": sum(1 for alert in alerts if alert.status in ("open", "acknowledged")),
+        "confirmed": sum(1 for alert in closed if outcome.get(document_of(alert)) == "confirmed"),
+        "rejected": sum(1 for alert in closed if outcome.get(document_of(alert)) == "rejected"),
+        "dismissed": sum(1 for alert in alerts if alert.status == "dismissed"),
+    }
 
 
 @router.post("/alerts/evaluate", dependencies=[Depends(require("run_rules"))])
@@ -122,7 +147,8 @@ def _open_alert(db: Session, alert_id: str) -> Alert:
 def acknowledge_alert(alert_id: str, db: Session = Depends(get_db)):
     alert = _open_alert(db, alert_id)
     if alert.severity == "critical" and not can("acknowledge_critical_alert"):
-        raise HTTPException(403, f"{acting_name()} may not acknowledge a critical alert; a senior doctor must")
+        raise policy.refuse(policy.ROLE, f"{acting_name()} may not acknowledge a critical alert; a senior doctor must",
+                             action="acknowledge_critical_alert")
     alert.status = "acknowledged"
     alert.acknowledged_by = acting_name()
     alert.resolved_at = utcnow()

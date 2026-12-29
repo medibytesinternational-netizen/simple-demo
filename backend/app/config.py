@@ -1,6 +1,6 @@
 import os
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -156,6 +156,10 @@ class Settings:
     mfa_encryption_key: str = os.getenv("MFA_ENCRYPTION_KEY", "").strip()
     mfa_encryption_key_id: str = os.getenv("MFA_ENCRYPTION_KEY_ID", "m1").strip()
     mfa_encryption_previous_keys: str = os.getenv("MFA_ENCRYPTION_PREVIOUS_KEYS", "").strip()
+    # D-AZ-05: the last day (YYYY-MM-DD, hospital time) of MFA_MODE=log in production, at most MFA_LOG_MAX_DAYS ahead.
+    # The first one is fixed in the database at the first production start (services/security_rollout.py) and cannot
+    # be extended from here; from the next day MFA is enforced, without a restart.
+    mfa_log_until: str = os.getenv("MFA_LOG_UNTIL", "").strip()
     # Pending the lead's decisions; the defaults keep today's behaviour. TOTP_ACCEPT_PREVIOUS_STEP=0 accepts the
     # current 30-second step only (ASVS 6.5.5). LEGACY_BACKUP_CODES_ACCEPTED=0 refuses backup codes issued before
     # they were raised to 120 bits (ASVS 6.5.2); their owners make new ones, or an Admin resets their factors.
@@ -267,6 +271,70 @@ def _remote_database(url: str) -> bool:
 STORAGE_BACKENDS = ("database", "filesystem", "s3")
 ROLLOUT_MODES = ("off", "log", "enforce")
 MIN_SECRET_LENGTH = 32
+MFA_LOG_MAX_DAYS = 14  # D-AZ-05 (2026-12-29): the production observation period in MFA_MODE=log
+
+
+def hospital_today() -> date:
+    from .dates import HOSPITAL_TIMEZONE
+
+    return datetime.now(HOSPITAL_TIMEZONE).date()
+
+
+def mfa_log_deadline(config: Settings) -> date | None:
+    """MFA_LOG_UNTIL as a date, None when unset; ValueError when it is not YYYY-MM-DD."""
+    return date.fromisoformat(config.mfa_log_until) if config.mfa_log_until else None
+
+
+def effective_mfa_mode(config: Settings, today: date, deadline: date | None = None) -> str:
+    """The MFA mode in force today. In production, log lasts to the end of its deadline (the one the database fixed,
+    passed by the caller, else MFA_LOG_UNTIL) and is enforce from the next day, without a restart; no readable
+    deadline is enforce (fails closed). Development and test: MFA_MODE as set."""
+    if config.medibytes_env != "production" or config.mfa_mode != "log":
+        return config.mfa_mode
+    if deadline is None:
+        try:
+            deadline = mfa_log_deadline(config)
+        except ValueError:
+            return "enforce"
+    return "log" if deadline is not None and today <= deadline else "enforce"
+
+
+def production_security_problems(config: Settings, today: date) -> list[str]:
+    """Why production must not start, or an operator command must not run (D-AZ-05, D-AZ-07): MFA for every role,
+    log mode only up to a deadline at most MFA_LOG_MAX_DAYS ahead, a valid MFA key, and in-app notices on. Names and
+    dates only, never a key value. Empty outside production. The deadline fixed in the database is checked when the
+    database is opened (services/security_rollout.establish)."""
+    if config.medibytes_env != "production":
+        return []
+    from .services import file_crypto  # names only: never a key value
+    from .services.identity import ROLE_LABELS
+
+    problems = []
+    if config.mfa_mode not in ("log", "enforce"):
+        problems.append(f"MFA_MODE={config.mfa_mode!r} is refused in production: use log for at most {MFA_LOG_MAX_DAYS} "
+                        "days (with MFA_LOG_UNTIL), then enforce")
+    else:
+        if missing := sorted(set(ROLE_LABELS) - config.mfa_required_roles):
+            problems.append(f"MFA_REQUIRED_ROLES must name every role in production ({', '.join(ROLE_LABELS)}); "
+                            f"it leaves out {', '.join(missing)}")
+        problems.extend(file_crypto.key_problems(config.mfa_encryption_key, config.mfa_encryption_key_id,
+                                                 config.mfa_encryption_previous_keys, "MFA_ENCRYPTION_KEY"))
+    if config.mfa_mode == "log":
+        try:
+            until = mfa_log_deadline(config)
+        except ValueError:
+            problems.append("MFA_LOG_UNTIL is not a date: use YYYY-MM-DD")
+        else:
+            if until is None:
+                problems.append(f"MFA_MODE=log in production needs MFA_LOG_UNTIL (YYYY-MM-DD), at most "
+                                f"{MFA_LOG_MAX_DAYS} days ahead")
+            elif until < today:
+                problems.append(f"The MFA log period ended on {until}: set MFA_MODE=enforce")
+            elif until > today + timedelta(days=MFA_LOG_MAX_DAYS):
+                problems.append(f"MFA_LOG_UNTIL={until} is more than {MFA_LOG_MAX_DAYS} days ahead")
+    if config.user_notices != "on":
+        problems.append("USER_NOTICES must be on in production: staff are told about changes to their sign-in (D-AZ-07)")
+    return problems
 
 
 def startup_problems(config: Settings, under_pytest: bool) -> list[str]:
@@ -346,6 +414,13 @@ def startup_problems(config: Settings, under_pytest: bool) -> list[str]:
             )
         if config.session_secret and config.session_secret == config.system_link_secret:
             problems.append("SESSION_SECRET and SYSTEM_LINK_SECRET must be different values")
+        if config.database_url.startswith("postgresql") and not config.clinical_pg_schema:
+            # Without the clinical schema no tenant is set and the login checks never run: no row-level security
+            # (authorization AZ-14). No override, by decision: a PostgreSQL demo uses the clinical schema too.
+            problems.append(
+                "MEDIBYTES_ENV=production on PostgreSQL needs CLINICAL_PG_SCHEMA=1: without it there is no "
+                "row-level security, no tenant isolation and no database login checks"
+            )
         if config.database_url.startswith("postgresql+psycopg://") and config.clinical_pg_schema:
             if not config.migration_database_url:
                 problems.append(
@@ -354,7 +429,15 @@ def startup_problems(config: Settings, under_pytest: bool) -> list[str]:
                 )
             elif config.migration_database_url == config.database_url:
                 problems.append("MIGRATION_DATABASE_URL and DATABASE_URL must be different logins")
+    problems += [p for p in production_security_problems(config, hospital_today()) if p not in problems]
     return problems
+
+
+def operator_refusal(config: Settings) -> str | None:
+    """Why an operator command that changes a credential must not run (the same production checks as the start-up),
+    or None. Checked before the database is opened, so a refused command changes nothing."""
+    problems = production_security_problems(config, hospital_today())
+    return "Refusing in production: " + "; ".join(problems) + "; nothing was changed." if problems else None
 
 
 def security_notices(config: Settings) -> list[str]:
@@ -365,8 +448,10 @@ def security_notices(config: Settings) -> list[str]:
     from .services.identity import ROLE_LABELS
 
     notices = []
-    if config.mfa_mode != "enforce":
-        notices.append(f"MFA_MODE={config.mfa_mode}: staff can sign in with a password alone")
+    # MFA off, a missing role or no deadline refuse the start (production_security_problems); log is the one stage left
+    if config.mfa_mode == "log":
+        notices.append(f"MFA_MODE=log until {config.mfa_log_until or '(no deadline)'}: staff without a second step can "
+                       "still sign in with a password alone; MFA is enforced from the next day")
     elif missing := sorted(set(ROLE_LABELS) - config.mfa_required_roles):
         notices.append(f"MFA_REQUIRED_ROLES leaves out {', '.join(missing)}: those roles can sign in with a password alone")
     if not config.breached_passwords_file or config.breached_passwords_mode != "enforce":

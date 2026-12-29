@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session, undefer
 from ..config import settings
 from ..db import utcnow
 from ..models import Document, StoredFile
+from ..repositories.base import in_this_hospital
 from . import file_crypto, object_store
 from .file_crypto import StorageError
 
@@ -169,8 +170,9 @@ def _ended(session: Session, transaction) -> None:
 
 
 def _drop(db: Session, condition) -> None:
-    objects = list(db.scalars(select(StoredFile.object_key).where(condition, StoredFile.object_key.isnot(None))))
-    db.query(StoredFile).filter(condition).delete(synchronize_session=False)
+    here = in_this_hospital(StoredFile)  # this hospital's files only, never RLS alone (authorization AZ-21)
+    objects = list(db.scalars(select(StoredFile.object_key).where(condition, *here, StoredFile.object_key.isnot(None))))
+    db.query(StoredFile).filter(condition, *here).delete(synchronize_session=False)
     if objects:
         _track(db, old=objects)
 

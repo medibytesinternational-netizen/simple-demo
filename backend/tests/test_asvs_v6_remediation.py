@@ -159,8 +159,9 @@ def test_production_warns_while_mfa_or_screening_is_not_enforced():
 
     prod = dataclasses.replace(settings, medibytes_env="production")
     assert security_notices(dataclasses.replace(settings, medibytes_env="development", mfa_mode="off")) == []
-    off = security_notices(dataclasses.replace(prod, mfa_mode="off", breached_passwords_mode="log"))
-    assert any("MFA_MODE=off" in n for n in off) and any("Breached" in n for n in off)
+    # MFA_MODE=off is refused at start-up in production now (D-AZ-05); the log stage is warned with its deadline
+    log = security_notices(dataclasses.replace(prod, mfa_mode="log", mfa_log_until="2027-01-10", breached_passwords_mode="log"))
+    assert any("MFA_MODE=log until 2027-01-10" in n for n in log) and any("Breached" in n for n in log)
     partial = security_notices(dataclasses.replace(prod, mfa_mode="enforce", mfa_required_roles=frozenset({"doctor"})))
     assert any("leaves out" in n and "nurse" in n for n in partial)
     full = dataclasses.replace(prod, mfa_mode="enforce", mfa_required_roles=frozenset(ROLE_LABELS),
@@ -246,10 +247,10 @@ def test_bootstrap_only_mode_allows_only_the_admin_when_nobody_has_a_password(mo
 # ---------- 6.4.4 identity check recorded at an authenticator reset ----------
 
 def test_an_admin_reset_records_the_identity_check(browser, mfa_on):
-    enrol(signed_in(browser, SENIOR))
+    enrol(signed_in(browser, JUNIOR))
     admin = signed_in(browser, ADMIN)
     assert reauth(admin).status_code == 200
-    url = f"/api/accounts/{SENIOR}/mfa-reset"
+    url = f"/api/accounts/{JUNIOR}/mfa-reset"
     assert admin.post(url, json={"identity_check": "short"}, headers=CSRF).status_code == 400
     assert admin.post(url, json={"identity_check": "In person, hospital ID badge checked"}, headers=CSRF).status_code == 200
     assert audit("mfa_reset")[-1].meta["identity_check"] == "In person, hospital ID badge checked"
@@ -260,16 +261,16 @@ def test_the_identity_check_can_be_made_required_for_the_app_and_the_operator(br
                  mfa_encryption_key_id="test1", mfa_reset_requires_identity_check=True)
     from app import reset_mfa
 
-    enrol(signed_in(browser, SENIOR))
+    enrol(signed_in(browser, JUNIOR))
     admin = signed_in(browser, ADMIN)
     assert reauth(admin).status_code == 200
-    refused = admin.post(f"/api/accounts/{SENIOR}/mfa-reset", headers=CSRF)
+    refused = admin.post(f"/api/accounts/{JUNIOR}/mfa-reset", headers=CSRF)
     assert refused.status_code == 400 and "confirmed" in refused.json()["detail"]
     with SessionLocal() as db:
-        assert db.get(MfaFactor, SENIOR).confirmed_at is not None  # nothing was reset
+        assert db.get(MfaFactor, JUNIOR).confirmed_at is not None  # nothing was reset
     monkeypatch.setattr(reset_mfa, "init_db", lambda: None)
-    assert reset_mfa.main([SENIOR]) == 1
-    assert reset_mfa.main([SENIOR, "--identity-check", "Video call with the ward manager present"]) == 0
+    assert reset_mfa.main([JUNIOR]) == 1
+    assert reset_mfa.main([JUNIOR, "--identity-check", "Video call with the ward manager present"]) == 0
     assert audit("mfa_reset")[-1].meta["identity_check"] == "Video call with the ward manager present"
 
 
@@ -326,12 +327,12 @@ def browser_signed_in_with_mfa(browser, seed):
 
 
 def test_an_authenticator_reset_tells_its_owner(browser, mfa_on, notices_on):
-    enrol(signed_in(browser, SENIOR))
+    enrol(signed_in(browser, JUNIOR))
     admin = signed_in(browser, ADMIN)
     assert reauth(admin).status_code == 200
-    assert admin.post(f"/api/accounts/{SENIOR}/mfa-reset", headers=CSRF).status_code == 200
+    assert admin.post(f"/api/accounts/{JUNIOR}/mfa-reset", headers=CSRF).status_code == 200
     login_limits.reset()
-    kinds = {n["kind"]: n["text"] for n in _notices(signed_in(browser, SENIOR))}
+    kinds = {n["kind"]: n["text"] for n in _notices(signed_in(browser, JUNIOR))}
     assert "by an Admin" in kinds["mfa_reset"]
 
 

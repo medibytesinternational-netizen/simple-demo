@@ -16,6 +16,7 @@ from ..integrations import medibytes_transcription
 from ..models import Draft, Encounter, Patient, TimelineEvent
 from ..models_ext.transcription import TranscriptionJob
 from . import credits, outside_ai
+from . import policy
 from .context import create_transcript_event
 from .row_lock import lock_row
 from .medibytes_note import format_note_sections, note_segments
@@ -46,7 +47,10 @@ def safe_audio_id(value: str) -> str:
 
 def get_job(db: Session, audio_id: str, patient: Patient, encounter: Encounter) -> TranscriptionJob:
     job = db.get(TranscriptionJob, audio_id)
-    if not job or job.patient_id != patient.id or job.encounter_id != encounter.id:
+    if job and job.patient_id != patient.id:
+        raise policy.refuse(policy.OTHER_PATIENT_RECORD, "Transcription not found for the selected consultation",
+                            status=404)
+    if not job or job.encounter_id != encounter.id:
         raise HTTPException(404, "Transcription not found for the selected consultation")
     return job
 

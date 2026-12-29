@@ -34,7 +34,7 @@ from app.main import app
 from app.models import StaffUser, UserSession
 from app.services import auth, identity, login_limits
 
-from .helpers import ADMIN, ASTHMA, JUNIOR, NURSE, SENIOR, SYSTEM, owner_session
+from .helpers import ADMIN, ASTHMA, JUNIOR, NURSE, PRODUCTION_SECURITY, PRODUCTION_SECURITY_ENV, SENIOR, SYSTEM, owner_session
 
 # Test-only passwords. Never use a real password in test code.
 PASSWORD = "test-only-password-1"
@@ -55,7 +55,14 @@ def browser(client):
     with SessionLocal() as db:
         for user_id in (ADMIN, SENIOR, JUNIOR, NURSE):
             auth.set_password(db, user_id, PASSWORD)
-    return lambda: TestClient(app)
+
+    def new_browser():
+        page = TestClient(app)
+        if identity.clinical_mode():
+            page.headers["X-Patient-Id"] = identity.DEFAULT_PATIENT_ID  # no default patient in clinical mode (AZ-12)
+        return page
+
+    return new_browser
 
 
 def sign_in(browser, user_id: str, password: str = PASSWORD):
@@ -132,6 +139,7 @@ def test_a_deactivated_account_cannot_sign_in(browser):
         with SessionLocal() as db:
             db.get(StaffUser, NURSE).is_active = True
             db.commit()
+        identity.load_database_users()  # clinical mode: the directory follows the users table (AZ-17)
 
 
 def test_passwords_are_stored_as_argon2id_with_the_owasp_setting(browser):
@@ -194,6 +202,8 @@ def test_sign_out_ends_the_session(browser):
     assert page.get("/api/meta").status_code == 401
 
 
+@pytest.mark.skipif(settings.clinical_pg_schema, reason="clinical mode: the directory follows the users table (AZ-17), "
+                    "so removal is deactivation; see test_deactivating_a_user_ends_their_sessions_at_once_and_for_good")
 def test_a_user_removed_after_sign_in_loses_access(browser, monkeypatch):
     page = signed_in(browser, NURSE)
     monkeypatch.delitem(identity.DIRECTORY, NURSE)
@@ -527,6 +537,7 @@ def test_a_device_cookie_does_not_reach_a_deactivated_account(browser, clock):
         with SessionLocal() as db:
             db.get(StaffUser, JUNIOR).is_active = True
             db.commit()
+        identity.load_database_users()  # clinical mode: the directory follows the users table (AZ-17)
 
 
 def _other_key_cookie() -> str:
@@ -698,10 +709,12 @@ GOOD = {"session_secret": "s" * 32, "system_link_secret": "k" * 32}
     ("production", {"session_secret": "z" * 40, "system_link_secret": "z" * 40}, False, True),  # the same value twice
 ])
 def test_startup_refuses_unsafe_configurations(env, values, under_pytest, refused):
-    # (Phase 4) a production start on PostgreSQL also needs the owner login for migrations; it is a good configuration here.
-    config = dataclasses.replace(Settings(), medibytes_env=env, migration_database_url="postgresql+psycopg://owner:o@localhost/other",
-                                 demo_sqlite_ok=True,  # these cases are about secrets and names; SQLite in production is AUD-05
-                                 **{"session_secret": "", "system_link_secret": "", **values})
+    # These cases are about secrets and names, so the database is fixed rather than read from the environment (which is
+    # plain PostgreSQL in one CI job, refused in production by AZ-14): the production shape, clinical PostgreSQL with a
+    # separate owner login for migrations (Phase 4). SQLite in production is AUD-05, PostgreSQL without the schema AZ-14.
+    config = dataclasses.replace(Settings(), medibytes_env=env, database_url="postgresql+psycopg://medibytes_app:a@localhost/medibytes",
+                                 clinical_pg_schema=True, migration_database_url="postgresql+psycopg://owner:o@localhost/other",
+                                 **{"session_secret": "", "system_link_secret": "", **PRODUCTION_SECURITY, **values})
     problems = startup_problems(config, under_pytest=under_pytest)
     assert bool(problems) is refused, problems
     assert not any(v and v in p for v in values.values() for p in problems)  # secrets never in the message
@@ -724,7 +737,8 @@ def test_the_server_refuses_to_start_in_test_mode_or_unsafe_production_in_any_ca
 
 def test_production_with_both_secrets_starts_and_development_needs_none(tmp_path):
     # Production on SQLite starts only as a declared demo (AUD-05; see test_aud05_sqlite_production.py).
-    assert _start(tmp_path, MEDIBYTES_ENV=" Production ", SESSION_SECRET="s" * 32, SYSTEM_LINK_SECRET="k" * 32, DEMO_SQLITE_OK="1").returncode == 0
+    assert _start(tmp_path, MEDIBYTES_ENV=" Production ", SESSION_SECRET="s" * 32, SYSTEM_LINK_SECRET="k" * 32, DEMO_SQLITE_OK="1",
+                  **PRODUCTION_SECURITY_ENV).returncode == 0
     assert _start(tmp_path, MEDIBYTES_ENV="").returncode == 0
     assert _start(tmp_path, MEDIBYTES_ENV="development").returncode == 0
 
@@ -815,6 +829,7 @@ def test_deactivating_a_user_ends_their_sessions_at_once_and_for_good(browser):
         with SessionLocal() as db:
             db.get(StaffUser, NURSE).is_active = True
             db.commit()
+        identity.load_database_users()  # clinical mode: the directory follows the users table (AZ-17)
     assert copy.get("/api/auth/me").status_code == 401  # reactivating does not bring the session back
 
 
@@ -921,7 +936,8 @@ def test_reset_workspace_keeps_everyone_signed_in(browser):
 
 def test_all_four_roles_keep_their_permissions_through_a_session_row(browser):
     # Today's PERMISSIONS table, pinned: a session must never widen or narrow what a role may do.
-    expected = {ADMIN: 11, SENIOR: 27, JUNIOR: 17, NURSE: 7}  # Admin gained manage_accounts (Phase 2)
+    # Admin gained manage_accounts (Phase 2) and review_care_team; lost progress_report and upload_document (D-AZ-12)
+    expected = {ADMIN: 10, SENIOR: 27, JUNIOR: 17, NURSE: 7}
     for user_id, count in expected.items():
         page = signed_in(browser, user_id)
         me = page.get("/api/auth/me").json()

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import os
 from email import policy
@@ -11,6 +12,14 @@ from types import SimpleNamespace
 from typing import Any
 
 import httpx
+
+# D-AZ-05 / D-AZ-07: what a production configuration needs for MFA and notices, as Settings fields and as environment
+# variables. Test values only: the MFA key is generated per run.
+_TEST_MFA_KEY = base64.b64encode(os.urandom(32)).decode()
+PRODUCTION_SECURITY = {"mfa_mode": "enforce", "mfa_required_roles": frozenset({"doctor", "senior_doctor", "junior_doctor", "nurse"}),
+                       "mfa_encryption_key": _TEST_MFA_KEY, "mfa_encryption_key_id": "test1", "user_notices": "on"}
+PRODUCTION_SECURITY_ENV = {"MFA_MODE": "enforce", "MFA_REQUIRED_ROLES": "doctor,senior_doctor,junior_doctor,nurse",
+                           "MFA_ENCRYPTION_KEY": _TEST_MFA_KEY, "MFA_ENCRYPTION_KEY_ID": "test1", "USER_NOTICES": "on"}
 
 ASTHMA = (
     "Doctor: Good morning, what brings you in today?\n"

@@ -1,4 +1,7 @@
-"""Give a staff member a one-time reset code from the server: ``python -m app.issue_reset_code u_arjun`` (from backend/).
+"""Give a staff member a one-time reset code from the server (from backend/):
+``python -m app.issue_reset_code <user_id> [--reason "why"] [--operator "your name"]``.
+--reason and --operator are required for a Senior Doctor or Admin account, which only this command recovers (D-AZ-06);
+both go into the audit entry with the server account the command ran under.
 
 For onboarding and for recovery when no Admin can do it in the app. The code is the same as an Admin's (32 random
 bytes, 15 minutes, single use, only its SHA-256 stored): the operator hands it over in person and the person chooses
@@ -10,21 +13,37 @@ from __future__ import annotations
 
 import sys
 
+from .config import operator_refusal, settings
 from .db import SessionLocal, init_db
+from .errors import UserFacingError
+from .reset_mfa import os_account, parse
 from .services import identity, password_reset
+
+USAGE = 'Usage: python -m app.issue_reset_code <user_id> [--reason "why"] [--operator "your name"]'
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 1:
-        print("Usage: python -m app.issue_reset_code <user_id>", file=sys.stderr)
+    args = parse(argv, ("--reason", "--operator"))
+    if args is None:
+        print(USAGE, file=sys.stderr)
         return 2
+    user_id, flags = args
+    if refusal := operator_refusal(settings):
+        print(refusal, file=sys.stderr)
+        return 1
     init_db()
-    target = identity.DIRECTORY.get(argv[0])
+    target = identity.DIRECTORY.get(user_id)
     if target is None:
-        print(f"No active staff member {argv[0]}; nothing was issued.", file=sys.stderr)
+        print(f"No active staff member {user_id}; nothing was issued.", file=sys.stderr)
+        return 1
+    try:
+        record = password_reset.operator_record(target, flags.get("--reason"), flags.get("--operator"), os_account())
+    except UserFacingError as problem:
+        print(f"{problem}; nothing was issued.", file=sys.stderr)
         return 1
     with SessionLocal() as db:
-        code, expires_at = password_reset.issue(db, target, None)
+        code, expires_at = password_reset.issue(db, target, None, operator=record)
+        password_reset.note_both_steps(db, target, "password_reset_code_issued", record)
     print(f"Reset code for {target.id}, valid until {expires_at.replace('T', ' ')}. Hand it over in person:\n{code}")
     return 0
 

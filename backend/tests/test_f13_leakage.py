@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from app import clock
+from app.config import settings
 from app.db import SessionLocal
 from app.models import BillLineItem, Encounter, Patient
 from app.models_ext.f13_tariff import TariffItem
@@ -107,7 +108,7 @@ def test_api_keeps_result_shape_and_dashboard_count(client):
     assert set(body) >= {"findings", "count", "summary"}
     assert body["count"] == len(body["findings"]) == 4
     assert set(body["findings"][0]) >= {"id", "procedure", "billing_status", "explanation", "evidence_event_ids"}
-    dash = client.get("/api/dashboard?encounter_id=enc_ipd_1", headers=ADMIN).json()
+    dash = client.get("/api/dashboard?encounter_id=enc_ipd_1", headers=ADMIN).json()  # billing figures: revenue_work
     assert dash["illustrative"]["leakage_identified"] == 3
 
 
@@ -264,7 +265,11 @@ def test_a_newly_registered_outpatient_has_no_bed_day_charge(client):
 
 
 
-@pytest.mark.parametrize("kind", ["Daycare", "inpatient", None])
+# The clinical schema allows only OPD, IPD, ICU, DAYCARE and ER, so odd spellings cannot be stored there.
+odd_kind = pytest.mark.skipif(bool(settings.clinical_pg_schema), reason="encounters_kind_check forbids this kind")
+
+
+@pytest.mark.parametrize("kind", [pytest.param("Daycare", marks=odd_kind), pytest.param("inpatient", marks=odd_kind), "DAYCARE", None])
 def test_any_admitted_encounter_other_than_opd_still_has_bed_days(client, kind):
     _encounter("enc_f13_other", datetime(2026, 10, 10, 8, 0), datetime(2026, 10, 14, 7, 0), kind=kind)
     finding = _by_code(_leak("enc_f13_other"), "ROOM2")[0]

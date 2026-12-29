@@ -1,5 +1,6 @@
 """Security events for monitoring: failed sign-ins (401), throttled sign-ins (429), a busy sign-in (503), and from
 Phase 2 wrong authenticator codes, wrong reset codes, breached passwords and required MFA not yet set up.
+Since authorization Phase 1, refused authorization requests too (``access_denied``, written by services/policy.py).
 
 Not the audit trail. Phase 5 decided the tamper-evident audit chain records successful sign-in, sign-out and
 password change only, and it is the clinical record of who did what. These events go to the application log
@@ -44,6 +45,8 @@ SESSIONS_REVOKED_ROLE_CHANGE = "sessions_revoked_role_change"  # a role in force
 PASSKEY_COUNTER_ROLLBACK = "passkey_counter_rollback"  # a signed passkey response whose counter went back: blocked
 CARE_TEAM_WOULD_DENY = "care_team_would_deny"  # CARE_TEAM_MODE=log: first open of a patient outside the care team
 PASSKEY_POLICY_REFUSED = "passkey_policy_refused"  # a passkey stored in the computer itself, without an exception
+ACCESS_DENIED = "access_denied"  # an authorization refusal (services/policy.py): role, patient, record, step
+OPERATOR_BOTH_STEPS = "operator_both_steps"  # one server account did both recovery steps for a Senior/Admin in 24 h
 
 REPEAT_WINDOW_SECONDS = 60  # a throttled or busy event for one name is written at most this often
 MAX_TRACKED = 10_000  # names remembered for that, oldest dropped first, so memory stays bounded
@@ -146,6 +149,55 @@ def record_account_event(event: str, *, account: str | None, status: int | None 
         elif event == PASSKEY_COUNTER_ROLLBACK:
             security_alerts.passkey_counter_rollback(account)
     except Exception:  # logging must never decide a sign-in
+        pass
+
+
+def record_operator_both_steps(*, account: str, action: str, os_account: str, operator: str, reason: str) -> None:
+    """One server account issued a Senior Doctor or Admin a reset code and reset their authenticator within 24 hours
+    (allowed, D-AZ-06, but it is a full takeover path, so it is logged for review). Never raises. The operator's stated
+    name and reason are the ones the operator typed, also in the audit entry; never a code or a password."""
+    try:
+        log.info(json.dumps({
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "event": OPERATOR_BOTH_STEPS,
+            "tenant": settings.tenant_id,
+            "account": account,
+            "action": action,
+            "os_account": os_account,
+            "operator": operator,
+            "reason": reason,
+        }, separators=(",", ":")))
+    except Exception:  # logging must never decide a recovery
+        pass
+
+
+def record_access_denied(*, rule: str, action: str | None, status: int, account: str | None, role: str | None,
+                         route: str | None) -> None:
+    """Write one authorization refusal (services/policy.py). Never raises. Fixed words and ids only: no message,
+    name, patient id or request path (the route is its template). Repeats of one account, rule, action and route
+    are written once a minute at most, with the count left out."""
+    try:
+        repeats = _repeats_to_report(ACCESS_DENIED, f"{account}|{rule}|{action}|{route}")
+        if repeats is None:
+            return
+        request = identity.audit_context()
+        entry = {
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "event": ACCESS_DENIED,
+            "status": status,
+            "tenant": settings.tenant_id,
+            "account": account,
+            "role": role,
+            "action": action,
+            "rule": rule,
+            "method": request.get("request_method"),
+            "route": route,
+            "request_id": request.get("request_id"),
+        }
+        if repeats:
+            entry["repeats_not_logged"] = repeats
+        log.info(json.dumps(entry, separators=(",", ":")))
+    except Exception:  # logging must never decide a request
         pass
 
 

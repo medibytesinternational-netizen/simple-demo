@@ -31,8 +31,10 @@ def ingest_fhir(body: FhirIngestRequest, db: Session = Depends(get_db)):
     return result
 
 
-@router.get("/integrations/status")
+@router.get("/integrations/status", dependencies=[Depends(require("view_insights"))])
 def integration_status(db: Session = Depends(get_db)):
+    """Link health, outbound queue and integration host: infrastructure detail for the Admin only (D-AZ-12).
+    No screen reads it at present (the banner in features/s17 is not mounted)."""
     return outbox.status(db)
 
 

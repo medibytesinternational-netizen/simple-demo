@@ -12,7 +12,7 @@ import sys
 
 from sqlalchemy import select
 
-from .config import settings
+from .config import operator_refusal, settings
 from .db import SessionLocal, init_db
 from .models import StaffUser
 from .services import auth, identity
@@ -34,6 +34,9 @@ def main(argv: list[str]) -> int:
     if len(argv) != 1:
         print("Usage: python -m app.set_password <user_id>", file=sys.stderr)
         return 2
+    if refusal := operator_refusal(settings):
+        print(refusal, file=sys.stderr)
+        return 1
     init_db()
     with SessionLocal() as db:
         refusal = bootstrap_refusal(db, argv[0])

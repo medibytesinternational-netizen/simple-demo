@@ -53,22 +53,27 @@ def _recent_audit(db: Session, statement) -> list[dict]:
     return [_audit_dict(entry) for entry in db.scalars(statement)]
 
 
-def _billing_for_admin(body: dict) -> dict:
-    """Billing figures are for whoever holds revenue_work (the Admin), like every /revenue route. Applied to the
-    response only: the helpers below read these fields themselves."""
+# Billing figures on the dashboards are for whoever holds revenue_work (the Admin), like every /revenue route
+# (authorization assessment AZ-07): the Senior's dashboard keeps the clinical and queue counts only.
+BILLING_FIGURES = ("revenue_at_risk", "leakage_identified")
+
+
+def _without_billing(payload: dict) -> dict:
+    """The dashboard as the acting person may see it: billing blocks and counts removed without revenue_work."""
     if identity.can("revenue_work"):
-        return body
-    body.pop("claim")
-    for key in ("revenue_at_risk", "leakage_identified"):
-        body["illustrative"].pop(key)
-    for part in (body.get("summary", {}), body.get("operational", {}), *body.get("patients", [])):
-        part.pop("claim_gaps", None)
-    return body
+        return payload
+    payload.pop("claim", None)
+    for figure in BILLING_FIGURES:
+        payload.get("illustrative", {}).pop(figure, None)
+    for counts in (payload.get("operational"), payload.get("summary"), *payload.get("patients", [])):
+        if counts is not None:
+            counts.pop("claim_gaps", None)
+    return payload
 
 
 @router.get("/hospital/dashboard", dependencies=[Depends(identity.require("view_dashboard"))])
 def hospital_dashboard_view(db: Session = Depends(get_db)):
-    return _billing_for_admin(hospital_dashboard(db))
+    return _without_billing(hospital_dashboard(db))
 
 
 # What the Patient list and search show; billing and queue counts stay on the dashboard.
@@ -141,7 +146,7 @@ def _hospital_dashboard(db: Session) -> dict:
     # hospital-wide. Pin the patient (keeping the acting user) while it is computed.
     tokens = identity.set_context(identity.acting_user().id, identity.DEFAULT_PATIENT_ID)
     try:
-        primary = dashboard(None, db)
+        primary = _encounter_dashboard(None, db)
     finally:
         identity.reset_context(tokens)
     rows = []
@@ -279,11 +284,11 @@ def _hospital_dashboard(db: Session) -> dict:
 
 
 @router.get("/dashboard", dependencies=[Depends(identity.require("view_dashboard"))])
-def dashboard_view(encounter_id: str | None = None, db: Session = Depends(get_db)):
-    return _billing_for_admin(dashboard(encounter_id, db))
+def dashboard(encounter_id: str | None = None, db: Session = Depends(get_db)):
+    return _without_billing(_encounter_dashboard(encounter_id, db))
 
 
-def dashboard(encounter_id: str | None, db: Session) -> dict:
+def _encounter_dashboard(encounter_id: str | None, db: Session) -> dict:
     patient, encounter, state = _state(db, encounter_id)
     prep = claim_prep(db, patient, encounter, state)
     leak = leakage(db, patient, encounter, state)
@@ -441,7 +446,12 @@ def demo_reset(mode: Literal["start", "rehearsal"] = "rehearsal", db: Session = 
         raise HTTPException(403, "Demo reset is disabled for a production hospital")
     if not login_can_delete(db):
         raise HTTPException(403, "Demo reset needs the demo database login (with DELETE permission); this is the production login")
-    reset_demo(db, mode)
+    # The demo reset is about the demo patient, whoever is open (clinical mode may have none: AZ-12).
+    tokens = identity.set_context(identity.acting_user().id, identity.DEFAULT_PATIENT_ID)
+    try:
+        reset_demo(db, mode)
+    finally:
+        identity.reset_context(tokens)
     credits.reset(db)
     db.commit()
     return {"ok": True, "mode": mode}

@@ -503,7 +503,13 @@ export function NotesPage() {
                 {uploadLab.isPending ? <div className="banner mb-2" role="status"><span className="spinner" /> Reading report...</div> : null}
                 {labResult ? (
                   <div className={`banner ${labResult.ocr_status === "confirmed" || labResult.auto_committed ? "success" : "warning"} mb-2`} role="status">
-                    {labResult.ocr_status === "confirmed" || labResult.auto_committed ? (
+                    {labResult.results_status === "unconfirmed" ? (
+                      <div>
+                        Processing of {labResult.filename} is complete. The results are UNCONFIRMED and not in the record until a doctor confirms or rejects them.
+                        {Array.isArray(labResult.new_alerts) && labResult.new_alerts.length ? ` Safety alerts raised: ${labResult.new_alerts.map((a: any) => a.title).join("; ")}.` : ""}{" "}
+                        <Link to="/documents?tab=inbound">Review in Documents</Link>
+                      </div>
+                    ) : labResult.ocr_status === "confirmed" || labResult.auto_committed ? (
                       <div>
                         Saved {Array.isArray(labResult.labs) ? labResult.labs.length : labResult.extracted?.fields?.length ?? 0} result(s) from {labResult.filename} to the record as unreviewed. They are in the table below; a doctor still reviews each one.
                       </div>

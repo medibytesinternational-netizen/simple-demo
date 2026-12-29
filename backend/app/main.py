@@ -70,7 +70,7 @@ app.include_router(router)
 async def request_context_middleware(request: Request, call_next):
     """Give the request a random id and remember its method and path for the audit trail. It wraps every route,
     sign-in and sign-out included."""
-    token = identity.set_request_context(request.method, request.url.path)
+    token = identity.set_request_context(request.method, request.url.path, request.scope)
     try:
         return await call_next(request)
     finally:

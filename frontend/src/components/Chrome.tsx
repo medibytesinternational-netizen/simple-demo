@@ -236,3 +236,17 @@ export function NotForRole({ role, page }: { role: AppRole; page: string }) {
     </div>
   );
 }
+
+/** A patient page with no patient open (clinical mode never falls back to the demo patient: AZ-12). */
+export function NoPatientSelected({ page, listTo }: { page: string; listTo?: string }) {
+  return (
+    <div className="page">
+      <section className="his-box">
+        <h2 className="his-box-title">No patient selected</h2>
+        <p className="his-box-empty">
+          {page} shows one patient's record. {listTo ? <><Link to={listTo}>Open a patient from the Patients list</Link>.</> : "Open a patient's record first."}
+        </p>
+      </section>
+    </div>
+  );
+}

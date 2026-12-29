@@ -36,7 +36,7 @@ from app.models import Alert, Encounter, Patient, Task
 from app.seed import ensure_seed
 from app.services import auth
 
-from .helpers import ADMIN, user
+from .helpers import ADMIN, PRODUCTION_SECURITY, user
 
 A, B = "rls_hospital_a", "rls_hospital_b"
 WHEN = datetime(2026, 10, 20, 9, 0)
@@ -49,7 +49,7 @@ def _production(**changes) -> Settings:
     fields = dict(
         medibytes_env="production", session_secret="s" * 40, system_link_secret="t" * 40,
         database_url="postgresql+psycopg://medibytes_app:x@db/medibytes", clinical_pg_schema=True,
-        migration_database_url="postgresql+psycopg://medibytes_migrator:y@db/medibytes",
+        migration_database_url="postgresql+psycopg://medibytes_migrator:y@db/medibytes", **PRODUCTION_SECURITY,
     )
     return dataclasses.replace(settings, **{**fields, **changes})
 
@@ -424,11 +424,11 @@ def test_the_tenants_migration_steps_down_and_up_and_the_app_starts_on_it(rls, t
                         conn.execute(text("SELECT count(*) FROM pg_policy WHERE polrelid = 'tenants'::regclass")).scalar_one())
 
         alembic("upgrade", "head")
-        assert state() == ("0019_user_notices", (True, True), 1)
+        assert state() == ("0020_security_rollout", (True, True), 1)
         alembic("downgrade", "0009_user_sessions")  # steps back over 0016 (passkeys), 0015 (sessions, Phase 3), 0014 (auth Phase 2), 0013 (recent patients), 0012 (Phase 7), 0011 (Phase 5) and 0010
         assert state() == ("0009_user_sessions", (False, False), 0)
         alembic("upgrade", "head")
-        assert state() == ("0019_user_notices", (True, True), 1)
+        assert state() == ("0020_security_rollout", (True, True), 1)
     finally:
         with rls.admin.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
             conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
@@ -500,13 +500,21 @@ def test_list_and_single_record_queries_are_confined_to_the_hospital(rls):
 # ---------------------------------------------------------------- writes: change, move and insert
 @needs_pg
 def test_no_table_lets_one_hospital_change_delete_or_insert_rows_of_another(rls):
+    from app.db_roles import FIXED_TABLES
+
+    no_update = {"audit_entries", *FIXED_TABLES}
     for table in rls.tables:
-        if table == "audit_entries":  # no login may UPDATE the audit trail at all (Phase 5), so it is refused before row security
+        # no login may UPDATE the audit trail (Phase 5) or UPDATE or DELETE the fixed MFA deadline (D-AZ-05):
+        # refused by the grants before row security
+        if table in no_update:
             _refused(rls.app, A, f'UPDATE "{table}" SET tenant_id = tenant_id WHERE tenant_id = :b', {"b": B})
+        if table in FIXED_TABLES:
+            _refused(rls.app, A, f'DELETE FROM "{table}" WHERE tenant_id = :b', {"b": B})
         with as_tenant(rls.app, A) as conn:
-            if table != "audit_entries":
+            if table not in no_update:
                 assert conn.execute(text(f'UPDATE "{table}" SET tenant_id = tenant_id WHERE tenant_id = :b'), {"b": B}).rowcount == 0, table
-            assert conn.execute(text(f'DELETE FROM "{table}" WHERE tenant_id = :b'), {"b": B}).rowcount == 0, table
+            if table not in FIXED_TABLES:
+                assert conn.execute(text(f'DELETE FROM "{table}" WHERE tenant_id = :b'), {"b": B}).rowcount == 0, table
         for tenant in (A, None, "no_such_hospital"):  # naming the other hospital on the new row, whoever we claim to be
             _refused(rls.app, tenant, f'INSERT INTO "{table}" (tenant_id) VALUES (:b)', {"b": B}, rls=True)
         # The same insert for our own hospital is stopped by the table's own rules instead (the policy lets it through).

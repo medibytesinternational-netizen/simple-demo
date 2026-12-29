@@ -13,8 +13,8 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import get_db
 from ..models import CareTeamObservation
-from ..services import care_team
-from ..services.identity import ADMIN, acting_user
+from ..services import care_team, policy
+from ..services.identity import acting_user, require
 
 router = APIRouter()
 
@@ -30,7 +30,7 @@ def declare_break_glass(patient_id: str, body: BreakGlass, db: Session = Depends
         raise HTTPException(409, "Care-team access is not switched on")
     user = acting_user()
     if user.role not in settings.care_team_roles:
-        raise HTTPException(403, "Break-glass is for clinical staff on care teams")
+        raise policy.refuse(policy.CARE_TEAM_ROLE, "Break-glass is for clinical staff on care teams", action="break_glass")
     try:
         row = care_team.break_glass(db, user, patient_id, body.reason)
     except care_team.CareTeamError as exc:
@@ -38,11 +38,9 @@ def declare_break_glass(patient_id: str, body: BreakGlass, db: Session = Depends
     return {"expires_at": row.expires_at.isoformat()}
 
 
-@router.get("/care-team/review")
+@router.get("/care-team/review", dependencies=[Depends(require("review_care_team"))])
 def review(db: Session = Depends(get_db)):
     """Admin: who opened which patient outside any care team (log mode), most recent first."""
-    if acting_user().role != ADMIN:
-        raise HTTPException(403, "Only an Admin can review care-team access")
     rows = db.scalars(select(CareTeamObservation).order_by(CareTeamObservation.last_seen.desc()).limit(500)).all()
     return {"mode": settings.care_team_mode, "observations": [
         {"user_id": r.user_id, "patient_id": r.patient_id, "first_seen": r.first_seen.isoformat(),
