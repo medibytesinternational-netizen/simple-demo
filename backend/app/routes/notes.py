@@ -14,6 +14,7 @@ from ..services import uploads
 from ..services.identity import acting_name, acting_user, can, require
 from ..services.context import build_context, create_transcript_event
 from ..services.drafts import (
+    REVENUE_DRAFTS,
     create_draft,
     draft_to_dict,
 )
@@ -266,5 +267,7 @@ def latest_notes(feature: str | None = None, encounter_id: str | None = None, db
     stmt = select(Draft).where(Draft.patient_id == patient.id, Draft.encounter_id == encounter.id).order_by(Draft.created_at.desc()).limit(10)
     if feature:
         stmt = stmt.where(Draft.feature == feature)
+    if not can("revenue_work"):  # as in GET /drafts
+        stmt = stmt.where(Draft.feature.not_in(REVENUE_DRAFTS))
     rows = list(db.scalars(stmt))
     return {"drafts": [draft_to_dict(draft) for draft in rows]}

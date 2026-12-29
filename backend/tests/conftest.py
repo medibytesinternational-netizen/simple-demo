@@ -14,11 +14,11 @@ if _test_database_url:
     if not _test_database_url.startswith(("sqlite://", "postgresql://", "postgresql+psycopg://")):
         raise RuntimeError("TEST_DATABASE_URL must point to SQLite or PostgreSQL")
     os.environ["DATABASE_URL"] = _test_database_url
-    # Optional: run the app as a non-owner login (see app/db_roles.py) and migrate as the owner.
-    if os.environ.get("TEST_MIGRATION_DATABASE_URL"):
-        os.environ["MIGRATION_DATABASE_URL"] = os.environ["TEST_MIGRATION_DATABASE_URL"]
 else:
     os.environ["DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
+# Optional: run the app as a non-owner login (see app/db_roles.py) and migrate as the owner. Always set, so the owner
+# login in a developer's own .env can never be picked up and a test never writes to their real database.
+os.environ["MIGRATION_DATABASE_URL"] = os.environ.get("TEST_MIGRATION_DATABASE_URL", "")
 # Uploads, signed notes and intake files go to the temporary folder too, never the real uploads/.
 os.environ["UPLOADS_DIR"] = f"{_tmp}/uploads"
 os.environ["LLM_MODE"] = "cached"
@@ -32,6 +32,9 @@ os.environ["SYSTEM_LINK_SECRET"] = "test-system-secret-ci"
 # Test mode: tests name the acting user with X-User-Id (helpers.user / acting_as) instead of signing in.
 os.environ["MEDIBYTES_ENV"] = "test"
 os.environ["SESSION_SECRET"] = "test-session-secret-ci"
+# The reset-code tests are about the code itself, for people with no second factor; the rule that refuses an Admin
+# such a code is on by default and has its own tests (test_reset_code_takeover.py).
+os.environ["RESET_CODE_REQUIRES_SECOND_FACTOR"] = "0"
 os.environ.pop("OPENAI_BASE_URL", None)
 
 import pytest  # noqa: E402

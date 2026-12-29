@@ -197,6 +197,8 @@ def build_context(
         "medication_administration",
     }
     selected = [event for event in events if event.type in priority_types or event.type in {"lab_result", "med_order"}]
+    if feature not in {"F12", "F13"}:  # a clinical draft never quotes the bill: clinicians may not open it
+        selected = [event for event in selected if event.type != "billing"]
     selected = selected[:120]
     allergy_records = [event for event in events if event.type == "allergy_record"]
     context: dict[str, Any] = {

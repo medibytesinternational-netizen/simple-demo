@@ -185,9 +185,7 @@ def edit_referral_form(draft_id: str, body: ReferralFormBody, db: Session = Depe
     draft = _open_form(db, draft_id)
     content = {**(draft.content or {}), **body.content, "format": referral_form.REFERRAL_FORMAT,
                "header": (draft.content or {}).get("header") or {}}
-    content["urgency"] = referral_form.URGENCY.get(content.get("referral_type") or "", "routine")
-    content["specialty"] = str((content.get("department") or {}).get("text") or "")
-    content["specialist"] = str((content.get("unit_chief") or {}).get("text") or "")
+    content.update(referral_form.routing_fields(content))
     content["not_documented"] = referral_form.missing(content)
     try:
         update_draft(db, draft, content)

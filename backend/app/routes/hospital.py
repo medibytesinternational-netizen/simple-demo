@@ -26,6 +26,7 @@ from ..models import (
 )
 from ..seed import reset_demo
 from ..services import auth, credits, identity
+from ..services.drafts import REVENUE_DRAFTS
 from ..services.medicines import unresolved_discrepancies
 from ..services.my_work import my_work
 from ..services.revenue import claim_prep, leakage
@@ -52,9 +53,22 @@ def _recent_audit(db: Session, statement) -> list[dict]:
     return [_audit_dict(entry) for entry in db.scalars(statement)]
 
 
+def _billing_for_admin(body: dict) -> dict:
+    """Billing figures are for whoever holds revenue_work (the Admin), like every /revenue route. Applied to the
+    response only: the helpers below read these fields themselves."""
+    if identity.can("revenue_work"):
+        return body
+    body.pop("claim")
+    for key in ("revenue_at_risk", "leakage_identified"):
+        body["illustrative"].pop(key)
+    for part in (body.get("summary", {}), body.get("operational", {}), *body.get("patients", [])):
+        part.pop("claim_gaps", None)
+    return body
+
+
 @router.get("/hospital/dashboard", dependencies=[Depends(identity.require("view_dashboard"))])
 def hospital_dashboard_view(db: Session = Depends(get_db)):
-    return hospital_dashboard(db)
+    return _billing_for_admin(hospital_dashboard(db))
 
 
 # What the Patient list and search show; billing and queue counts stay on the dashboard.
@@ -99,7 +113,10 @@ def _hospital_dashboard(db: Session) -> dict:
     encounters = list(db.scalars(select(Encounter).order_by(Encounter.admitted_at.desc())))
     everything = db.info["prefetch"]["all"]  # loaded once by prefetched(), which hospital_dashboard opened
     tasks, alerts, documents = everything["tasks"], everything["alerts"], everything["documents"]
-    drafts = list(db.scalars(select(Draft)))
+    draft_rows = select(Draft)
+    if not identity.can("revenue_work"):  # billing drafts are the Admin's, and not in anyone else's counts
+        draft_rows = draft_rows.where(Draft.feature.not_in(REVENUE_DRAFTS))
+    drafts = list(db.scalars(draft_rows))
     referrals = list(db.scalars(select(Referral)))
     investigations = list(db.scalars(select(InvestigationRequest)))
     now = utcnow()
@@ -262,7 +279,11 @@ def _hospital_dashboard(db: Session) -> dict:
 
 
 @router.get("/dashboard", dependencies=[Depends(identity.require("view_dashboard"))])
-def dashboard(encounter_id: str | None = None, db: Session = Depends(get_db)):
+def dashboard_view(encounter_id: str | None = None, db: Session = Depends(get_db)):
+    return _billing_for_admin(dashboard(encounter_id, db))
+
+
+def dashboard(encounter_id: str | None, db: Session) -> dict:
     patient, encounter, state = _state(db, encounter_id)
     prep = claim_prep(db, patient, encounter, state)
     leak = leakage(db, patient, encounter, state)

@@ -9,7 +9,8 @@ from sqlalchemy.orm import Session
 
 from ..errors import UserFacingError
 from ..services.identity import require
-from ..services.identity import acting_name, acting_user
+from ..services.drafts import REVENUE_EVENTS
+from ..services.identity import acting_name, acting_user, can
 from .platform import allowed_actions, user_dict
 from .. import clock
 from ..config import settings
@@ -298,6 +299,8 @@ def patient_timeline(
     scope = [TimelineEvent.patient_id == patient.id, TimelineEvent.status.in_(VISIBLE_STATUSES)]
     if encounter_id:
         scope.append(TimelineEvent.encounter_id == encounter_id)
+    if not can("revenue_work"):  # bills and billing reviews are the Admin's, like every /revenue route
+        scope.append(TimelineEvent.type.not_in(REVENUE_EVENTS))
 
     stmt = select(TimelineEvent).where(*scope)
     if wanted_types:
@@ -331,6 +334,8 @@ def patient_timeline(
 @router.get("/events/{event_id}")
 def event_detail(event_id: str, db: Session = Depends(get_db)):
     event = owned_record(db, TimelineEvent, event_id, "Event")
+    if event.type in REVENUE_EVENTS and not can("revenue_work"):
+        raise HTTPException(404, "Event not found")  # answered like an unknown id
     out = enrich_event(event, _replacements(db, [event.id]).get(event.id))
     out["supersedes"] = supersedes_chain(db, event)
     return out

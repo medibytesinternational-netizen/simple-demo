@@ -11,7 +11,8 @@ ends (ASVS 6.3.1: an attacker gets one guess per 15 minutes once at the cap, not
 * per device: attempts from one browser holding a valid device cookie for the account, issued after an
   earlier successful sign-in there (services/auth.py). While the account's untrusted counter is cooling
   down, that browser can still sign in, within its own limit.
-* signed in, per account: the password or code a signed-in person re-enters for a sensitive action (start_signed_in).
+* signed in, per account: the password a signed-in person re-enters for a sensitive action (start_signed_in), and,
+  counted apart, their second factor (start_signed_in_code), so knowing the password never buys more code guesses.
   Kept apart from the sign-in counter, so wrong passwords typed at the sign-in screen by anyone cannot block the
   real person's re-authentication, password change or Admin recovery actions; it needs a session to touch.
 * reset code, per typed name: attempts to use a reset code (start_reset). Kept apart from sign-in for the same reason:
@@ -58,6 +59,7 @@ ACCOUNT, DEVICE = "account", "device"
 # Signed-in checks: their own namespace in the keyed hash, stored under the account kind so the table and its CHECK
 # need no change. No typed sign-in name can reach this hash: the namespace is a separate field of the hashed text.
 SIGNED_IN = "signed_in"
+SIGNED_IN_CODE = "signed_in_code"  # apart from the password, so a right password never clears wrong codes
 RESET = "reset"  # reset-code attempts: the same arrangement, their own namespace
 
 _now = time.time  # wall-clock seconds, the same in every worker; replaced in tests
@@ -140,8 +142,13 @@ def start(name: str, device_nonce: str | None) -> Attempt:
 
 
 def start_signed_in(user_id: str) -> Attempt:
-    """Count a signed-in person's re-entered password or code (their own counter), or raise Throttled."""
+    """Count a signed-in person's re-entered password (their own counter), or raise Throttled."""
     return _count(Attempt(ACCOUNT, _key_hash(SIGNED_IN, user_id)))
+
+
+def start_signed_in_code(user_id: str) -> Attempt:
+    """Count a signed-in person's code or passkey check (its own counter), or raise Throttled."""
+    return _count(Attempt(ACCOUNT, _key_hash(SIGNED_IN_CODE, user_id)))
 
 
 def start_reset(name: str) -> Attempt:

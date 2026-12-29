@@ -23,7 +23,7 @@ The final independent security review found two High findings and one Medium fin
 - **H2:** one Admin can no longer do both recovery steps for the same person within 24 hours.
 - **M1:** start-up refuses unknown role ids in `MFA_REQUIRED_ROLES`.
 
-One known gap remains for a lead decision (**M-A**, section 2.3): for a staff member with no authenticator, which is everyone while `MFA_MODE=off`, one Admin can issue a reset code, use it, and sign in as that person, including a Senior Doctor.
+One known gap remains for a lead decision (**M-A**, section 2.3): for a staff member with no authenticator, which is everyone while `MFA_MODE=off`, one Admin can issue a reset code, use it, and sign in as that person, including a Senior Doctor. **Closed on 29 December 2026; see section 2.3.**
 
 Test results are in section 7.
 
@@ -131,7 +131,7 @@ Production checks are listed in section 9.
   1. Require a second Admin to approve a reset code for clinical roles (`senior_doctor`, `junior_doctor`, `nurse`).
   2. Accept it until clinical staff have enrolled in MFA. Once someone has enrolled, taking over the account also needs an authenticator reset, which H2 makes a two-Admin action.
   3. Add a notification to the person when a code is issued (no notification channel exists yet).
-- **Status:** **pending lead decision.** The reset-code policy is unchanged until the lead decides.
+- **Status:** **closed in code on 29 December 2026; the lead still has to confirm the choice.** An Admin can no longer issue a reset code for someone whose sign-in would not ask for a second factor they already have (`mfa.sign_in_step` other than `verify`). The server operator issues it with `python -m app.issue_reset_code <user_id>`. `RESET_CODE_REQUIRES_SECOND_FACTOR=0` restores the earlier policy. Still open: one Admin can issue a code, wait 24 hours, and then reset the authenticator (the separation window).
 
 ### 2.4 Breached-password screening (`services/breached_passwords.py`)
 
@@ -258,7 +258,7 @@ Production checks are listed in section 9.
 | 8 | The pending sign-in step and the seed during setup live in the signed (not encrypted) session cookie | The cookie is HttpOnly and the seed is being shown to its owner at that moment anyway. No server state for half-finished sign-ins. |
 | 9 | Throttle rows are never deleted by the app | The production login has no DELETE. Junk names add small, inert rows; `purge_ended_sessions` does not yet remove them (section 8). |
 | 10 | The separation window is 24 hours and is enforced in the app, with no schema change (H2) | Long enough that one Admin cannot finish a takeover in one sitting; short enough not to block normal recovery. A hospital with a single Admin has the server operator do the second step: `python -m app.reset_mfa <user_id>` for the authenticator, or `python -m app.set_password <user_id>` for the password. **The 24-hour window needs lead approval.** |
-| 11 | Reset codes for staff without an authenticator stay a single-Admin action (M-A) | Unchanged until the lead decides; see section 2.3 for the risk and the options. **Pending lead decision.** |
+| 11 | Reset codes for staff without an authenticator stay a single-Admin action (M-A). **Superseded on 29 December 2026: the operator issues them, section 2.3** | Unchanged until the lead decides; see section 2.3 for the risk and the options. **Pending lead decision.** |
 
 ## 5. Files changed
 
@@ -382,7 +382,7 @@ PostgreSQL was not re-run for this round: the code change only adds one field to
 9. **Admin-to-Admin resets** are allowed (decision 3). Since the H2 fix, one Admin can no longer do both recovery steps for the same person within 24 hours. Two Admins acting together still could; that is audited.
 10. **No automated UI tests:** the new screens are covered only by the type check and the build.
 11. **Intermittent storage test:** `test_phase7_storage` failed once in a full SQLite run and passed in every rerun.
-12. **One Admin can sign in as someone with no authenticator** (M-A, section 2.3): a reset code alone is enough. That covers every account while `MFA_MODE=off`. Audited and noticed by the person, but not prevented. **Pending lead decision** on requiring a second Admin.
+12. **One Admin can sign in as someone with no authenticator** (M-A, section 2.3): a reset code alone is enough. That covers every account while `MFA_MODE=off`. **Closed on 29 December 2026** (section 2.3): refused unless the person has a second factor; the operator issues the code instead.
 
 ## 9. Production deployment requirements
 

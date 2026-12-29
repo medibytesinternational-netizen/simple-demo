@@ -349,17 +349,17 @@ export type DashboardData = {
     tasks_total: number;
     tasks_overdue: number;
     documents_pending: number;
-    claim_gaps: number;
+    claim_gaps?: number; // billing: Admin only
     llm_calls: number;
     avg_latency_ms: number;
   };
   illustrative: {
     clinician_minutes_saved: number;
-    revenue_at_risk: number;
-    leakage_identified: number;
+    revenue_at_risk?: number; // billing: Admin only
+    leakage_identified?: number;
     note: string;
   };
-  claim: {
+  claim?: { // billing: Admin only
     status: string;
     missing_documents: string[];
     total_amount: number;
@@ -385,7 +385,7 @@ export type HospitalDashboard = {
     pending_documents: number;
     open_referrals: number;
     pending_investigations: number;
-    claim_gaps: number;
+    claim_gaps?: number; // billing: Admin only
     discharge_reviews: number;
   };
   patients: Array<{
@@ -409,10 +409,10 @@ export type HospitalDashboard = {
     pending_documents: number;
     open_referrals: number;
     pending_investigations: number;
-    claim_gaps: number;
+    claim_gaps?: number; // billing: Admin only
     flags: string[];
   }>;
-  claim: {
+  claim?: { // billing: Admin only
     status: string;
     missing_documents: string[];
     total_amount: number;
@@ -423,8 +423,8 @@ export type HospitalDashboard = {
   };
   illustrative: {
     clinician_minutes_saved: number;
-    revenue_at_risk: number;
-    leakage_identified: number;
+    revenue_at_risk?: number; // billing: Admin only
+    leakage_identified?: number;
     note: string;
   };
   recent_audit: AuditEntry[];

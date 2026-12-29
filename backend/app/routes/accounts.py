@@ -8,6 +8,10 @@ the account menu, and an Admin who has lost their own authenticator asks another
 Separation of duties: one Admin cannot both reset a person's authenticator and issue that person a reset code within
 SEPARATION (either order), or a single Admin could take over both factors and act as that person. Admin-to-Admin
 recovery follows the same rule. A second Admin, or the operator command line, does the other step.
+
+For the same reason an Admin may not issue a code for someone whose sign-in asks for no second factor (everyone while
+MFA_MODE=off): the code alone would sign the Admin in as them. The operator issues it (``python -m
+app.issue_reset_code``). RESET_CODE_REQUIRES_SECOND_FACTOR=0 switches this rule off.
 """
 
 from __future__ import annotations
@@ -96,6 +100,13 @@ def issue_reset_code(user_id: str, db: Session = Depends(get_db)):
     """A one-time code (15 minutes) to hand over in person. Shown once; only its hash is kept."""
     target, admin = _other_person(user_id), identity.acting_user()
     _hold_and_separate(db, target, admin, "reset_code")
+    # "verify" only: with "setup" the Admin would be the one enrolling a phone, and with None nothing else is asked.
+    if settings.reset_code_requires_second_factor and mfa.sign_in_step(db, target) != "verify":
+        db.rollback()  # releases the lock
+        security_events.record_account_event(security_events.ADMIN_SEPARATION_REFUSED, account=target.id, status=403,
+                                             actor=admin.id)
+        raise HTTPException(403, f"{target.name} has no second sign-in step, so a code alone would let you sign in as "
+                                 f"them. The server operator issues it: python -m app.issue_reset_code {target.id}")
     code, expires_at = password_reset.issue(db, target, admin)
     return {"code": code, "expires_at": expires_at, "user_id": target.id}
 

@@ -53,6 +53,15 @@ def _text(value: Any) -> str:
     return str(value.get("text") or "").strip() if isinstance(value, dict) else str(value or "").strip()
 
 
+def routing_fields(content: dict[str, Any]) -> dict[str, str]:
+    """Urgency, specialty and specialist, always worked out from the fields the form shows."""
+    return {
+        "urgency": URGENCY.get(content.get("referral_type") or "", "routine"),
+        "specialty": _text(content.get("department")),
+        "specialist": _text(content.get("unit_chief")),
+    }
+
+
 def missing(content: dict[str, Any]) -> list[str]:
     out = []
     if content.get("referral_type") not in TYPES:

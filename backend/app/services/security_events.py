@@ -39,7 +39,7 @@ MFA_FAILED = "mfa_failed"  # a wrong or replayed authenticator or backup code af
 MFA_NOT_ENROLLED = "mfa_not_enrolled"  # MFA_MODE=log: someone in MFA_REQUIRED_ROLES signed in without it
 RESET_CODE_FAILED = "reset_code_failed"  # a password reset code that is wrong, used or expired
 BREACHED_PASSWORD = "breached_password"  # a new password found in the breached list (accepted in log mode)
-ADMIN_SEPARATION_REFUSED = "admin_separation_refused"  # one Admin tried both recovery steps on one person in 24 h
+ADMIN_SEPARATION_REFUSED = "admin_separation_refused"  # one Admin tried to take both recovery steps, or one that is enough alone
 SESSIONS_REVOKED_ROLE_CHANGE = "sessions_revoked_role_change"  # a role in force differed from the one a session was granted
 PASSKEY_COUNTER_ROLLBACK = "passkey_counter_rollback"  # a signed passkey response whose counter went back: blocked
 CARE_TEAM_WOULD_DENY = "care_team_would_deny"  # CARE_TEAM_MODE=log: first open of a patient outside the care team

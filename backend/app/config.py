@@ -168,6 +168,9 @@ class Settings:
     # ASVS 6.4.4: an authenticator reset records how the person's identity was checked when the Admin (or operator)
     # gives it; MFA_RESET_REQUIRES_IDENTITY_CHECK=1 refuses a reset without it, once the hospital approves the procedure.
     mfa_reset_requires_identity_check: bool = _bool(os.getenv("MFA_RESET_REQUIRES_IDENTITY_CHECK", "0"))
+    # A reset code alone signs in as anyone whose sign-in asks for no second factor, so an Admin may not issue one for
+    # such a person: the server operator does (`python -m app.issue_reset_code`). 0 lets one Admin do it again.
+    reset_code_requires_second_factor: bool = _bool(os.getenv("RESET_CODE_REQUIRES_SECOND_FACTOR") or "1")  # blank is on
     # In-app sign-in security notices to their owner (services/user_notices.py, ASVS 6.3.5, 6.3.7): off | on. Off until
     # the hospital approves the events and the wording.
     user_notices: str = os.getenv("USER_NOTICES", "off").strip().lower()

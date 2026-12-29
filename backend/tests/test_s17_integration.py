@@ -596,3 +596,39 @@ def test_a_next_page_link_to_another_server_is_not_followed(client, mock):
     finally:
         db.close()
     assert result["errors"] == 1 and "different server" in result["details"][0]["reason"]
+
+
+def _pull_from(base, fetch):
+    db = SessionLocal()
+    try:
+        result = pull.pull(db, base, "MB-1001", SYSTEM, fetch=fetch)
+        db.commit()
+        return result
+    finally:
+        db.close()
+
+
+def test_results_of_a_patient_with_another_number_are_not_filed(client, mock):
+    asked = []
+
+    def fetch(url):  # a server that ignores the identifier search
+        asked.append(url)
+        return {"entry": [{"resource": patient_resource("MB-9999") if "/Patient" in url else lab("o1", "Potassium", 6.9, "mmol/L")}]}
+
+    result = _pull_from(mock.base, fetch)
+    assert result["errors"] == 1 and "no patient with that number" in result["details"][0]["reason"]
+    assert fhir_events() == [] and len(asked) == 1
+
+
+def test_a_next_page_link_that_drops_https_is_not_followed(client, mock):
+    asked = []
+
+    def fetch(url):
+        asked.append(url)
+        if "/Patient" in url:
+            return {"entry": [{"resource": patient_resource()}]}
+        return {"entry": [], "link": [{"relation": "next", "url": "http://hms.example/Observation?page=2"}]}
+
+    result = _pull_from("https://hms.example", fetch)
+    assert result["errors"] == 1 and "different server" in result["details"][0]["reason"]
+    assert all(url.startswith("https://") for url in asked)

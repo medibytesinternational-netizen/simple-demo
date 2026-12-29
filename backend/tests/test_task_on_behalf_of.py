@@ -336,5 +336,5 @@ def test_open_record_button_is_disabled_for_a_record_that_is_not_browsable():
 def test_the_dashboard_row_type_declares_browsable_as_optional():
     source = _frontend("src", "types.ts")
     block = source[source.index("export type HospitalDashboard"):]
-    block = block[: block.index("claim: {")]
+    block = block[: block.index("claim?: {")]
     assert "browsable?: boolean;" in block

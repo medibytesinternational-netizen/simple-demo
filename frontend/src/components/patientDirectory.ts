@@ -41,7 +41,7 @@ export function ageFrom(dob: string, now = new Date()) {
 
 export function usePatientDirectory() {
   const preview = usePreviewState();
-  const dashboard = useQuery<HospitalDashboard>({ queryKey: ["hospital-dashboard"], queryFn: () => get("/hospital/patients") });
+  const dashboard = useQuery<HospitalDashboard>({ queryKey: ["hospital-patients"], queryFn: () => get("/hospital/patients") });
   const seedRows = dashboard.data?.patients || [];
   const details = useQueries({
     queries: seedRows.map((row) => ({

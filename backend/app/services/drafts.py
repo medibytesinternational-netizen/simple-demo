@@ -211,17 +211,9 @@ def create_draft(
         role = content.get("role") if content.get("role") in ("doctor", "nurse") else default_role()
         content = {**content, "role": role, "header": header(patient, encounter)}
     if feature == "F11" and content.get("format") == "referral_v2":
-        from .referral_form import URGENCY, header
+        from .referral_form import header, routing_fields
 
-        text = lambda value: str((value or {}).get("text") or "").strip() if isinstance(value, dict) else ""
-        referral_type = content.get("referral_type") or ""
-        content = {
-            **content,
-            "header": header(patient, encounter),
-            "urgency": URGENCY.get(referral_type, "routine"),
-            "specialty": text(content.get("department")),
-            "specialist": text(content.get("unit_chief")),
-        }
+        content = {**content, "header": header(patient, encounter), **routing_fields(content)}
     draft = Draft(
         id=new_id("drf"),
         feature=feature,
@@ -275,10 +267,13 @@ def _keep_progress_table(draft: Draft, content: dict[str, Any]) -> dict[str, Any
     Who may edit or approve it is decided from the draft as saved (may_act_on_draft): nurses sign the nurse table,
     the doctors' table needs a Senior. An edit or an approval replaces the saved content, so the `role` and `format`
     it sends must not be able to move the note to another table (a nurse signing into the doctors' table, which
-    also raises investigation requests) or out of the progress-note rules."""
+    also raises investigation requests) or out of the progress-note rules. Only the fields the signer is shown are
+    kept: a hidden plan would otherwise be signed unseen and print on the discharge report."""
     saved = draft.content or {}
     if draft.feature == "F4" and saved.get("format") == "progress_v2":
-        return {**content, "format": "progress_v2", "role": _progress_table(saved)}
+        from .progress import table_fields
+
+        return {**table_fields(content), "format": "progress_v2", "role": _progress_table(saved)}
     return content
 
 
@@ -453,6 +448,8 @@ def approve_draft(
         if model_cls:
             content = model_cls.model_validate(content).model_dump(mode="json")
         draft.content = _keep_progress_table(draft, content)
+    else:
+        draft.content = _keep_progress_table(draft, draft.content or {})  # saved before the rule, or edited since
     payload = draft.content or {}
     _validate_citations(db, payload, draft)
     patient = db.get(Patient, draft.patient_id)
@@ -635,6 +632,7 @@ def accept_tasks(
 
 # Claim and leakage reviews are billing work that Admin signs off, not clinical notes.
 REVENUE_DRAFTS = {"F12", "F13"}
+REVENUE_EVENTS = {"billing", *(FEATURE_EVENT_TYPES[feature] for feature in REVENUE_DRAFTS)}  # their timeline entries, and the bill
 DRAFT_STEPS = {"edit": "edit_draft", "approve": "approve_draft", "reject": "reject_draft"}
 
 
@@ -645,6 +643,8 @@ def may_act_on_draft(draft: Draft, step: str) -> bool:
         return can("revenue_work")
     if draft.feature == "F9" and step == "approve":
         return can("sign_discharge")
+    if draft.feature == "F11":
+        return can("refer")  # as on the referral form's own routes: no side door to edit what the Senior signs
     if draft.feature == "F4" and content.get("format") == "progress_v2":
         from . import progress
 

@@ -107,7 +107,7 @@ def test_api_keeps_result_shape_and_dashboard_count(client):
     assert set(body) >= {"findings", "count", "summary"}
     assert body["count"] == len(body["findings"]) == 4
     assert set(body["findings"][0]) >= {"id", "procedure", "billing_status", "explanation", "evidence_event_ids"}
-    dash = client.get("/api/dashboard?encounter_id=enc_ipd_1").json()
+    dash = client.get("/api/dashboard?encounter_id=enc_ipd_1", headers=ADMIN).json()
     assert dash["illustrative"]["leakage_identified"] == 3
 
 

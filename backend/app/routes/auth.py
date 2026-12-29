@@ -346,14 +346,14 @@ NEED_CURRENT_CODE = "Enter a current code from your authenticator app, or a back
 def _prove_current_factor(db: Session, user: identity.User, body: CurrentCode | None) -> bool:
     """Someone with an authenticator or a passkey must show a code (authenticator or backup code) to replace or add a
     second factor or get new backup codes, so a known password and an open session are not enough to take the second
-    factor over. Throttled with the person's other code and password checks. True when a code was checked, False when
+    factor over. Throttled with the person's other code checks, apart from their password. True when a code was checked, False when
     there is no second factor yet (first-time setup, as approved in Phase 2)."""
     if not mfa.has_second_factor(db, user.id):
         return False
     if body is None or not body.code or not body.code.strip():
         raise HTTPException(400, NEED_CURRENT_CODE)
     try:
-        attempt = login_limits.start_signed_in(user.id)
+        attempt = login_limits.start_signed_in_code(user.id)
     except login_limits.Throttled as exc:
         raise HTTPException(429, TOO_MANY, headers={"Retry-After": str(exc.retry_after)})
     if mfa.verify(db, user.id, body.code) is None:
@@ -384,7 +384,7 @@ def mfa_confirm(body: Code, request: Request, db: Session = Depends(get_db)):
     if not isinstance(seed, str) or not isinstance(at, int) or not 0 <= time.time() - at <= MFA_SETUP_SECONDS:
         raise HTTPException(409, "Start setting up the authenticator again")
     try:
-        attempt = login_limits.start_signed_in(user.id)
+        attempt = login_limits.start_signed_in_code(user.id)
     except login_limits.Throttled as exc:
         raise HTTPException(429, TOO_MANY, headers={"Retry-After": str(exc.retry_after)})
     try:
@@ -493,7 +493,7 @@ def _confirm_last_factor(db: Session, request: Request, user: identity.User, bod
     if body.credential is None and not (body.code and body.code.strip()):
         raise HTTPException(400, LAST_FACTOR)
     try:
-        attempt = login_limits.start_signed_in(user.id)
+        attempt = login_limits.start_signed_in_code(user.id)
     except login_limits.Throttled as exc:
         raise HTTPException(429, TOO_MANY, headers={"Retry-After": str(exc.retry_after)})
     if body.credential is not None:

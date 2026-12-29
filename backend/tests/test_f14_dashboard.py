@@ -149,10 +149,11 @@ def test_generating_a_discharge_draft_raises_draft_discharges_by_one(client):
 
 
 def test_dashboard_is_hospital_wide_whatever_patient_is_open(client):
-    reference = _dash(client)
+    admin = {"X-User-Id": "u_meera"}  # the claim block is the Admin's (revenue_work)
+    reference = _dash(client, **admin)
     assert _row(reference, "pat_ravi")["claim_gaps"] == reference["summary"]["claim_gaps"]
     for patient_id in ["pat_ravi", *COHORT]:
-        other = _dash(client, **{"X-Patient-Id": patient_id})
+        other = _dash(client, **{"X-Patient-Id": patient_id}, **admin)
         assert other["patients"] == reference["patients"], patient_id
         assert other["summary"] == reference["summary"], patient_id
         assert other["claim"] == reference["claim"], patient_id

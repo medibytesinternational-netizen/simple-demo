@@ -41,6 +41,8 @@ router = APIRouter()
 
 
 def _require_step(draft: Draft, step: str) -> None:
+    if draft.feature in REVENUE_DRAFTS and not can("revenue_work"):
+        raise HTTPException(404, "Draft not found")  # as when read: a billing draft is not confirmed to exist
     if not may_act_on_draft(draft, step):
         raise HTTPException(403, f"{acting_user().name} may not {step} this draft")
 
