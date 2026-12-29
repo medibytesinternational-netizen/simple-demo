@@ -43,6 +43,7 @@ BREACHED_PASSWORD = "breached_password"  # a new password found in the breached 
 ADMIN_SEPARATION_REFUSED = "admin_separation_refused"  # one Admin tried to take both recovery steps, or one that is enough alone
 SESSIONS_REVOKED_ROLE_CHANGE = "sessions_revoked_role_change"  # a role in force differed from the one a session was granted
 PASSKEY_COUNTER_ROLLBACK = "passkey_counter_rollback"  # a signed passkey response whose counter went back: blocked
+READ_TRAIL_FAILED = "read_trail_failed"  # a patient read could not be added to patient_reads (AZ-06); the request went on
 CARE_TEAM_WOULD_DENY = "care_team_would_deny"  # CARE_TEAM_MODE=log: first open of a patient outside the care team
 PASSKEY_POLICY_REFUSED = "passkey_policy_refused"  # a passkey stored in the computer itself, without an exception
 ACCESS_DENIED = "access_denied"  # an authorization refusal (services/policy.py): role, patient, record, step

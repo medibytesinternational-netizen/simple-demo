@@ -87,18 +87,22 @@ def audit_problems(connection: Connection) -> list[str]:
     return problems
 
 
-FIXED_TABLES = ("security_rollout",)  # SELECT and INSERT only, for every login (D-AZ-05: the MFA deadline is fixed)
+# SELECT and INSERT only, for every login: the MFA deadline is fixed (D-AZ-05) and the read trail is append-only (D-AZ-09).
+FIXED_TABLES = ("security_rollout", "patient_reads")
 
 
 def rollout_problems(connection: Connection) -> list[str]:
-    """Why the hospital's MFA deadline is not fixed for this login: it can UPDATE, DELETE or TRUNCATE security_rollout,
-    or the trigger that refuses changes is missing or switched off. Empty before migration 0020."""
-    if connection.execute(text("SELECT to_regclass('public.security_rollout')")).scalar() is None:
-        return []
-    problems = [f"the application login can {privilege} security_rollout: it may only SELECT and INSERT"
+    """Why a FIXED_TABLES table is not fixed for this login: it can UPDATE, DELETE or TRUNCATE one (the MFA deadline,
+    the read trail), or the trigger that refuses changes to security_rollout is missing or switched off. A table its
+    migration has not made yet is skipped."""
+    problems = [f"the application login can {privilege} {table}: it may only SELECT and INSERT"
+                for table in FIXED_TABLES
+                if connection.execute(text("SELECT to_regclass(:t)"), {"t": f"public.{table}"}).scalar() is not None
                 for privilege in ("UPDATE", "DELETE", "TRUNCATE")
-                if connection.execute(text("SELECT has_table_privilege(current_user, 'security_rollout', :p)"),
-                                      {"p": privilege}).scalar_one()]
+                if connection.execute(text("SELECT has_table_privilege(current_user, :t, :p)"),
+                                      {"t": table, "p": privilege}).scalar_one()]
+    if connection.execute(text("SELECT to_regclass('public.security_rollout')")).scalar() is None:
+        return problems
     triggers = set(connection.execute(text(
         "SELECT tgname FROM pg_trigger WHERE tgrelid = 'security_rollout'::regclass AND NOT tgisinternal AND tgenabled IN ('O', 'A')"
     )).scalars())

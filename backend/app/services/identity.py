@@ -313,9 +313,10 @@ def require_browsable_patient(request: Request) -> None:
     # Only a patient the request names (never the default patient), and not the break-glass and review routes.
     patient_id = request.path_params.get("patient_id") or request.headers.get("x-patient-id")
     if patient_id and not request.url.path.startswith("/api/care-team/"):
-        from . import care_team
+        from . import care_team, read_trail
 
         care_team.observe(patient_id)  # CARE_TEAM_MODE=log only: records, never refuses
+        read_trail.record(patient_id, f"{request.method} {policy.route_template() or '(unrouted)'}")  # AZ-06
 
 
 def system_secret_ok(request: Request) -> bool:

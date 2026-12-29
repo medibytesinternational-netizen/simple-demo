@@ -686,6 +686,8 @@ def reset_demo(db: Session, mode: str = "rehearsal") -> None:
 # Patients the old rehearsal seed created for the dashboard. They are no longer seeded; a database
 # made before that change still holds them, so startup removes them and everything that is theirs.
 LEGACY_COHORT_IDS = ("pat_anita", "pat_joseph", "pat_meera", "pat_arun")
+# The read trail outlives the patient: nothing deletes it until the hospital sets a retention period (D-AZ-09).
+KEPT_ON_PURGE = {"patient_reads"}
 
 
 def purge_legacy_cohort(db: Session) -> int:
@@ -696,7 +698,7 @@ def purge_legacy_cohort(db: Session) -> int:
     if not present:
         return 0
     for table in Base.metadata.sorted_tables:
-        if "patient_id" in table.c:
+        if "patient_id" in table.c and table.name not in KEPT_ON_PURGE:
             db.execute(delete(table).where(table.c.patient_id.in_(present), *_this_hospital(table)))
     db.execute(delete(Patient).where(Patient.id.in_(present), *in_this_hospital(Patient)))
     db.commit()
@@ -791,7 +793,7 @@ def purge_patients_except(db: Session, keep: set[str]) -> list[str]:
         if attached is None or attached in gone:
             file_store.delete_prefix(db, meta_key.removesuffix("meta.json"))
     for table in Base.metadata.sorted_tables:
-        if "patient_id" in table.c:
+        if "patient_id" in table.c and table.name not in KEPT_ON_PURGE:
             db.execute(delete(table).where(table.c.patient_id.in_(gone), *_this_hospital(table)))
     # The same rule as the intake files above: captures never attached, or attached to a removed patient,
     # go with the transcription jobs that point at them.

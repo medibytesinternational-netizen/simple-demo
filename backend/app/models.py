@@ -217,6 +217,22 @@ class BreakGlassAccess(Base):
     reason = Column(Text, nullable=False)
     started_at = Column(DateTime, nullable=False)
     expires_at = Column(DateTime, nullable=False)
+    reviewed_by = Column(String)  # the Admin who reviewed it afterwards (D-AZ-15: within 24 hours)
+    reviewed_at = Column(DateTime)
+
+
+class PatientRead(Base):
+    """Who opened which patient's record, through which route, to the minute (AZ-06, D-AZ-09), and the break-glass
+    declaration in force, if any. Append-only for the application login; nothing deletes these rows until the
+    hospital approves a retention period. No IP address or User-Agent."""
+
+    __tablename__ = "patient_reads"
+
+    user_id = Column(String, primary_key=True)
+    patient_id = Column(String, primary_key=True)
+    route = Column(String, primary_key=True)  # method and route template, never the request's own path
+    read_at = Column(DateTime, primary_key=True)  # to the minute
+    break_glass_id = Column(String, primary_key=True, default="")  # "" outside break-glass
 
 
 class CareTeamObservation(Base):

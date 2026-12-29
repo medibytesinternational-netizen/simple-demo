@@ -26,12 +26,14 @@ from sqlalchemy import or_, select, update
 
 from ..config import settings
 from ..db import utcnow
-from ..models import BreakGlassAccess, CareTeamAssignment, CareTeamObservation, Encounter
+from ..models import BreakGlassAccess, CareTeamAssignment, CareTeamObservation, Encounter, PatientRead
+from ..repositories.base import in_this_hospital
 from . import identity, security_events
 
 SCOPES = ("patient", "encounter", "ward")
 KINDS = ("primary", "cross_cover")
 MIN_REASON, MAX_REASON = 10, 500
+REVIEW_HOURS = 24  # D-AZ-15: the Admin reviews each break-glass declaration within a day
 
 
 class CareTeamError(ValueError):
@@ -127,6 +129,48 @@ def break_glass(db, user: identity.User, patient_id: str, reason: str) -> BreakG
               meta={"minutes": settings.break_glass_minutes, "reason": reason})
     db.commit()
     security_alerts.break_glass(user.id, settings.break_glass_minutes)
+    return row
+
+
+class AlreadyReviewed(CareTeamError):
+    pass
+
+
+def break_glass_queue(db, now=None) -> list[dict]:
+    """Every break-glass declaration, newest first, with its review and the reads made under it (AZ-05). Overdue:
+    not reviewed REVIEW_HOURS after it started."""
+    now = now or utcnow()
+    rows = db.scalars(select(BreakGlassAccess).where(*in_this_hospital(BreakGlassAccess))
+                      .order_by(BreakGlassAccess.started_at.desc()).limit(500)).all()
+    reads: dict[str, list[dict]] = {}
+    if rows:
+        for read in db.scalars(select(PatientRead).where(PatientRead.break_glass_id.in_([r.id for r in rows]),
+                                                         *in_this_hospital(PatientRead)).order_by(PatientRead.read_at)):
+            reads.setdefault(read.break_glass_id, []).append({"route": read.route, "read_at": read.read_at.isoformat()})
+    due = timedelta(hours=REVIEW_HOURS)
+    return [{"id": r.id, "user_id": r.user_id, "patient_id": r.patient_id, "reason": r.reason,
+             "started_at": r.started_at.isoformat(), "expires_at": r.expires_at.isoformat(),
+             "reviewed_by": r.reviewed_by, "reviewed_at": r.reviewed_at.isoformat() if r.reviewed_at else None,
+             "overdue": r.reviewed_at is None and now - r.started_at > due, "reads": reads.get(r.id, [])}
+            for r in rows]
+
+
+def review_break_glass(db, access_id: str, reviewer: identity.User) -> BreakGlassAccess | None:
+    """Mark a declaration reviewed, once, by someone other than its declarer; audited. None: no such declaration."""
+    from .timeline import add_audit
+
+    row = db.scalar(select(BreakGlassAccess).where(BreakGlassAccess.id == access_id, *in_this_hospital(BreakGlassAccess))
+                    .with_for_update())  # two reviewers at once: the second sees it reviewed
+    if row is None:
+        return None
+    if row.user_id == reviewer.id:
+        raise PermissionError("A break-glass declaration is reviewed by someone else")
+    if row.reviewed_at is not None:
+        raise AlreadyReviewed("This break-glass declaration has already been reviewed")
+    row.reviewed_by, row.reviewed_at = reviewer.id, utcnow()
+    add_audit(db, "break_glass_reviewed", "break_glass", row.id, patient_id=row.patient_id, actor_name=reviewer.name,
+              actor_id=reviewer.id, meta={"declared_by": row.user_id})
+    db.commit()
     return row
 
 

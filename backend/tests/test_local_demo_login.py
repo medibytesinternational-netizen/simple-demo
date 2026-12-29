@@ -17,7 +17,7 @@ from app import local_demo, main as _main_module
 from app.config import settings, startup_problems
 from app.main import app
 from app.routes import auth as _auth_routes
-from app.services import auth, login_limits
+from app.services import auth, identity, login_limits
 
 from .helpers import ADMIN, JUNIOR, NURSE, SENIOR
 from .test_phase2_auth import CSRF, PASSWORD
@@ -245,7 +245,8 @@ def test_a_demo_session_gets_the_same_permissions_and_patient_404s_as_a_password
     body = next((v for k, v in bodies.items() if path.endswith(k)), {} if method == "POST" else None)
     page = demo()
     choose(page, KEYS[who])
-    response = page.request(method, path, json=body, headers=CSRF)
+    # Ravi open, as a browser sends it: clinical mode has no default patient (AZ-12), as in conftest's shared client.
+    response = page.request(method, path, json=body, headers={**CSRF, "X-Patient-Id": identity.DEFAULT_PATIENT_ID})
     assert response.status_code == foreign, (response.status_code, response.text)
     response = page.request(method, path, json=body, headers={**CSRF, **world.as_b})
     assert response.status_code == own, (response.status_code, response.text)

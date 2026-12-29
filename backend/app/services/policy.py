@@ -66,7 +66,7 @@ def decide_patient(patient_id: str | None) -> Decision:
 def record(rule: str, *, action: str | None = None, status: int = 403) -> None:
     """Record a refusal that the caller answers itself (a service raising its own error)."""
     security_events.record_access_denied(rule=rule, action=action, status=status, account=_actor_id(),
-                                         role=_actor_role(), route=_route_template())
+                                         role=_actor_role(), route=route_template())
 
 
 def refuse(rule: str, message: str, *, action: str | None = None, status: int = 403,
@@ -99,7 +99,7 @@ def _actor_role() -> str | None:
     return actor.role if actor else None
 
 
-def _route_template() -> str | None:
+def route_template() -> str | None:
     """The matched route's path template, or None before routing (never the request's own path)."""
     scope = identity.request_scope()
     # FastAPI keeps the full template (with the /api prefix) on the effective route; the plain route lacks the prefix.

@@ -234,6 +234,7 @@ def _ensure_sqlite_columns() -> None:
             "resolution": "TEXT",
         },
         "audit_entries": {"seq": "INTEGER", "prev_hash": "BLOB", "row_hash": "BLOB"},
+        "break_glass_access": {"reviewed_by": "VARCHAR", "reviewed_at": "DATETIME"},
     }
     for table, columns in EXTRA_COLUMNS.items():
         additions.setdefault(table, {}).update(columns)

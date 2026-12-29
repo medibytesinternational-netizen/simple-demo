@@ -40,8 +40,24 @@ def declare_break_glass(patient_id: str, body: BreakGlass, db: Session = Depends
 
 @router.get("/care-team/review", dependencies=[Depends(require("review_care_team"))])
 def review(db: Session = Depends(get_db)):
-    """Admin: who opened which patient outside any care team (log mode), most recent first."""
+    """Admin: who opened which patient outside any care team (log mode), and every break-glass declaration with the
+    reads made under it, for review within care_team.REVIEW_HOURS (D-AZ-15); most recent first."""
     rows = db.scalars(select(CareTeamObservation).order_by(CareTeamObservation.last_seen.desc()).limit(500)).all()
     return {"mode": settings.care_team_mode, "observations": [
         {"user_id": r.user_id, "patient_id": r.patient_id, "first_seen": r.first_seen.isoformat(),
-         "last_seen": r.last_seen.isoformat(), "hits": r.hits} for r in rows]}
+         "last_seen": r.last_seen.isoformat(), "hits": r.hits} for r in rows],
+        "review_hours": care_team.REVIEW_HOURS, "break_glass": care_team.break_glass_queue(db)}
+
+
+@router.post("/care-team/break-glass/{access_id}/review", dependencies=[Depends(require("review_care_team"))])
+def review_break_glass(access_id: str, db: Session = Depends(get_db)):
+    """Admin: mark one break-glass declaration reviewed (AZ-05, D-AZ-15). Audited; once only; never by its declarer."""
+    try:
+        row = care_team.review_break_glass(db, access_id, acting_user())
+    except care_team.AlreadyReviewed as exc:
+        raise HTTPException(409, str(exc)) from None
+    except PermissionError as exc:
+        raise policy.refuse(policy.ROLE, str(exc), action="review_care_team") from None
+    if row is None:
+        raise HTTPException(404, "Break-glass declaration not found")
+    return {"id": row.id, "reviewed_by": row.reviewed_by, "reviewed_at": row.reviewed_at.isoformat()}
