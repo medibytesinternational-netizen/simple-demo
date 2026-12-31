@@ -126,3 +126,39 @@ def test_a_generated_draft_leaves_out_unknown_and_foreign_events(client, events)
             assert draft.evidence_event_ids == [own]
     finally:
         identity.reset_context(tokens)
+
+
+def _f3_draft(draft_id: str) -> str:
+    with SessionLocal() as db:
+        db.add(Draft(id=draft_id, feature="F3", patient_id="pat_ravi", encounter_id="enc_ipd_1", status="draft_ready",
+                     content={"summary": "x"}, evidence_event_ids=[], created_from_event_ids=[]))
+        db.commit()
+    return draft_id
+
+
+def test_approving_with_content_naming_another_patients_or_an_unknown_event_is_refused_alike(client, events, denied):
+    """Content sent with the approval is a browser write too: it used to sign another patient's event id."""
+    _, other = events
+    answers = []
+    for n, bad in enumerate((other, "evt_no_such_event")):
+        security_events.reset()
+        draft_id = _f3_draft(f"drf_az18_approve_{n}")
+        response = client.post(f"/api/drafts/{draft_id}/approve",
+                               json={"content": {"note_claims": [{"text": "claim", "source_event_ids": [bad]}]}})
+        answers.append((response.status_code, response.json()["detail"]))
+        with SessionLocal() as db:
+            assert db.get(Draft, draft_id).status == "draft_ready"  # not signed
+    assert answers == [(400, MISSING), (400, MISSING)]
+    assert other not in json.dumps(answers)
+    assert denied() == [("other_patient_record", 400)] * 2
+
+
+def test_approving_with_the_patients_own_event_signs_and_audits_what_was_signed(client, events):
+    own, _ = events
+    draft_id = _f3_draft("drf_az18_approve_own")
+    response = client.post(f"/api/drafts/{draft_id}/approve",
+                           json={"content": {"note_claims": [{"text": "claim", "source_event_ids": [own]}]}})
+    assert response.status_code == 200, response.text
+    with SessionLocal() as db:
+        draft = db.get(Draft, draft_id)
+        assert draft.status == "approved" and list(draft.evidence_event_ids) == [own]

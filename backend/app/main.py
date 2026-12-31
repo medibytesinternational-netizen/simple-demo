@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -17,7 +18,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from . import background, clock
 from .api import router
 from .routes import MODULE_ROUTERS
-from .errors import UserFacingError
+from .errors import GENERIC_ERROR, UserFacingError
 from .request_limits import BodyLimitMiddleware
 from .security_headers import API_CACHE_CONTROL, security_headers
 from . import local_demo
@@ -165,6 +166,23 @@ def _is_system_route(request: Request) -> bool:
     return any(pattern.match(request.url.path) for pattern in _system_route_paths)
 
 
+class AccessLogPrivacy(logging.Filter):
+    """The web server's access log keeps method, path and status only: no client address (no IP is stored), no query
+    string, and every identifier after /patients/, /recent-patients/ or /break-glass/ masked, so it never says who
+    opened which patient (test_closure_privacy_logging checks every route with a {patient_id})."""
+
+    _ID_AFTER = re.compile(r"(/(?:patients|recent-patients|break-glass)/)(?!new\b)[^/]+")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) == 5:  # uvicorn: client, method, path with query, HTTP version, status
+            path = self._ID_AFTER.sub(r"\1{id}", str(args[2]).split("?", 1)[0])
+            record.args = ("-", args[1], path, args[3], args[4])
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(AccessLogPrivacy())
+
 # Fail closed on an unsafe configuration: unknown environment, test mode outside the tests, or
 # production without its secrets. Checked at import, so the server never starts with it.
 _problems = startup_problems(settings, under_pytest="pytest" in sys.modules)
@@ -227,7 +245,6 @@ app.add_middleware(
 )
 
 
-GENERIC_ERROR = "The request could not be processed. Check what was entered and try again."
 _log = logging.getLogger("medibytes.errors")
 
 

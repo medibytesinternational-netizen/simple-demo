@@ -22,7 +22,8 @@ describe("tasks", () => {
     fireEvent.change(screen.getByLabelText("Due in (hrs)"), { target: { value: "2" } });
     await user.click(button("Assign task"));
     expect(await lastBody("POST /tasks")).toEqual({
-      title: "Repeat potassium", detail: "Before noon", owner: "Nurse Anita Rao", assignee_role: "nurse", category: "lab", priority: "urgent", due_in_hours: 2,
+      // AZ-10: the person is sent by staff id; the server takes the name and role from its directory
+      title: "Repeat potassium", detail: "Before noon", assignee_user_id: "u_anita", category: "lab", priority: "urgent", due_in_hours: 2,
     });
     expect(await screen.findByText("Task assigned")).toBeTruthy();
     await waitFor(() => expect(screen.getByLabelText(/^Task/, { selector: "form input" })).toHaveProperty("value", ""));

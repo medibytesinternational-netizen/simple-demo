@@ -283,7 +283,8 @@ def _hospital_dashboard(db: Session) -> dict:
     }
 
 
-@router.get("/dashboard", dependencies=[Depends(identity.require("view_dashboard"))])
+# The patient gate here too: these read one patient's record, so a named patient is checked and read-trailed (AZ-06)
+@router.get("/dashboard", dependencies=[Depends(identity.require("view_dashboard")), Depends(identity.require_browsable_patient)])
 def dashboard(encounter_id: str | None = None, db: Session = Depends(get_db)):
     return _without_billing(_encounter_dashboard(encounter_id, db))
 
@@ -408,7 +409,7 @@ def audit_entity(entity_id: str, db: Session = Depends(get_db)):
 # --------------------------------------------------------------------------
 # Demo control
 # --------------------------------------------------------------------------
-@router.get("/demo/status")
+@router.get("/demo/status", dependencies=[Depends(identity.require_browsable_patient)])
 def demo_status(db: Session = Depends(get_db)):
     patient, encounter, state = _state(db)
     return {

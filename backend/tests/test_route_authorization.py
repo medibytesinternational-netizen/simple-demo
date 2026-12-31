@@ -152,11 +152,16 @@ def test_public_routes_are_exactly_the_middlewares_sign_in_exceptions():
     assert public == PUBLIC_API_PATHS - {"/api/health"}
 
 
+# Hospital-level modules whose route still shows one patient's record: gated, so the patient is checked and read-trailed.
+PATIENT_READS_IN_HOSPITAL_MODULES = {("GET", "/api/dashboard"), ("GET", "/api/demo/status")}
+
+
 def test_every_clinical_route_has_the_patient_gate():
     for method, path, route in ROUTES:
         module = route.endpoint.__module__.rsplit(".", 1)[-1]
         gated = identity.require_browsable_patient in _dependencies(route.dependant)
-        assert gated is (module not in HOSPITAL_LEVEL_MODULES), f"{method} {path}"
+        expected = module not in HOSPITAL_LEVEL_MODULES or (method, path) in PATIENT_READS_IN_HOSPITAL_MODULES
+        assert gated is expected, f"{method} {path}"
         if "{patient_id}" in path:
             assert gated, f"{method} {path} names a patient but is not gated"
 

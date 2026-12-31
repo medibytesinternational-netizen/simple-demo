@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from ..errors import UserFacingError
 from ..db import get_db
-from ..services import credits, medicines
+from ..services import auth, credits, medicines
 from ..services.context import build_context
 from ..services.drafts import (
     create_draft,
@@ -134,7 +134,8 @@ def resolve_discrepancy(discrepancy_id: str, body: ResolveRequest, db: Session =
     }
 
 
-@router.post("/medications/orders", dependencies=[Depends(require("order_medicine"))])
+@router.post("/medications/orders", dependencies=[Depends(require("order_medicine")),
+                                                  Depends(auth.require_password_for_clinical_signing)])
 def order_medicine(body: OrderRequest, db: Session = Depends(get_db)):
     """A doctor starts, stops or changes an inpatient medicine. Ordering is not giving."""
     patient, encounter = _patient_encounter(db)

@@ -91,8 +91,10 @@ def observe(patient_id: str) -> None:
     never refuses."""
     if settings.care_team_mode != "log":
         return
+    user_id = None
     try:
         user = identity.acting_user()
+        user_id = user.id
         if user.role not in settings.care_team_roles or user.id not in identity.DIRECTORY:
             return
         from ..db import SessionLocal
@@ -106,8 +108,9 @@ def observe(patient_id: str) -> None:
         if first:
             security_events.record_account_event(security_events.CARE_TEAM_WOULD_DENY, account=user.id,
                                                  outcome="log_only")
-    except Exception:  # log mode must never decide a clinical request
-        pass
+    except Exception as exc:  # log mode must never decide a clinical request; the lost observation is logged
+        security_events.record_account_event(security_events.CARE_TEAM_OBSERVE_FAILED, account=user_id,
+                                             outcome=f"not_recorded:{type(exc).__name__}")
 
 
 def break_glass(db, user: identity.User, patient_id: str, reason: str) -> BreakGlassAccess:

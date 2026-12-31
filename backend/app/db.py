@@ -212,6 +212,7 @@ def _ensure_sqlite_columns() -> None:
             "assignee_role": "VARCHAR",
             "queue_rank": "INTEGER DEFAULT 0",
             "completion_event_id": "VARCHAR",
+            "assigned_user_id": "VARCHAR",
         },
         "bill_line_items": {
             "expected_amount": "FLOAT",

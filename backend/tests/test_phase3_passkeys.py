@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+from datetime import timedelta
 import os
 import struct
 
@@ -17,7 +18,7 @@ import pytest
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.testclient import TestClient
-from sqlalchemy import text, update
+from sqlalchemy import delete, text, update
 
 import app.routes.accounts as accounts_routes
 import app.routes.auth as auth_routes
@@ -104,6 +105,9 @@ def keys_on(monkeypatch):
 def _fresh(client):
     login_limits.reset()
     security_events.reset()
+    with SessionLocal() as db:  # the demo reset keeps challenges; a test must not count the previous tests' ones
+        db.execute(delete(PasskeyChallenge))
+        db.commit()
     yield
     login_limits.reset()
     security_events.reset()
@@ -487,6 +491,31 @@ def test_failed_passkey_responses_count_in_the_shared_throttle(browser, keys_on)
     assert finish_with(page, key).status_code == 429  # cooling down: even the right passkey waits
 
 
+def test_a_sign_in_finished_with_a_passkey_after_failed_attempts_is_reported(browser, keys_on, monkeypatch):
+    """ASVS 6.3.5 (independent review): the count taken at the password step reaches the passkey step."""
+    import dataclasses
+
+    from app.models import UserNotice
+    from app.services import user_notices
+
+    monkeypatch.setattr(user_notices, "settings", dataclasses.replace(settings, user_notices="on"))
+    key = SoftKey()
+    added(signed_in(browser, SENIOR), key)
+    stranger = browser()
+    try:
+        for _ in range(3):
+            assert sign_in(stranger, SENIOR, "a wrong synthetic password").status_code == 401
+        assert finish_with(password_step(browser), key).status_code == 200
+        with SessionLocal() as db:
+            counts = [n.count for n in db.query(UserNotice).filter_by(user_id=SENIOR,
+                                                                      kind=user_notices.SIGNED_IN_AFTER_FAILURES)]
+        assert counts == [3]
+    finally:
+        with SessionLocal() as db:  # notices are not part of the demo reset
+            db.query(UserNotice).delete()
+            db.commit()
+
+
 # ---------- removal, recovery and the other factors ----------
 
 def test_removing_ones_own_passkey(browser, keys_on):
@@ -637,3 +666,21 @@ def test_passkey_tables_have_forced_tenant_row_level_security(browser, keys_on):
             db.execute(text("SELECT set_config('app.tenant_id', 'another_hospital', true)"))
             assert db.execute(text("SELECT count(*) FROM passkey_credentials")).scalar_one() == 0
             assert db.execute(text("SELECT count(*) FROM passkey_challenges")).scalar_one() == 0
+
+
+def test_challenges_are_capped_per_person_and_old_ones_can_be_purged(browser, keys_on):
+    """A loop of option requests used to add a row each, without limit (closure audit L2)."""
+    page = signed_in(browser, SENIOR)
+    cap = passkeys.MAX_RECENT_CHALLENGES
+    answers = [start_adding(page).status_code for _ in range(cap + 1)]
+    assert answers == [200] * cap + [409]  # the route answers a refused passkey step with 409
+    with SessionLocal() as db:
+        assert db.query(PasskeyChallenge).filter_by(user_id=SENIOR).count() == cap
+        long_ago = auth._now() - timedelta(days=2)  # the clinical schema requires expiry after creation
+        db.execute(update(PasskeyChallenge).values(created_at=long_ago - timedelta(minutes=5), expires_at=long_ago))
+        db.commit()
+    assert start_adding(page).status_code == 200  # old ones no longer count
+    with SessionLocal() as db:
+        assert passkeys.delete_stale(db) == cap
+        db.commit()
+        assert db.query(PasskeyChallenge).filter_by(user_id=SENIOR).count() == 1

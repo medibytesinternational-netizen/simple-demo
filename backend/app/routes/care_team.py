@@ -6,13 +6,14 @@ patient is refused, 403, as everywhere). Nothing here refuses access to a record
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..db import get_db
 from ..models import CareTeamObservation
+from ..repositories.base import in_this_hospital
 from ..services import care_team, policy
 from ..services.identity import acting_user, require
 
@@ -20,6 +21,7 @@ router = APIRouter()
 
 
 class BreakGlass(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # ASVS 8.2.3: an unexpected field is refused (422), not silently dropped
     reason: str = Field(max_length=care_team.MAX_REASON)
 
 
@@ -42,7 +44,8 @@ def declare_break_glass(patient_id: str, body: BreakGlass, db: Session = Depends
 def review(db: Session = Depends(get_db)):
     """Admin: who opened which patient outside any care team (log mode), and every break-glass declaration with the
     reads made under it, for review within care_team.REVIEW_HOURS (D-AZ-15); most recent first."""
-    rows = db.scalars(select(CareTeamObservation).order_by(CareTeamObservation.last_seen.desc()).limit(500)).all()
+    rows = db.scalars(select(CareTeamObservation).where(*in_this_hospital(CareTeamObservation))
+                      .order_by(CareTeamObservation.last_seen.desc()).limit(500)).all()
     return {"mode": settings.care_team_mode, "observations": [
         {"user_id": r.user_id, "patient_id": r.patient_id, "first_seen": r.first_seen.isoformat(),
          "last_seen": r.last_seen.isoformat(), "hits": r.hits} for r in rows],

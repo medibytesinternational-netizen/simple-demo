@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
-from ..errors import UserFacingError
+from ..errors import GENERIC_ERROR, UserFacingError
 from ..services import credits, file_store, uploads
 from ..services import policy
 from ..services.identity import acting_name, can, current_patient_id, require
@@ -156,8 +156,10 @@ def document_upload(
             db.commit()
         except Exception as exc:  # the upload itself must still succeed
             db.rollback()
-            log.warning("Auto-commit of document %s failed: %s", document_id, exc)
-            message = str(getattr(exc, "detail", None) or exc) or exc.__class__.__name__
+            log.warning("Auto-commit of document %s failed: %s", document_id, exc.__class__.__name__)
+            # only text written for the user goes back: a database error can carry SQL and key values (AUD-21)
+            written = getattr(exc, "detail", None) or (str(exc) if isinstance(exc, UserFacingError) else None)
+            message = str(written) if written else GENERIC_ERROR
             outcome["auto_commit_error"] = message
             add_audit(
                 db,

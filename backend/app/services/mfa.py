@@ -308,10 +308,12 @@ IDENTITY_CHECK_NEEDED = ("Say how you confirmed it is really this person (for ex
 
 
 def identity_check_problem(identity_check: str | None) -> str | None:
-    """Why this identity-check note is refused (ASVS 6.4.4), or None. Required only with MFA_RESET_REQUIRES_IDENTITY_CHECK."""
+    """Why this identity-check note is refused (ASVS 6.4.4), or None. Required in production and with
+    MFA_RESET_REQUIRES_IDENTITY_CHECK."""
     text = (identity_check or "").strip()
     if not text:
-        return IDENTITY_CHECK_NEEDED if settings.mfa_reset_requires_identity_check else None
+        required = settings.mfa_reset_requires_identity_check or settings.medibytes_env == "production"
+        return IDENTITY_CHECK_NEEDED if required else None
     if not IDENTITY_CHECK_MIN <= len(text) <= IDENTITY_CHECK_MAX:
         return f"The identity check needs {IDENTITY_CHECK_MIN} to {IDENTITY_CHECK_MAX} characters"
     return None

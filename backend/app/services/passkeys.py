@@ -31,7 +31,7 @@ import secrets
 from datetime import timedelta
 from urllib.parse import urlsplit
 
-from sqlalchemy import update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from webauthn import (
@@ -206,12 +206,29 @@ def _descriptors(rows: list[PasskeyCredential]) -> list[PublicKeyCredentialDescr
     return result
 
 
+# challenges per person in one challenge lifetime, used or not: bounds the rows a loop of option requests adds, and is
+# far above what cancelling and retrying a prompt needs, so a real sign-in is never refused
+MAX_RECENT_CHALLENGES = 20
+
+
 def _new_challenge(db: Session, user_id: str, purpose: str) -> tuple[str, bytes]:
     challenge_id, challenge, now = secrets.token_hex(16), secrets.token_bytes(CHALLENGE_BYTES), _now()
+    recent = db.scalar(select(func.count()).select_from(PasskeyChallenge).where(
+        PasskeyChallenge.user_id == user_id, PasskeyChallenge.created_at > now - timedelta(seconds=CHALLENGE_SECONDS),
+        *_hospital(PasskeyChallenge)))
+    if recent >= MAX_RECENT_CHALLENGES:
+        raise PasskeyError("Too many passkey requests. Wait a few minutes and try again")
     db.add(PasskeyChallenge(id=challenge_id, user_id=user_id, purpose=purpose, challenge=challenge, created_at=now,
                             expires_at=now + timedelta(seconds=CHALLENGE_SECONDS)))
     db.commit()
     return challenge_id, challenge
+
+
+def delete_stale(db: Session) -> int:
+    """Delete challenges that expired more than a day ago. Needs DELETE, so only `python -m app.purge_ended_sessions`
+    (owner login) calls it; the caller commits."""
+    return db.execute(delete(PasskeyChallenge).where(
+        PasskeyChallenge.expires_at < _now() - timedelta(days=1), *_hospital(PasskeyChallenge))).rowcount
 
 
 def _take_challenge(db: Session, challenge_id: object, user_id: str, purpose: str) -> bytes | None:

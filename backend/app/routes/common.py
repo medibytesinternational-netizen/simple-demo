@@ -70,6 +70,8 @@ class TaskCreateRequest(BaseModel):
     owner: str | None = None
     category: Literal["general", "lab", "ct", "mri", "xray", "ultrasound", "ecg"] = "general"
     assignee_role: Literal["senior_doctor", "junior_doctor", "nurse"] | None = None
+    # AZ-10: a registered staff member; their name and role come from the staff directory, not the request.
+    assignee_user_id: str | None = None
 
 
 class TaskUpdateRequest(BaseModel):
@@ -80,6 +82,7 @@ class TaskUpdateRequest(BaseModel):
 
 class TaskAssignRequest(BaseModel):
     assigned_to: str = ""
+    assignee_user_id: str | None = None  # AZ-10, as in TaskCreateRequest
     actor: str | None = None
 
 
@@ -212,6 +215,7 @@ def _task_dict(task: Task) -> dict[str, Any]:
         "is_overdue": is_overdue,
         "category": task.category or "general",
         "assignee_role": task.assignee_role,
+        "assigned_user_id": task.assigned_user_id,
         "queue_rank": task.queue_rank or 0,
         "completion_event_id": task.completion_event_id,
     }

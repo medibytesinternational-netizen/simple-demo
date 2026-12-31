@@ -352,6 +352,8 @@ class Task(Base):
     assignee_role = Column(String)
     queue_rank = Column(Integer, default=0)
     completion_event_id = Column(String)
+    # AZ-10: the registered staff member the task was given to, by user id (None for a name outside the directory).
+    assigned_user_id = Column(String)
 
 
 class Alert(Base):

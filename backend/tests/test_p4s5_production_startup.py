@@ -22,6 +22,8 @@ from sqlalchemy.pool import NullPool
 
 from app.config import hospital_today, settings
 
+from .helpers import TEST_PASSWORD_LIST
+
 PG = settings.database_url.startswith("postgresql")
 pytestmark = pytest.mark.skipif(not PG, reason="the production start-up runs on PostgreSQL only")
 BACKEND = Path(__file__).resolve().parent.parent
@@ -70,7 +72,9 @@ def production_db(tmp_path):
                "UPLOADS_DIR": str(tmp_path / "uploads"), "MEDIBYTES_BACKGROUND": "0",
                "MFA_MODE": "log", "MFA_LOG_UNTIL": (TODAY + timedelta(days=7)).isoformat(),
                "MFA_REQUIRED_ROLES": "doctor,senior_doctor,junior_doctor,nurse",
-               "MFA_ENCRYPTION_KEY": MFA_KEY, "MFA_ENCRYPTION_KEY_ID": "test1", "USER_NOTICES": "on"}
+               "MFA_ENCRYPTION_KEY": MFA_KEY, "MFA_ENCRYPTION_KEY_ID": "test1", "USER_NOTICES": "on",
+               # ASVS 6.2.4: production needs the password list; the demo sign-in is refused (a .env may turn it on)
+               "BREACHED_PASSWORDS_MODE": "enforce", "BREACHED_PASSWORDS_FILE": TEST_PASSWORD_LIST, "LOCAL_DEMO_LOGIN": "0"}
         yield env, owner
         owner.dispose()
     finally:

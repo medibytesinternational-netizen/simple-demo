@@ -87,7 +87,7 @@ class Settings:
     # that MEDIBYTES_ENV=development, a local database, no hosting platform and a loopback request). Off by default.
     local_demo_login: bool = _bool(os.getenv("LOCAL_DEMO_LOGIN", "0"))
     database_pool_size: int = _positive_int(os.getenv("DATABASE_POOL_SIZE"), 5)
-    database_max_overflow: int = _positive_int(os.getenv("DATABASE_MAX_OVERFLOW"), 10)
+    database_max_overflow: int = _non_negative_int(os.getenv("DATABASE_MAX_OVERFLOW"), 10)  # 0: no overflow connections
     tenant_id: str = os.getenv("TENANT_ID", "demo_hospital")
     clinical_pg_schema: bool = _bool(
         os.getenv("CLINICAL_PG_SCHEMA", str(_database_url().startswith("postgresql+psycopg://")))
@@ -146,6 +146,16 @@ class Settings:
     alert_spray_window_seconds: int = _positive_int(os.getenv("SECURITY_ALERT_SPRAY_WINDOW_SECONDS"), 10 * 60)
     alert_mfa_failures: int = _non_negative_int(os.getenv("SECURITY_ALERT_MFA_FAILURES"), 5)
     alert_mfa_window_seconds: int = _positive_int(os.getenv("SECURITY_ALERT_MFA_WINDOW_SECONDS"), 10 * 60)
+    # Unusual break-glass frequency (AZ-05): one person declaring N times in a window, log only. OFF (0) by default;
+    # the agreed value (30 Dec 2026) is 3 in 24 hours, set per deployment. Every single declaration already alerts.
+    alert_break_glass_count: int = _non_negative_int(os.getenv("SECURITY_ALERT_BREAK_GLASS_COUNT"), 0)
+    alert_break_glass_window_seconds: int = _positive_int(os.getenv("SECURITY_ALERT_BREAK_GLASS_WINDOW_SECONDS"),
+                                                          24 * 60 * 60)
+    # Read-trail failures (N2): N failures to record a patient read within the window raise one alert per window,
+    # written straight to the log with no database involved. PROVISIONAL (1 in 5 minutes): any gap in the trail is an
+    # audit-integrity gap; 0 turns it off.
+    alert_read_trail_failures: int = _non_negative_int(os.getenv("SECURITY_ALERT_READ_TRAIL_FAILURES"), 1)
+    alert_read_trail_window_seconds: int = _positive_int(os.getenv("SECURITY_ALERT_READ_TRAIL_WINDOW_SECONDS"), 300)
     # Two-step sign-in with an authenticator app (services/mfa.py). off: nobody is asked. log: anyone who set it up is
     # asked; staff in MFA_REQUIRED_ROLES without it still sign in and a security event is written. enforce: staff in
     # those roles must use it, and set it up at their next sign-in. Roll out as Admin ("doctor"), then senior_doctor,
@@ -165,12 +175,13 @@ class Settings:
     # they were raised to 120 bits (ASVS 6.5.2); their owners make new ones, or an Admin resets their factors.
     totp_accept_previous_step: bool = _bool(os.getenv("TOTP_ACCEPT_PREVIOUS_STEP", "1"))
     legacy_backup_codes_accepted: bool = _bool(os.getenv("LEGACY_BACKUP_CODES_ACCEPTED", "1"))
-    # Pending the lead's onboarding decision (ASVS 6.4.1, 6.4.6). SET_PASSWORD_BOOTSTRAP_ONLY=1 limits
+    # ASVS 6.4.1, 6.4.6: always on in production (set_password.bootstrap_refusal); elsewhere SET_PASSWORD_BOOTSTRAP_ONLY=1 limits
     # `python -m app.set_password` to the first Admin while nobody has a password yet; everyone else is then
     # onboarded with a reset code (in the app, or `python -m app.issue_reset_code`) and chooses their own password.
     set_password_bootstrap_only: bool = _bool(os.getenv("SET_PASSWORD_BOOTSTRAP_ONLY", "0"))
     # ASVS 6.4.4: an authenticator reset records how the person's identity was checked when the Admin (or operator)
-    # gives it; MFA_RESET_REQUIRES_IDENTITY_CHECK=1 refuses a reset without it, once the hospital approves the procedure.
+    # gives it; MFA_RESET_REQUIRES_IDENTITY_CHECK=1 refuses a reset without it. Always required in production
+    # (mfa.identity_check_problem); the note stays free text until the hospital approves a proofing procedure.
     mfa_reset_requires_identity_check: bool = _bool(os.getenv("MFA_RESET_REQUIRES_IDENTITY_CHECK", "0"))
     # A reset code alone signs in as anyone whose sign-in asks for no second factor, so an Admin may not issue one for
     # such a person: the server operator does (`python -m app.issue_reset_code`). 0 lets one Admin do it again.
@@ -180,7 +191,8 @@ class Settings:
     user_notices: str = os.getenv("USER_NOTICES", "off").strip().lower()
     # Known-breached passwords (services/breached_passwords.py): an offline, sorted file of SHA-1 hashes (the Have I
     # Been Pwned download format); nothing is sent anywhere. log: a match is accepted and a security event written.
-    # enforce: a match is refused. Without a file there is nothing to compare, whatever the mode.
+    # enforce: a match is refused. Without a file there is nothing to compare, whatever the mode. Production refuses to
+    # start without an approved, well-formed list of at least 3,000 entries in enforce mode (ASVS 6.2.4, 6.2.12).
     breached_passwords_mode: str = os.getenv("BREACHED_PASSWORDS_MODE", "log").strip().lower()
     breached_passwords_file: str = os.getenv("BREACHED_PASSWORDS_FILE", "").strip()
     # Context-specific words (ASVS 6.1.2, 6.2.11): words a new password may not be made of, comma separated, such as
@@ -197,6 +209,9 @@ class Settings:
     # CARE_TEAM_ROLES is checked against assignments and break-glass, and would-be denials are recorded for review;
     # nobody is ever refused. There is no enforcing mode until the clinical lead approves it. PROVISIONAL values.
     care_team_mode: str = os.getenv("CARE_TEAM_MODE", "off").strip().lower()
+    # D-AZ-14: password re-entry (within auth.REAUTH_SECONDS, 5 minutes) before signing a discharge summary or
+    # ordering a medicine. off | on. OFF until clinical approval is recorded; the app already asks for the password.
+    reauth_clinical_signing: str = os.getenv("REAUTH_CLINICAL_SIGNING", "off").strip().lower()
     care_team_roles: frozenset = frozenset(r.strip() for r in os.getenv("CARE_TEAM_ROLES", "senior_doctor,junior_doctor,nurse").split(",") if r.strip())
     break_glass_minutes: int = _positive_int(os.getenv("BREAK_GLASS_MINUTES"), 60)
     # Password pepper (services/password_pepper.py): the stored Argon2id hash is encrypted with this key (base64 of 32
@@ -391,6 +406,8 @@ def startup_problems(config: Settings, under_pytest: bool) -> list[str]:
     problems.extend(passkey_problems(config))
     if config.user_notices not in ("off", "on"):
         problems.append(f"USER_NOTICES={config.user_notices!r} is not one of: off, on")
+    if config.reauth_clinical_signing not in ("off", "on"):
+        problems.append(f"REAUTH_CLINICAL_SIGNING={config.reauth_clinical_signing!r} is not one of: off, on")
     if config.care_team_mode not in ("off", "log"):
         problems.append("CARE_TEAM_MODE must be off or log (enforcement waits for the clinical lead's approval)")
     unknown_care = sorted(config.care_team_roles - set(ROLE_LABELS))
@@ -399,7 +416,7 @@ def startup_problems(config: Settings, under_pytest: bool) -> list[str]:
     from .services.password_pepper import config_problems as pepper_problems  # names only, never a key
 
     problems.extend(pepper_problems(config))
-    if config.breached_passwords_file and not Path(config.breached_passwords_file).is_file():
+    if config.breached_passwords_file and config.medibytes_env != "production" and not Path(config.breached_passwords_file).is_file():  # production: password_list_problems
         problems.append("BREACHED_PASSWORDS_FILE does not name a readable file")
     if config.medibytes_env == "test" and not under_pytest:
         problems.append("MEDIBYTES_ENV=test is for the automated tests only: it lets X-User-Id name the acting user")
@@ -429,20 +446,45 @@ def startup_problems(config: Settings, under_pytest: bool) -> list[str]:
                 )
             elif config.migration_database_url == config.database_url:
                 problems.append("MIGRATION_DATABASE_URL and DATABASE_URL must be different logins")
+        if config.local_demo_login:
+            problems.append("LOCAL_DEMO_LOGIN must be off in production: it signs in without a password")
+        problems.extend(password_list_problems(config))
     problems += [p for p in production_security_problems(config, hospital_today()) if p not in problems]
     return problems
 
 
+def password_list_problems(config: Settings) -> list[str]:
+    """Production: new passwords must be screened against an approved common and breached password list, refused on a
+    match (ASVS 6.2.4, 6.2.12). The list is supplied by the operator from an approved, licensed source; none ships."""
+    if config.medibytes_env != "production":
+        return []
+    problems = []
+    if config.breached_passwords_mode != "enforce":
+        problems.append("BREACHED_PASSWORDS_MODE must be enforce in production: a common or breached password is refused")
+    if not config.breached_passwords_file:
+        problems.append("BREACHED_PASSWORDS_FILE must name the approved password list in production "
+                        "(build it with python -m app.build_password_list)")
+    else:
+        from .services.breached_passwords import list_problem
+
+        if (problem := list_problem(config.breached_passwords_file)) and problem not in problems:
+            problems.append(problem)
+    return problems
+
+
 def operator_refusal(config: Settings) -> str | None:
-    """Why an operator command that changes a credential must not run (the same production checks as the start-up),
-    or None. Checked before the database is opened, so a refused command changes nothing."""
+    """Why an operator command that changes a credential must not run in production, or None: the sign-in security
+    settings and the password list (password_list_problems), so a password set here is screened as in the app. Checked
+    before the database is opened, so a refused command changes nothing."""
     problems = production_security_problems(config, hospital_today())
+    problems += [p for p in password_list_problems(config) if p not in problems]
     return "Refusing in production: " + "; ".join(problems) + "; nothing was changed." if problems else None
 
 
 def security_notices(config: Settings) -> list[str]:
-    """Production sign-in protections that are switched off or partial: warned at start-up, never refused, because
-    turning them on is a staged rollout the technical lead schedules (ASVS 6.3.3, 6.2.12)."""
+    """Production sign-in settings that wait on a decision: warned at start-up, never refused, because each needs the
+    technical lead or the hospital first (ASVS 6.3.3, 6.1.2, 6.5.2, 6.5.5). The password list is refused instead
+    (password_list_problems)."""
     if config.medibytes_env != "production":
         return []
     from .services.identity import ROLE_LABELS
@@ -454,7 +496,11 @@ def security_notices(config: Settings) -> list[str]:
                        "still sign in with a password alone; MFA is enforced from the next day")
     elif missing := sorted(set(ROLE_LABELS) - config.mfa_required_roles):
         notices.append(f"MFA_REQUIRED_ROLES leaves out {', '.join(missing)}: those roles can sign in with a password alone")
-    if not config.breached_passwords_file or config.breached_passwords_mode != "enforce":
-        notices.append("Breached-password screening is not enforced: set BREACHED_PASSWORDS_FILE and "
-                       "BREACHED_PASSWORDS_MODE=enforce")
+    if not config.password_context_words:
+        notices.append("PASSWORD_CONTEXT_WORDS is empty: only the product name and each person's own name are refused "
+                       "in passwords until the hospital supplies its words (ASVS 6.1.2)")
+    if config.legacy_backup_codes_accepted:
+        notices.append("LEGACY_BACKUP_CODES_ACCEPTED=1: 80-bit backup codes made before the change still work (ASVS 6.5.2)")
+    if config.totp_accept_previous_step:
+        notices.append("TOTP_ACCEPT_PREVIOUS_STEP=1: an authenticator code is accepted for up to about 60 seconds (ASVS 6.5.5)")
     return notices

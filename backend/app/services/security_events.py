@@ -45,8 +45,10 @@ SESSIONS_REVOKED_ROLE_CHANGE = "sessions_revoked_role_change"  # a role in force
 PASSKEY_COUNTER_ROLLBACK = "passkey_counter_rollback"  # a signed passkey response whose counter went back: blocked
 READ_TRAIL_FAILED = "read_trail_failed"  # a patient read could not be added to patient_reads (AZ-06); the request went on
 CARE_TEAM_WOULD_DENY = "care_team_would_deny"  # CARE_TEAM_MODE=log: first open of a patient outside the care team
+CARE_TEAM_OBSERVE_FAILED = "care_team_observe_failed"  # log mode could not check or record a care-team observation
 PASSKEY_POLICY_REFUSED = "passkey_policy_refused"  # a passkey stored in the computer itself, without an exception
 ACCESS_DENIED = "access_denied"  # an authorization refusal (services/policy.py): role, patient, record, step
+REAUTH_FAILED = "reauth_failed"  # a wrong password, or too many, when re-entering it while signed in
 OPERATOR_BOTH_STEPS = "operator_both_steps"  # one server account did both recovery steps for a Senior/Admin in 24 h
 
 REPEAT_WINDOW_SECONDS = 60  # a throttled or busy event for one name is written at most this often
@@ -149,6 +151,8 @@ def record_account_event(event: str, *, account: str | None, status: int | None 
                 security_alerts.notify(account, "failed_second_step")
         elif event == PASSKEY_COUNTER_ROLLBACK:
             security_alerts.passkey_counter_rollback(account)
+        elif event == READ_TRAIL_FAILED:
+            security_alerts.read_trail_failed(outcome or "not_recorded")
     except Exception:  # logging must never decide a sign-in
         pass
 

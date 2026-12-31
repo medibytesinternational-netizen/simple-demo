@@ -9,6 +9,7 @@ Care-team enforcement (AZ-01) is deferred: nobody is refused by any of this.
 from __future__ import annotations
 
 import dataclasses
+from collections import Counter
 import json
 import logging
 from datetime import timedelta
@@ -58,36 +59,64 @@ def lines():
     security_events.log.removeHandler(handler)
 
 
-@pytest.fixture()
-def own_minute(monkeypatch):
-    """One fixed minute that no other test reads in. The test clock restarts at the same time for every test and the
-    trail keeps one row per minute, so a read by an earlier test would otherwise hide the row a test counts."""
-    minute = utcnow() - timedelta(days=1)
-    monkeypatch.setattr("app.db.utcnow", lambda: minute)  # read_trail.record looks it up for each read
-
-
 def reads(who: str, patient: str = RAVI) -> list[PatientRead]:
     with SessionLocal() as db:
         return list(db.scalars(select(PatientRead).where(PatientRead.user_id == who, PatientRead.patient_id == patient)))
 
 
-def test_opening_a_patient_record_adds_one_row_per_route_and_minute(client, own_minute):
-    before = {(r.route, r.read_at) for r in reads(NURSE)}
+def _minute():
+    return utcnow().replace(second=0, microsecond=0)
+
+
+def _rows_between(who: str, route: str, start, end) -> list[PatientRead]:
+    """Rows for this person, Ravi and route in the minutes the requests were made. An earlier test may already have
+    written the row for that minute: insert-or-skip keeps that one, so the test counts rows, not new rows."""
+    return [r for r in reads(who) if r.route == route and start <= r.read_at <= end and r.break_glass_id == ""]
+
+
+def _assert_one_per_minute(rows: list[PatientRead], start, end) -> None:
+    assert rows, "the read was not recorded"
+    assert len({r.read_at for r in rows}) == len(rows)  # never two rows for one minute
+    if start == end:
+        assert len(rows) == 1  # exactly one row for the minute, however many requests
+    else:
+        assert len(rows) <= 2  # the requests straddled a minute boundary: at most one row per minute
+
+
+def test_opening_a_patient_record_adds_one_row_per_route_and_minute(client):
+    route = "GET /api/patients/{patient_id}/timeline"
+    start = _minute()
     for _ in range(3):
         assert client.get(TIMELINE, headers=user(NURSE)).status_code == 200
-    added = [r for r in reads(NURSE) if (r.route, r.read_at) not in before]
-    assert [r.route for r in added] == ["GET /api/patients/{patient_id}/timeline"]  # the template, never the path
-    assert added[0].read_at.second == 0 and added[0].read_at.microsecond == 0 and added[0].break_glass_id == ""
+    end = _minute()
+    rows = _rows_between(NURSE, route, start, end)
+    _assert_one_per_minute(rows, start, end)
+    assert all(r.read_at.second == 0 and r.read_at.microsecond == 0 for r in rows)
+    assert not [r for r in reads(NURSE) if RAVI in r.route]  # the template, never the request's own path
     assert client.get(f"/api/patients/{RAVI}/state", headers=user(NURSE)).status_code == 200
     assert {r.route for r in reads(NURSE)} >= {"GET /api/patients/{patient_id}/timeline",
                                                "GET /api/patients/{patient_id}/state"}
 
 
 @pytest.mark.parametrize("who", [ADMIN, SENIOR, JUNIOR, NURSE])
-def test_every_role_is_on_the_trail_and_the_header_patient_counts(client, own_minute, who):
-    before = len(reads(who))
+def test_every_role_is_on_the_trail_and_the_header_patient_counts(client, who):
+    start = _minute()
     assert client.get("/api/alerts", headers={**user(who), "X-Patient-Id": RAVI}).status_code == 200
-    assert len(reads(who)) == before + 1
+    end = _minute()
+    _assert_one_per_minute(_rows_between(who, "GET /api/alerts", start, end), start, end)
+
+
+@pytest.mark.parametrize("route", ["/api/dashboard", "/api/demo/status"])
+def test_the_patient_dashboard_and_demo_status_record_a_named_patient(client, route):
+    """Both show one patient's record from a hospital-level module: they used to leave no read row."""
+    start = _minute()
+    assert client.get(route, headers={**user(SENIOR), "X-Patient-Id": RAVI}).status_code == 200
+    end = _minute()
+    _assert_one_per_minute(_rows_between(SENIOR, f"GET {route}", start, end), start, end)
+
+
+def test_the_patient_dashboard_refuses_an_unregistered_patient(client):
+    assert client.get("/api/dashboard", headers={**user(SENIOR), "X-Patient-Id": "pat_nobody"}).status_code == 403
 
 
 def test_hospital_level_routes_and_the_care_team_routes_are_not_reads(client):
@@ -244,3 +273,125 @@ def test_two_admins_reviewing_at_once_record_one_review(client, monkeypatch):
     with SessionLocal() as db:
         assert db.scalar(select(func.count()).select_from(AuditEntry).where(
             AuditEntry.action == "break_glass_reviewed", AuditEntry.entity_id == "bg_race")) == 1
+
+
+# --- N2: read-trail failures are detected without the database -----------------------------------------------------
+
+
+@pytest.fixture()
+def trail_clock(monkeypatch):
+    from app.services import security_alerts
+
+    clock = {"now": 1_900_000_000.0}
+    monkeypatch.setattr(security_alerts, "_now", lambda: clock["now"])
+    monkeypatch.setattr(security_alerts, "_trail",
+                        {"start": float("-inf"), "count": 0, "alerted": False, "errors": Counter()})
+    return clock
+
+
+def _failing(monkeypatch, exc):
+    def broken(*args, **kwargs):
+        raise exc
+
+    monkeypatch.setattr(read_trail, "_insert", broken)
+
+
+def _trail_alerts(lines):
+    return [e for e in lines() if e["event"] == "alert" and e["rule"] == "read_trail_failures"]
+
+
+def test_database_unavailable_raises_one_alert_per_window_without_patient_or_route(client, monkeypatch, lines, trail_clock):
+    from sqlalchemy.exc import OperationalError
+
+    _failing(monkeypatch, OperationalError("SELECT 1", {}, Exception("connection refused")))
+    for _ in range(3):
+        assert client.get(TIMELINE, headers=user(JUNIOR)).status_code == 200
+    failures = [e for e in lines() if e["event"] == "read_trail_failed"]
+    assert len(failures) == 3 and all(e["outcome"] == "not_recorded:OperationalError" for e in failures)
+    [alert] = _trail_alerts(lines)
+    assert alert["severity"] == "high" and alert["count"] == 1 and alert["threshold"] == 1
+    assert alert["errors"] == {"not_recorded:OperationalError": 1}
+    logged = json.dumps(lines())
+    assert RAVI not in logged and "/timeline" not in logged and "connection refused" not in logged
+    trail_clock["now"] += 301  # a new window alerts again
+    assert client.get(TIMELINE, headers=user(JUNIOR)).status_code == 200
+    assert len(_trail_alerts(lines)) == 2
+
+
+@pytest.mark.skipif(PG, reason="needs CREATE TRIGGER, which the restricted login does not have; SQLite shows the path")
+def test_a_real_database_refusal_is_reported_and_the_read_goes_on(client, lines, trail_clock):
+    """Not a stub: the database itself rejects the insert (a trigger raising an error), through the real _insert."""
+    with engine.begin() as connection:
+        connection.execute(text("CREATE TRIGGER refuse_reads BEFORE INSERT ON patient_reads "
+                                "BEGIN SELECT RAISE(ABORT, 'trail refused for test'); END"))
+    try:
+        assert client.get(TIMELINE, headers=user(JUNIOR)).status_code == 200
+    finally:
+        with engine.begin() as connection:
+            connection.execute(text("DROP TRIGGER refuse_reads"))
+    [event] = [e for e in lines() if e["event"] == "read_trail_failed"]
+    assert event["account"] == JUNIOR and event["outcome"] == "not_recorded:IntegrityError"
+    [alert] = _trail_alerts(lines)
+    assert alert["errors"] == {"not_recorded:IntegrityError": 1}
+    assert "trail refused" not in json.dumps(lines()) and RAVI not in json.dumps(lines())
+
+
+def test_pool_exhaustion_timeout_is_reported_and_the_read_goes_on(client, monkeypatch, lines, trail_clock):
+    """Simulated: _insert raises what SQLAlchemy raises when no pooled connection frees up within pool_timeout."""
+    from sqlalchemy.exc import TimeoutError as PoolTimeout
+
+    _failing(monkeypatch, PoolTimeout("QueuePool limit of size 5 overflow 10 reached"))
+    assert client.get(TIMELINE, headers=user(NURSE)).status_code == 200
+    [event] = [e for e in lines() if e["event"] == "read_trail_failed"]
+    assert event["account"] == NURSE and event["outcome"] == "not_recorded:TimeoutError"
+    assert _trail_alerts(lines)[0]["errors"] == {"not_recorded:TimeoutError": 1}
+
+
+def test_the_trail_recovers_when_the_database_is_back(client, monkeypatch, lines, trail_clock):
+    real = read_trail._insert
+    _failing(monkeypatch, RuntimeError("down"))
+    assert client.get(TIMELINE, headers=user(SENIOR)).status_code == 200
+    monkeypatch.setattr(read_trail, "_insert", real)
+    with SessionLocal() as db:
+        before = db.scalar(select(func.count()).select_from(PatientRead).where(PatientRead.user_id == SENIOR))
+    assert client.get(TIMELINE, headers=user(SENIOR)).status_code == 200
+    with SessionLocal() as db:
+        after = db.scalar(select(func.count()).select_from(PatientRead).where(PatientRead.user_id == SENIOR))
+    assert after >= before and after >= 1  # recorded again (one row per minute, so an earlier row may already exist)
+    assert len([e for e in lines() if e["event"] == "read_trail_failed"]) == 1
+    assert len(_trail_alerts(lines)) == 1
+
+
+def test_a_broken_alert_never_breaks_the_read(client, monkeypatch, lines, trail_clock):
+    from app.services import security_alerts
+
+    _failing(monkeypatch, RuntimeError("down"))
+
+    def broken_write(*args, **kwargs):
+        raise RuntimeError("log sink full")
+
+    monkeypatch.setattr(security_alerts, "_write", broken_write)
+    assert client.get(TIMELINE, headers=user(JUNIOR)).status_code == 200
+
+
+def test_the_read_trail_alert_can_be_turned_off(client, monkeypatch, lines, trail_clock):
+    from app.services import security_alerts
+
+    monkeypatch.setattr(security_alerts, "settings", dataclasses.replace(settings, alert_read_trail_failures=0))
+    _failing(monkeypatch, RuntimeError("down"))
+    assert client.get(TIMELINE, headers=user(JUNIOR)).status_code == 200
+    assert _trail_alerts(lines) == [] and [e["event"] for e in lines()] == ["read_trail_failed"]
+
+
+def test_read_trail_alert_threshold_counts_failures_in_the_window(monkeypatch, lines, trail_clock):
+    from app.services import security_alerts
+
+    monkeypatch.setattr(security_alerts, "settings",
+                        dataclasses.replace(settings, alert_read_trail_failures=3, alert_read_trail_window_seconds=60))
+    for _ in range(2):
+        security_alerts.read_trail_failed("not_recorded:RuntimeError")
+    assert _trail_alerts(lines) == []
+    for _ in range(5):
+        security_alerts.read_trail_failed("not_recorded:RuntimeError")
+    [alert] = _trail_alerts(lines)
+    assert alert["count"] == 3 and alert["window_seconds"] == 60

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
+import tempfile
 from email import policy
 from email.parser import BytesParser
 
@@ -16,10 +18,29 @@ import httpx
 # D-AZ-05 / D-AZ-07: what a production configuration needs for MFA and notices, as Settings fields and as environment
 # variables. Test values only: the MFA key is generated per run.
 _TEST_MFA_KEY = base64.b64encode(os.urandom(32)).decode()
+
+
+def write_password_list(path: str, passwords) -> str:
+    """A list file in the production format (sorted upper-case SHA-1, ":count"), made of the given test passwords."""
+    digests = sorted(hashlib.sha1(p.encode()).hexdigest().upper() for p in passwords)
+    with open(path, "w", encoding="ascii", newline="\n") as handle:
+        handle.writelines(f"{d}:1\n" for d in digests)
+    return path
+
+
+# ASVS 6.2.4: production needs an approved list of at least 3,000 entries. Synthetic test entries only, never a real list.
+COMMON_TEST_PASSWORD = "an obviously common test passphrase"
+TEST_PASSWORD_LIST = write_password_list(
+    os.path.join(tempfile.mkdtemp(prefix="medibytes-pwlist-"), "list.txt"),
+    [COMMON_TEST_PASSWORD, *(f"synthetic test password {i}" for i in range(3000))])
 PRODUCTION_SECURITY = {"mfa_mode": "enforce", "mfa_required_roles": frozenset({"doctor", "senior_doctor", "junior_doctor", "nurse"}),
-                       "mfa_encryption_key": _TEST_MFA_KEY, "mfa_encryption_key_id": "test1", "user_notices": "on"}
+                       "mfa_encryption_key": _TEST_MFA_KEY, "mfa_encryption_key_id": "test1", "user_notices": "on",
+                       "breached_passwords_mode": "enforce", "breached_passwords_file": TEST_PASSWORD_LIST,
+                       "local_demo_login": False}  # refused in production; a developer's .env may turn it on
 PRODUCTION_SECURITY_ENV = {"MFA_MODE": "enforce", "MFA_REQUIRED_ROLES": "doctor,senior_doctor,junior_doctor,nurse",
-                           "MFA_ENCRYPTION_KEY": _TEST_MFA_KEY, "MFA_ENCRYPTION_KEY_ID": "test1", "USER_NOTICES": "on"}
+                           "MFA_ENCRYPTION_KEY": _TEST_MFA_KEY, "MFA_ENCRYPTION_KEY_ID": "test1", "USER_NOTICES": "on",
+                           "BREACHED_PASSWORDS_MODE": "enforce", "BREACHED_PASSWORDS_FILE": TEST_PASSWORD_LIST,
+                           "LOCAL_DEMO_LOGIN": "0"}
 
 ASTHMA = (
     "Doctor: Good morning, what brings you in today?\n"

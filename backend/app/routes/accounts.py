@@ -23,7 +23,7 @@ from datetime import timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
@@ -32,6 +32,7 @@ from ..db import get_db, utcnow
 from ..models import AuditEntry, PasswordResetCode, StaffUser
 from ..services import auth, identity, mfa, passkeys, password_reset, policy, security_events
 
+STRICT = ConfigDict(extra="forbid")
 router = APIRouter()
 
 MANAGE = [Depends(identity.require("manage_accounts"))]
@@ -119,6 +120,7 @@ def issue_reset_code(user_id: str, db: Session = Depends(get_db)):
 
 
 class IdentityCheck(BaseModel):
+    model_config = STRICT  # ASVS 8.2.3: an unexpected field is refused (422), not silently dropped
     identity_check: str | None = Field(default=None, max_length=1000)  # length rule: mfa.identity_check_problem
 
 

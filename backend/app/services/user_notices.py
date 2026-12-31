@@ -7,6 +7,10 @@
   wrong second step, queued by security_alerts and written on its background thread: a sign-in never waits for a
   notice, and a failed write is dropped without touching the sign-in. Repeats add to the person's open notice of
   that kind (count), so a guessing run makes one notice, not thousands.
+* A sign-in after a run of failed attempts (6.3.5): written during the successful sign-in (after_failures), with the
+  count read from the sign-in throttle, which records every attempt before the password is checked. Best effort: a
+  failed write is logged and dropped, never failing the sign-in. One notice per run: a later sign-in in the same run
+  only raises its count when more failures came in.
 
 Shown only to the person it is about (routes/auth.py: the query is keyed on the signed-in user, and on PostgreSQL
 the hospital's row-level security applies too); dismissing one needs the same owner. No IP address or browser
@@ -18,14 +22,20 @@ The wording below is PROVISIONAL, pending the hospital's approval of the events 
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from ..config import settings
 from ..db import SessionLocal, utcnow
 from ..models import UserNotice
 
 FAILED_SIGN_INS, FAILED_SECOND_STEP = "failed_sign_ins", "failed_second_step"
+SIGNED_IN_AFTER_FAILURES = "signed_in_after_failures"
+AFTER_FAILURES_MIN = 3  # PROVISIONAL: failed attempts on the account before a sign-in that is reported (ASVS 6.3.5)
+# A throttle run lasts until 15 quiet minutes after its last failure and the end of any lock (at most 15 more minutes),
+# so an earlier report within 30 minutes may still be about the same run.
+AFTER_FAILURES_WINDOW = timedelta(minutes=30)
 CREDENTIAL_CHANGES = {
     "password_change": "Your password was changed",
     "password_reset": "Your password was set with a reset code",
@@ -67,30 +77,71 @@ def on_audit(db, action: str, user_id: str, actor_type: str, actor_id: str | Non
     db.add(UserNotice(id=new_id("ntc"), user_id=user_id, kind=action, actor=actor, count=1, created_at=now, last_at=now))
 
 
-def suspicious(user_id: str, kind: str) -> None:
-    """One more failed attempt of this kind on this account (background thread only; never raises)."""
+def add_suspicious(user_id: str, kind: str, n: int = 1) -> None:
+    """``n`` more failed attempts of this kind on this account (the alert worker; raises on a database error so the
+    worker can retry the merged count)."""
     if not enabled():
         return
-    try:
-        from .timeline import new_id
+    from .timeline import new_id
 
-        now = utcnow()
-        with SessionLocal() as db:
-            added = db.execute(
-                update(UserNotice)
-                .where(UserNotice.user_id == user_id, UserNotice.kind == kind, UserNotice.dismissed_at.is_(None), *_hospital())
-                .values(count=UserNotice.count + 1, last_at=now)
-            ).rowcount
-            if not added:  # shortcut: two processes can both open one at once (two notices, both right); fine at this scale
-                db.add(UserNotice(id=new_id("ntc"), user_id=user_id, kind=kind, count=1, created_at=now, last_at=now))
-            db.commit()
-    except Exception:  # a notice must never change a sign-in
-        logging.getLogger("medibytes.auth").warning("A sign-in security notice could not be written")
+    now = utcnow()
+    with SessionLocal() as db:
+        added = db.execute(
+            update(UserNotice)
+            .where(UserNotice.user_id == user_id, UserNotice.kind == kind, UserNotice.dismissed_at.is_(None), *_hospital())
+            .values(count=UserNotice.count + n, last_at=now)
+        ).rowcount
+        if not added:  # shortcut: two processes can both open one at once (two notices, both right); fine at this scale
+            db.add(UserNotice(id=new_id("ntc"), user_id=user_id, kind=kind, count=n, created_at=now, last_at=now))
+        db.commit()
+
+
+def after_failures(db, user_id: str, failed: int, run_ended: bool = False) -> None:
+    """A successful sign-in that follows at least AFTER_FAILURES_MIN failed sign-in attempts in the current throttle
+    run (``failed``, from login_limits.recent_failures: wrong passwords, and wrong second steps or right passwords whose
+    second step was never finished) tells the owner that someone may have guessed the password (ASVS 6.3.5).
+    ``run_ended``: this sign-in came from a browser not remembered for the account, so it cleared the run's count.
+    Account id and a count only. Never raises: a notice must not undo a sign-in that succeeded."""
+    if not enabled() or failed < AFTER_FAILURES_MIN:
+        return
+    try:
+        _record_after_failures(db, user_id, failed, run_ended)
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass  # the connection itself failed; the request's own error handling deals with it
+        logging.getLogger("medibytes.auth").warning("A sign-in notice could not be written; the sign-in went ahead")
+
+
+def _record_after_failures(db, user_id: str, failed: int, run_ended: bool) -> None:
+    """One notice per run: an earlier report of this run that already holds this many failures is enough; one still
+    open gets the higher count. A remembered browser's sign-in leaves the run going, so a report from the last 30
+    minutes may be of this run; a sign-in from any other browser ended the run it reported, so it always reports.
+    shortcut: a run reported at a remembered browser and then finished at another browser with no more failures is
+    reported twice (the run has no id to tell); two sign-ins at the same instant can both report."""
+    from .timeline import new_id
+
+    now = utcnow()
+    reported = db.scalars(select(UserNotice).where(
+        UserNotice.user_id == user_id, UserNotice.kind == SIGNED_IN_AFTER_FAILURES,
+        UserNotice.last_at >= now - AFTER_FAILURES_WINDOW, *_hospital()).order_by(UserNotice.last_at.desc())).first()
+    if reported is not None and reported.count >= failed and not run_ended:
+        return
+    if reported is not None and reported.dismissed_at is None and reported.count < failed:
+        reported.count, reported.last_at = failed, now
+    else:
+        db.add(UserNotice(id=new_id("ntc"), user_id=user_id, kind=SIGNED_IN_AFTER_FAILURES, count=failed,
+                          created_at=now, last_at=now))
+    db.commit()
 
 
 def text(notice: UserNotice) -> str:
     if notice.kind == FAILED_SIGN_INS:
         return f"{notice.count} failed sign-in attempt(s) used your user name" + NOT_YOU
+    if notice.kind == SIGNED_IN_AFTER_FAILURES:
+        return (f"You signed in after {notice.count} failed attempt(s) on your user name. If those were not you, change "
+                "your password and tell an Admin.")
     if notice.kind == FAILED_SECOND_STEP:
         return f"{notice.count} sign-in attempt(s) had your correct password but a wrong second step. Change your password" + NOT_YOU
     if notice.actor is None:

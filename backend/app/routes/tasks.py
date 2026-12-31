@@ -55,6 +55,10 @@ def tasks_list(
 def task_create(body: TaskCreateRequest, db: Session = Depends(get_db)):
     patient, encounter, _ = _state(db)
     require_open_encounter(encounter)
+    owner, role, user_id = body.owner, body.assignee_role or engine.role_for_assignee(body.owner), None
+    if body.assignee_user_id is not None:
+        owner, role = engine.registered_assignee(db, body.assignee_user_id, body.owner, body.assignee_role)
+        user_id = body.assignee_user_id.strip()
     task = Task(
         id=new_id("tsk"),
         patient_id=patient.id,
@@ -64,10 +68,11 @@ def task_create(body: TaskCreateRequest, db: Session = Depends(get_db)):
         status="accepted",
         priority=body.priority,
         due_at=utcnow() + timedelta(hours=body.due_in_hours),
-        owner=body.owner or acting_name(),
-        assigned_to=body.owner or acting_name(),
+        owner=owner or acting_name(),
+        assigned_to=owner or acting_name(),
+        assigned_user_id=user_id,
         category=body.category,
-        assignee_role=body.assignee_role or engine.role_for_assignee(body.owner),
+        assignee_role=role,
         queue_rank=0,
         assigned_at=utcnow(),
         assigned_by=acting_name(),
@@ -88,6 +93,7 @@ def task_create(body: TaskCreateRequest, db: Session = Depends(get_db)):
             "category": task.category,
             "assigned_to": task.assigned_to,
             "assignee_role": task.assignee_role,
+            "assigned_user_id": task.assigned_user_id,
         },
     )
     db.commit()
@@ -107,10 +113,16 @@ def task_mark_urgent(task_id: str, db: Session = Depends(get_db)):
 def task_assign(task_id: str, body: TaskAssignRequest, db: Session = Depends(get_db)):
     task = owned_record(db, Task, task_id, "Task")
     previous = task.owner
-    assigned = body.assigned_to.strip() or None
+    assigned, user_id = body.assigned_to.strip() or None, None
+    if body.assignee_user_id is not None:
+        assigned, role = engine.registered_assignee(db, body.assignee_user_id, assigned)
+        user_id = body.assignee_user_id.strip()
+    else:
+        role = engine.role_for_assignee(assigned)  # a name outside the directory (a pharmacist, say), as before
     task.assigned_to = assigned
     task.owner = assigned
-    task.assignee_role = engine.role_for_assignee(assigned)
+    task.assigned_user_id = user_id
+    task.assignee_role = role
     task.assigned_at = utcnow() if assigned else None
     task.assigned_by = acting_name() if assigned else None
     add_audit(
@@ -121,7 +133,7 @@ def task_assign(task_id: str, body: TaskAssignRequest, db: Session = Depends(get
         task.patient_id,
         actor_name=acting_name(),
         before={"owner": previous},
-        after={"assigned_to": assigned},
+        after={"assigned_to": assigned, "assigned_user_id": user_id},
     )
     db.commit()
     return _task_dict(task)

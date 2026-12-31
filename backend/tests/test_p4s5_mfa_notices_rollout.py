@@ -29,7 +29,7 @@ from app.models import AuditEntry, PasswordResetCode, StaffUser, UserNotice
 from app.services import mfa, security_rollout, user_notices
 from app.services.identity import ROLE_LABELS
 
-from .helpers import JUNIOR, NURSE, SENIOR
+from .helpers import JUNIOR, NURSE, SENIOR, TEST_PASSWORD_LIST
 from .test_phase2_mfa_and_accounts import (CSRF, TEST_MFA_KEY, _fresh, browser, events, sign_in,  # noqa: F401
                                            signed_in)
 
@@ -37,7 +37,8 @@ TODAY = hospital_today()
 ALL_ROLES = frozenset(ROLE_LABELS)
 PROD = dataclasses.replace(settings, medibytes_env="production", mfa_mode="enforce", mfa_required_roles=ALL_ROLES,
                            mfa_encryption_key=TEST_MFA_KEY, mfa_encryption_key_id="test1", user_notices="on",
-                           mfa_log_until="")
+                           mfa_log_until="", breached_passwords_mode="enforce",  # ASVS 6.2.4: the list is required
+                           breached_passwords_file=TEST_PASSWORD_LIST)
 PG = settings.database_url.startswith("postgresql")
 FLAGS = ["--reason", "Lost phone, identity confirmed in person", "--operator", "IT on-call (test)"]
 
@@ -101,7 +102,9 @@ def test_the_effective_mode_turns_to_enforce_the_day_after_the_deadline():
 
 
 def test_production_warns_with_the_deadline_during_the_log_stage():
-    notices = security_notices(log_until(5, breached_passwords_mode="enforce", breached_passwords_file="list.txt"))
+    notices = security_notices(log_until(5, breached_passwords_mode="enforce", breached_passwords_file="list.txt",
+                                         password_context_words=frozenset({"stmarys"}), legacy_backup_codes_accepted=False,
+                                         totp_accept_previous_step=False))
     assert notices == [f"MFA_MODE=log until {(TODAY + timedelta(days=5)).isoformat()}: staff without a second step can "
                        "still sign in with a password alone; MFA is enforced from the next day"]
 
@@ -165,6 +168,10 @@ def test_operator_commands_run_with_safe_production_settings(monkeypatch, capsys
     assert issue_reset_code.main([SENIOR, *FLAGS]) == 0  # AZ-02 operator recovery still works
     assert reset_mfa.main([SENIOR, *FLAGS]) == 0
     assert issue_reset_code.main([SENIOR]) == 1  # and still needs its reason and operator name
+    for module in (issue_reset_code, reset_mfa):  # without the approved password list they refuse (independent review)
+        monkeypatch.setattr(module, "settings", prod(breached_passwords_file=""))
+    assert issue_reset_code.main([SENIOR, *FLAGS]) == 1
+    assert reset_mfa.main([SENIOR, *FLAGS]) == 1
 
 
 # ---------- notices ----------

@@ -264,10 +264,16 @@ def test_no_request_connection_is_held_while_counting(browser, mfa_on, monkeypat
     if not hasattr(engine.pool, "checkedout"):
         pytest.skip("this pool does not report checked-out connections")
     held: list[int] = []
+    # The pool count is process-wide: the suspicious-login detector's own background thread (security_alerts) takes a
+    # connection for each failed sign-in or code, and could be caught mid-count. Its rules are off here so only a
+    # request's connection can show up; the detector is tested in test_phase4_security_alerts.py.
+    monkeypatch.setattr(security_alerts, "settings", dataclasses.replace(
+        security_alerts.settings, alert_account_failures=0, alert_spray_names=0, alert_mfa_failures=0))
     real = login_limits._count
     monkeypatch.setattr(login_limits, "_count", lambda attempt: held.append(engine.pool.checkedout()) or real(attempt))
     _, codes = enrol(signed_in(browser, SENIOR))
     page = browser()
+    security_alerts.flush()
     held.clear()
     assert sign_in(page, SENIOR, WRONG).status_code == 401  # login
     assert sign_in(page, SENIOR).json()["mfa"] == "verify"

@@ -6,7 +6,7 @@ import re
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -35,6 +35,7 @@ router = APIRouter()
 
 
 class PackRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # ASVS 8.2.3; the Credits page sends only {"size"}
     size: int
 
 
@@ -65,6 +66,15 @@ def allowed_actions(user=None) -> list[str]:
 @router.get("/users", dependencies=[Depends(require("manage_accounts"))])  # staff directory: Admin only (D-AZ-12)
 def users():
     return {"users": [user_dict(user) for user in identity.USERS], "acting": user_dict(acting_user())}
+
+
+@router.get("/task-assignees", dependencies=[Depends(require("manage_task"))])
+def task_assignees(db: Session = Depends(get_db)):
+    """AZ-10: who the task form may assign to (id, name, role), from this hospital's staff directory. Hospital-level,
+    so it records no patient read; the full directory above stays Admin-only."""
+    from ..services.tasks import assignable_staff
+
+    return {"staff": assignable_staff(db)}
 
 
 @router.get("/patients")

@@ -161,11 +161,14 @@ def test_production_warns_while_mfa_or_screening_is_not_enforced():
     assert security_notices(dataclasses.replace(settings, medibytes_env="development", mfa_mode="off")) == []
     # MFA_MODE=off is refused at start-up in production now (D-AZ-05); the log stage is warned with its deadline
     log = security_notices(dataclasses.replace(prod, mfa_mode="log", mfa_log_until="2027-01-10", breached_passwords_mode="log"))
-    assert any("MFA_MODE=log until 2027-01-10" in n for n in log) and any("Breached" in n for n in log)
+    assert any("MFA_MODE=log until 2027-01-10" in n for n in log)
+    assert not any("Breached" in n for n in log)  # a missing or unenforced list now refuses the start (ASVS 5 remediation)
     partial = security_notices(dataclasses.replace(prod, mfa_mode="enforce", mfa_required_roles=frozenset({"doctor"})))
     assert any("leaves out" in n and "nurse" in n for n in partial)
     full = dataclasses.replace(prod, mfa_mode="enforce", mfa_required_roles=frozenset(ROLE_LABELS),
-                               breached_passwords_mode="enforce", breached_passwords_file="list.txt")
+                               breached_passwords_mode="enforce", breached_passwords_file="list.txt",
+                               password_context_words=frozenset({"stmarys"}), legacy_backup_codes_accepted=False,
+                               totp_accept_previous_step=False)
     assert security_notices(full) == []
 
 

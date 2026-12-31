@@ -13154,6 +13154,28 @@
      "home": "/dashboard"
     }
    }
+  ],
+  "/task-assignees": [
+   200,
+   {
+    "staff": [
+     {
+      "id": "u_arjun",
+      "name": "Dr. Arjun Rao",
+      "role": "senior_doctor"
+     },
+     {
+      "id": "u_kiran",
+      "name": "Dr. Kiran Patel",
+      "role": "junior_doctor"
+     },
+     {
+      "id": "u_anita",
+      "name": "Nurse Anita Rao",
+      "role": "nurse"
+     }
+    ]
+   }
   ]
  },
  "junior": {

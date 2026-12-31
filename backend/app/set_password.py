@@ -1,7 +1,7 @@
 """Set a staff member's sign-in password: ``python -m app.set_password u_arjun`` (run from backend/).
 
-The password is read from the terminal without echo, never from the command line or a file. With
-SET_PASSWORD_BOOTSTRAP_ONLY=1 it only sets the first Admin's password while nobody has one (ASVS 6.4.1, 6.4.6):
+The password is read from the terminal without echo, never from the command line or a file. In production, and
+elsewhere with SET_PASSWORD_BOOTSTRAP_ONLY=1, it only sets the first Admin's password while nobody has one (ASVS 6.4.1, 6.4.6):
 everyone else gets a reset code and chooses their own (``python -m app.issue_reset_code``).
 """
 
@@ -17,13 +17,13 @@ from .db import SessionLocal, init_db
 from .models import StaffUser
 from .services import auth, identity
 
-BOOTSTRAP_ONLY = ("SET_PASSWORD_BOOTSTRAP_ONLY=1: this command only sets the first Admin's password, while nobody has one. "
+BOOTSTRAP_ONLY = ("In production (or with SET_PASSWORD_BOOTSTRAP_ONLY=1) this command only sets the first Admin's password, while nobody has one. "
                   "Give the person a reset code instead: python -m app.issue_reset_code <user_id>")
 
 
 def bootstrap_refusal(db, user_id: str) -> str | None:
     """Why the bootstrap-only rule refuses this, or None. Someone with a password already, or anyone but an Admin."""
-    if not settings.set_password_bootstrap_only:
+    if not (settings.set_password_bootstrap_only or settings.medibytes_env == "production"):  # ASVS 6.4.1, 6.4.6
         return None
     person = identity.DIRECTORY.get(user_id)
     anyone = db.scalars(select(StaffUser.id).where(StaffUser.password_hash.is_not(None), StaffUser.is_person.is_(True))).first()

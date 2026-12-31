@@ -6,8 +6,12 @@ row per person, patient, route, minute and break-glass declaration; the applicat
 (db_roles.FIXED_TABLES), and nothing deletes them until the hospital approves a retention period. No IP address or
 User-Agent is kept.
 
-Recording never decides a clinical request: a failure is logged as the security event ``read_trail_failed``
-(no patient id) and the request goes on.
+Recording never refuses a clinical request: a failure is logged as the security event ``read_trail_failed`` (account
+and error class only: no patient id, route or message) and the request goes on; the first failure in a window also
+raises a ``read_trail_failures`` alert (security_alerts.read_trail_failed, no database needed). The insert runs on a
+second pooled connection, so when the pool is exhausted a request can wait up to the pool timeout (30 s) before the
+failure is logged. A read that fails to record is lost from the trail: it is not kept elsewhere for a later retry,
+since a spool would put patient ids outside the database.
 """
 
 from __future__ import annotations
@@ -30,8 +34,9 @@ def record(patient_id: str, route: str) -> None:
 
         now = utcnow()
         _insert(user_id, patient_id, route, now.replace(second=0, microsecond=0), now)
-    except Exception:  # the trail must never block care; the failure itself is recorded
-        security_events.record_account_event(security_events.READ_TRAIL_FAILED, account=user_id, outcome="not_recorded")
+    except Exception as exc:  # the trail must never block care; the failure itself is recorded (class name only)
+        security_events.record_account_event(security_events.READ_TRAIL_FAILED, account=user_id,
+                                             outcome=f"not_recorded:{type(exc).__name__}")
 
 
 def _insert(user_id: str, patient_id: str, route: str, minute: datetime, now: datetime) -> None:

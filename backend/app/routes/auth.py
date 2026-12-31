@@ -15,11 +15,12 @@ counted in the same throttle and starts the session through the same _signed_in.
 from __future__ import annotations
 
 import hmac
+import logging
 import time
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from ..config import settings
@@ -29,6 +30,7 @@ from ..errors import UserFacingError
 from ..services import auth, identity, login_limits, mfa, passkeys, password_reset, security_events, user_notices
 from .platform import allowed_actions, user_dict
 
+STRICT = ConfigDict(extra="forbid")
 router = APIRouter()
 
 # One answer for an unknown name, a wrong password or an account with no password set; the cooldown
@@ -43,6 +45,7 @@ WRONG_PASSWORD = "Your current password is not right"
 
 
 class SignIn(BaseModel):
+    model_config = STRICT  # ASVS 8.2.3: an unexpected field is refused (422), not silently dropped
     username: str
     password: str
 
@@ -74,16 +77,18 @@ def login(body: SignIn, request: Request, response: Response, db: Session = Depe
         security_events.record(security_events.SIGN_IN_FAILED, name, 401, trusted_device=trusted,
                                account=lambda: auth.account_id(db, body.username))
         raise HTTPException(401, BAD_SIGN_IN)
+    failed = _failures_before(key, attempt)  # read before a success clears the count (ASVS 6.3.5)
     step = mfa.sign_in_step(db, user)
     if step is None:
         if mfa.mode() == "log" and mfa.required_for(user):
             security_events.record_account_event(security_events.MFA_NOT_ENROLLED, account=user.id, outcome="allowed")
         login_limits.succeeded(attempt)
-        return _signed_in(db, request, response, user, device, "password")
-    # The password was right but a code is still needed: no session yet, and the attempt stays counted.
-    request.session.clear()
+        return _signed_in(db, request, response, user, device, "password", failed, not attempt.trusted)
+    # The password was right but a code is still needed: no session yet, and the attempt stays counted. A session
+    # already open in this browser ends here, as at any sign-in.
+    auth.end_session(db, request.session)
     request.session.update(mfa_user=user.id, mfa_name=key, mfa_at=int(time.time()), tenant_id=settings.tenant_id,
-                           mfa_cred=auth.credential_fingerprint(db, user.id))
+                           mfa_cred=auth.credential_fingerprint(db, user.id), mfa_failed=failed)
     if step == "setup":
         seed = mfa.new_seed()
         request.session["mfa_setup"] = mfa.seed_text(seed)
@@ -92,9 +97,30 @@ def login(body: SignIn, request: Request, response: Response, db: Session = Depe
     return {"mfa": "verify", "passkey": passkeys.available() and bool(passkeys.usable(db, user.id))}
 
 
+def _failures_before(name: str, attempt: login_limits.Attempt) -> int:
+    """Failed sign-in attempts on this user name in the throttle's current run, before this right one (ASVS 6.3.5).
+    Counted only from browsers not remembered for the account (a remembered browser's own typos are its owner's).
+    0 when notices are off or the count cannot be read: a notice never stops a sign-in."""
+    if not user_notices.enabled():
+        return 0
+    try:
+        counted = login_limits.recent_failures(name)
+    except Exception:
+        logging.getLogger("medibytes.auth").warning("Failed sign-in attempts could not be counted for a notice")
+        return 0
+    return max(counted - (0 if attempt.trusted else 1), 0)  # an untrusted attempt counts itself until it succeeds
+
+
+def _pending_failures(session: dict) -> int:
+    """The count taken at the password step of a sign-in that needed a second step (signed cookie, set by login)."""
+    failed = session.get("mfa_failed")
+    return failed if isinstance(failed, int) and failed > 0 else 0
+
+
 def _signed_in(db: Session, request: Request, response: Response, user: identity.User, device: str | None,
-               method: str) -> dict:
+               method: str, failed: int = 0, run_ended: bool = False) -> dict:
     user = auth.start_session(db, request.session, user, method=method)  # the role in force now
+    user_notices.after_failures(db, user.id, failed, run_ended)  # ASVS 6.3.5; never raises
     response.set_cookie(
         auth.DEVICE_COOKIE, auth.device_cookie(device, user.id),
         max_age=int(auth.DEVICE_MAX_AGE.total_seconds()), path=auth.DEVICE_COOKIE_PATH,
@@ -104,6 +130,7 @@ def _signed_in(db: Session, request: Request, response: Response, user: identity
 
 
 class Code(BaseModel):
+    model_config = STRICT  # ASVS 8.2.3: an unexpected field is refused (422), not silently dropped
     code: str = Field(max_length=64)
 
 
@@ -152,7 +179,8 @@ def login_mfa(body: Code, request: Request, response: Response, db: Session = De
         security_events.record_account_event(security_events.MFA_FAILED, account=user.id, status=401)
         raise HTTPException(401, BAD_CODE)
     login_limits.succeeded(attempt)
-    result = _signed_in(db, request, response, user, device, method)  # start_session clears the pending step
+    result = _signed_in(db, request, response, user, device, method,  # start_session clears the pending step
+                        _pending_failures(request.session), not attempt.trusted)
     if codes is not None:
         result["backup_codes"] = codes
     return result
@@ -164,6 +192,7 @@ PASSKEY_BLOCKED = ("That passkey has been blocked because it may have been copie
 
 
 class PasskeyResponse(BaseModel):
+    model_config = STRICT  # ASVS 8.2.3: an unexpected field is refused (422), not silently dropped
     credential: dict
 
 
@@ -209,7 +238,8 @@ def login_passkey(body: PasskeyResponse, request: Request, response: Response, d
             security_events.record_account_event(security_events.MFA_FAILED, account=user.id, status=401)
         raise HTTPException(401, PASSKEY_BLOCKED if result == "rollback" else BAD_PASSKEY)
     login_limits.succeeded(attempt)
-    return _signed_in(db, request, response, user, device, "password_passkey")  # clears the pending step
+    return _signed_in(db, request, response, user, device, "password_passkey",  # clears the pending step
+                      _pending_failures(request.session), not attempt.trusted)
 
 
 @router.post("/auth/logout")
@@ -222,6 +252,7 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db)):
 
 
 class DemoSignIn(BaseModel):
+    model_config = STRICT  # ASVS 8.2.3: an unexpected field is refused (422), not silently dropped
     role: Literal["admin", "senior", "junior", "nurse"]  # anything else is refused before the handler runs
 
 
@@ -259,10 +290,12 @@ def me():
 # ---------- signed in: password, re-authentication, authenticator ----------
 
 class PasswordCheck(BaseModel):
+    model_config = STRICT  # ASVS 8.2.3: an unexpected field is refused (422), not silently dropped
     password: str = Field(max_length=auth.MAX_PASSWORD_LENGTH)
 
 
 class PasswordChange(BaseModel):
+    model_config = STRICT  # ASVS 8.2.3: an unexpected field is refused (422), not silently dropped
     current_password: str = Field(max_length=auth.MAX_PASSWORD_LENGTH)
     new_password: str = Field(max_length=auth.MAX_PASSWORD_LENGTH)
 
@@ -288,7 +321,11 @@ def _check_own_password(db: Session, user: identity.User, password: str) -> None
 def reauthenticate(body: PasswordCheck, request: Request, db: Session = Depends(get_db)):
     """Re-enter the password: high-risk Admin actions are allowed for REAUTH_SECONDS, in this session only."""
     user = identity.acting_user()
-    _check_own_password(db, user, body.password)
+    try:
+        _check_own_password(db, user, body.password)
+    except HTTPException as exc:
+        security_events.record_account_event(security_events.REAUTH_FAILED, account=user.id, status=exc.status_code)
+        raise
     if not auth.mark_reauthenticated(db, request.session):
         raise HTTPException(403, "Sign in with a password to do this")
     return {"ok": True, "valid_seconds": auth.REAUTH_SECONDS}
@@ -306,6 +343,7 @@ def change_password(body: PasswordChange, request: Request, db: Session = Depend
 
 
 class ResetWithCode(BaseModel):
+    model_config = STRICT  # ASVS 8.2.3: an unexpected field is refused (422), not silently dropped
     username: str = Field(max_length=auth.MAX_USERNAME_LENGTH)
     code: str = Field(max_length=128)
     new_password: str = Field(max_length=auth.MAX_PASSWORD_LENGTH)
@@ -337,6 +375,7 @@ def mfa_status(db: Session = Depends(get_db)):
 
 
 class CurrentCode(BaseModel):
+    model_config = STRICT  # ASVS 8.2.3: an unexpected field is refused (422), not silently dropped
     code: str | None = Field(default=None, max_length=64)
 
 
@@ -416,11 +455,13 @@ def mfa_new_backup_codes(body: CurrentCode | None = None, db: Session = Depends(
 # ---------- Phase 3 D: one's own passkeys ----------
 
 class NewPasskey(BaseModel):
+    model_config = STRICT  # ASVS 8.2.3: an unexpected field is refused (422), not silently dropped
     credential: dict
     name: str = Field(default="", max_length=passkeys.MAX_NAME_LENGTH)
 
 
 class PasskeyRemoval(BaseModel):
+    model_config = STRICT  # ASVS 8.2.3: an unexpected field is refused (422), not silently dropped
     id: str = Field(max_length=64)
     code: str | None = Field(default=None, max_length=64)  # last second factor: authenticator or backup code
     credential: dict | None = None  # last second factor: or the passkey itself (challenge from confirm-options)
@@ -539,6 +580,7 @@ def my_notices(db: Session = Depends(get_db)):
 
 
 class NoticeHandle(BaseModel):
+    model_config = STRICT  # ASVS 8.2.3: an unexpected field is refused (422), not silently dropped
     id: str = Field(max_length=64)
 
 
@@ -578,6 +620,7 @@ def end_my_other_sessions(request: Request, db: Session = Depends(get_db)):
 
 
 class SessionHandle(BaseModel):
+    model_config = STRICT  # ASVS 8.2.3: an unexpected field is refused (422), not silently dropped
     handle: str = Field(max_length=64)
 
 

@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from ..services.identity import acting_name, acting_user, can, current_patient_id, require
-from ..services import policy
+from ..services import auth, policy
 from ..db import get_db, utcnow
 from ..models import (
     Draft,
@@ -138,9 +138,11 @@ def draft_verify_allergy(draft_id: str, body: VerifyAllergyRequest, db: Session 
 
 
 @router.post("/drafts/{draft_id}/approve")
-def draft_approve(draft_id: str, body: ApproveRequest, db: Session = Depends(get_db)):
+def draft_approve(draft_id: str, body: ApproveRequest, request: Request, db: Session = Depends(get_db)):
     draft = owned_record(db, Draft, draft_id, "Draft")
     _require_step(draft, "approve")
+    if draft.feature == "F9":  # signing the discharge summary (D-AZ-14; off unless REAUTH_CLINICAL_SIGNING=on)
+        auth.require_password_for_clinical_signing(request)
     # The signer is the acting user and the time is the server's; body.approved_by is never used.
     event = approve_draft(db, draft, body.content, override=body.override)
     patient, encounter, state = _state(db, draft.encounter_id)

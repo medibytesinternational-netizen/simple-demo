@@ -1006,3 +1006,18 @@ def test_a_restart_keeps_valid_sessions_and_revoked_ones_stay_ended(tmp_path):
     finally:
         server.terminate()
         server.wait(timeout=30)
+
+
+def test_signing_in_over_a_live_session_revokes_it(browser):
+    """Another sign-in in the same browser ends the open session, so a copy of its cookie stops working too."""
+    page = signed_in(browser, NURSE)
+    old = _sid(page)
+    copy = browser()
+    copy.cookies.set(auth.SESSION_COOKIE, page.cookies.get(auth.SESSION_COOKIE))
+    assert copy.get("/api/auth/me").status_code == 200
+    assert page.post("/api/auth/login", json={"username": SENIOR, "password": PASSWORD}, headers=CSRF).status_code == 200
+    with SessionLocal() as db:
+        row = db.get(UserSession, auth._id_hash(old))
+    assert row.revoked_at is not None and row.revoked_reason == "logout"
+    assert copy.get("/api/auth/me").status_code == 401
+    assert page.get("/api/auth/me").json()["user"]["id"] == SENIOR

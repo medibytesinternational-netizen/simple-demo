@@ -678,6 +678,7 @@ CREATE TABLE tasks (
   source_event_id        varchar(64),       -- the note that proposed it
   accepted_from_draft_id varchar(64),
   completion_event_id    varchar(64),       -- the task_completed event
+  assigned_user_id       varchar(64),       -- AZ-10: a registered staff member (migration 0023); null for an external name
   completed_at           timestamptz,
   created_by             text,
   created_at             timestamptz NOT NULL DEFAULT now(),
@@ -686,7 +687,8 @@ CREATE TABLE tasks (
   FOREIGN KEY (tenant_id, encounter_id, patient_id) REFERENCES encounters (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
   FOREIGN KEY (tenant_id, source_event_id, patient_id) REFERENCES timeline_events (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
   FOREIGN KEY (tenant_id, completion_event_id, patient_id) REFERENCES timeline_events (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
-  FOREIGN KEY (tenant_id, accepted_from_draft_id, patient_id) REFERENCES drafts (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED
+  FOREIGN KEY (tenant_id, accepted_from_draft_id, patient_id) REFERENCES drafts (tenant_id, id, patient_id) DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, assigned_user_id) REFERENCES users (tenant_id, id) DEFERRABLE INITIALLY DEFERRED
   -- No "completed needs completed_at" rule: the seeded completed task has none, and the code does not promise it.
 );
 CREATE INDEX ix_tasks_queue ON tasks (tenant_id, assignee_role, status, queue_rank);
@@ -1252,7 +1254,8 @@ CREATE TABLE passkey_exceptions (
 CREATE TABLE security_alert_counters (
   tenant_id     varchar(32)      NOT NULL REFERENCES tenants (id),
   rule          varchar(32)      NOT NULL CHECK (rule IN ('sign_in_failed', 'mfa_failed', 'account_failures',
-                                                         'mfa_failures', 'password_spraying')),
+                                                         'mfa_failures', 'password_spraying',
+                                                         'break_glass_declared', 'break_glass_frequency')),  -- 0022
   subject       varchar(64)      NOT NULL,
   window_start  double precision NOT NULL DEFAULT 0,
   failures      integer          NOT NULL DEFAULT 0 CHECK (failures >= 0),
@@ -1271,7 +1274,8 @@ CREATE TABLE user_notices (
   kind         varchar(40) NOT NULL CHECK (kind IN ('password_change', 'password_reset', 'password_reset_code_issued',
                                                     'mfa_enrolled', 'mfa_backup_codes_replaced', 'mfa_reset',
                                                     'passkey_registered', 'passkey_removed', 'passkey_blocked_for_review',
-                                                    'failed_sign_ins', 'failed_second_step')),
+                                                    'failed_sign_ins', 'failed_second_step',
+                                                    'signed_in_after_failures')),  -- migration 0024
   actor        varchar(16) CHECK (actor IN ('self', 'admin', 'operator')),
   count        integer     NOT NULL DEFAULT 1 CHECK (count >= 1),
   created_at   timestamptz NOT NULL,

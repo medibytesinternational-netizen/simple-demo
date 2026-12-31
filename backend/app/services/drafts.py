@@ -451,19 +451,14 @@ def _collect_segment_ids(value: Any) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def _validate_citations(db: Session, content: dict[str, Any], draft: Draft | None = None) -> None:
-    cited = _collect_evidence(content)
-    if cited:
-        existing = set(
-            db.scalars(select(TimelineEvent.id).where(TimelineEvent.id.in_(cited))).all()
-        )
-        missing = [item for item in cited if item not in existing]
-        if missing:
-            raise UserFacingError(f"Unknown evidence event ids: {', '.join(missing[:5])}")
+def _validate_citations(db: Session, content: dict[str, Any], draft: Draft) -> None:
+    # Only the draft patient's own events, with one answer for unknown and foreign ids (AZ-18): content sent with an
+    # approval is a browser write like an edit.
+    require_own_events(db, draft.patient_id, _collect_evidence(content))
 
     # A segment id must exist in the transcript the draft was made from. Drafts that were not
     # made from a transcript (no created_from_event_ids) have none to check against.
-    sources = list(draft.created_from_event_ids or []) if draft else []
+    sources = list(draft.created_from_event_ids or [])
     segment_ids = _collect_segment_ids(content)
     if not sources or not segment_ids:
         return
@@ -507,6 +502,7 @@ def approve_draft(
         draft.content = _keep_progress_table(draft, draft.content or {})  # saved before the rule, or edited since
     payload = draft.content or {}
     _validate_citations(db, payload, draft)
+    draft.evidence_event_ids = _collect_evidence(payload)  # the audit names what was signed, not an older edit
     patient = db.get(Patient, draft.patient_id)
     encounter = db.get(Encounter, draft.encounter_id) if draft.encounter_id else None
     if not patient or not encounter:

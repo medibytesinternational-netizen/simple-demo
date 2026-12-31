@@ -321,6 +321,7 @@ def start_session(db: Session, session: dict, user: identity.User, *, method: st
     caller's copy says), and return the person as they are now (role refreshed in clinical mode)."""
     if method not in AUTH_METHODS:
         raise UserFacingError(f"Unknown sign-in method {method!r}")
+    end_session(db, session)  # signing in over a live session ends it, so its cookie stops working too
     row = db.get(StaffUser, user.id)
     if row is not None:
         identity.refresh_if_changed(row)
@@ -556,6 +557,13 @@ def require_recent_password(request: Request) -> None:
         fresh = recently_reauthenticated(db, request.session)
     if not fresh:
         raise HTTPException(403, REAUTH_NEEDED, headers={REAUTH_HEADER: "required"})
+
+
+def require_password_for_clinical_signing(request: Request) -> None:
+    """D-AZ-14: discharge signing and medicine orders need a password re-entered in the last REAUTH_SECONDS, but only
+    with REAUTH_CLINICAL_SIGNING=on (off until clinical approval). Runs after the role check, never instead of it."""
+    if settings.reauth_clinical_signing == "on":
+        require_recent_password(request)
 
 
 def change_own_password(db: Session, session: dict, user_id: str, new_password: str) -> None:

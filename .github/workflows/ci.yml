@@ -61,7 +61,8 @@ jobs:
             tests/test_single_doctor.py \
             tests/test_az02_operator_recovery.py tests/test_az02_two_hospitals.py tests/test_az17_directory_reload.py \
             tests/test_p4s5_mfa_notices_rollout.py tests/test_p4s5_production_startup.py \
-            tests/test_az05_az06_read_trail.py tests/test_phase6_role_route_matrix.py
+            tests/test_az05_az06_read_trail.py tests/test_phase6_role_route_matrix.py \
+            tests/test_az10_daz14_assignment_and_reauth.py tests/test_phase4_security_alerts.py
       - name: Clinical schema as the restricted application login (row-level security)
         working-directory: backend
         env:
@@ -90,7 +91,8 @@ jobs:
               tests/test_phase6_perf.py tests/test_phase7_storage.py tests/test_phase8_derived_layer.py tests/test_phase9_repositories.py \
               tests/test_az02_operator_recovery.py tests/test_az02_two_hospitals.py tests/test_az17_directory_reload.py \
               tests/test_p4s5_mfa_notices_rollout.py tests/test_p4s5_production_startup.py \
-              tests/test_az05_az06_read_trail.py tests/test_phase6_role_route_matrix.py
+              tests/test_az05_az06_read_trail.py tests/test_phase6_role_route_matrix.py \
+              tests/test_az10_daz14_assignment_and_reauth.py tests/test_phase4_security_alerts.py
       - name: Verify clinical schema and test-data coverage
         working-directory: backend
         env:

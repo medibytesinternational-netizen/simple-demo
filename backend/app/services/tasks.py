@@ -15,15 +15,17 @@ from __future__ import annotations
 
 from fastapi import HTTPException
 from pydantic import BaseModel, field_validator
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..errors import UserFacingError
 from .. import background
 from ..db import utcnow
-from ..models import Task
+from ..config import settings
+from ..models import StaffUser, Task
 from ..repositories.work_items import TaskRepository
 from .row_lock import lock_row
-from .identity import TASK_ROLES, USERS, acting_name, acting_user, can
+from .identity import DIRECTORY, TASK_ROLES, USERS, acting_name, acting_user, can
 from . import policy
 from .timeline import add_audit, add_event
 
@@ -90,6 +92,41 @@ def check_transition(task: Task, new_status: str) -> None:
         409,
         f"Task is {task.status}; it cannot move to {new_status}. {hint}",
     )
+
+
+def registered_assignee(db: Session, user_id: str, name: str | None = None, role: str | None = None):
+    """AZ-10: an active staff member of this hospital, by user id (identity.DIRECTORY, loaded from the users table).
+    Returns (name, task role); the role is None for staff outside TASK_ROLES (the Admin), as for a name today.
+    A request that also gives a different name or role is refused rather than stored half-matching."""
+    from .auth import ensure_staff_row
+
+    person = DIRECTORY.get((user_id or "").strip())
+    if person is None or not _active_here(db, person.id):
+        raise HTTPException(400, "No active staff member has that user id")
+    task_role = person.role if person.role in TASK_ROLES else None
+    if (name and name.strip() != person.name) or (role and role != task_role):
+        raise HTTPException(400, f"The name or role given does not match staff member {person.id}")
+    ensure_staff_row(db, person)  # the users row the clinical schema's foreign key needs
+    return person.name, task_role
+
+
+def _active_here(db: Session, user_id: str) -> bool:
+    """The users row of this hospital is active (the directory itself refreshes only in clinical mode). A starter account
+    with no row yet (SQLite demo, before any password is set) counts; in clinical mode the row is required."""
+    where = [StaffUser.id == user_id]
+    if hasattr(StaffUser, "tenant_id"):  # PostgreSQL; stated explicitly, not left to row-level security alone
+        where.append(StaffUser.tenant_id == settings.tenant_id)
+    row = db.scalars(select(StaffUser).where(*where)).first()
+    if row is None:
+        return not settings.clinical_pg_schema
+    return bool(row.is_active and row.is_person)
+
+
+def assignable_staff(db: Session) -> list[dict]:
+    """AZ-10: the staff a task manager may give tasks to: active people of this hospital in the task roles, in the
+    directory's order. Only id, name and role (the full directory stays Admin-only, D-AZ-12)."""
+    return [{"id": u.id, "name": u.name, "role": u.role} for u in list(USERS)
+            if u.role in TASK_ROLES and _active_here(db, u.id)]
 
 
 def role_for_assignee(name: str | None) -> str | None:

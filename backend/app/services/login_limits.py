@@ -156,6 +156,18 @@ def start_reset(name: str) -> Attempt:
     return _count(Attempt(ACCOUNT, _key_hash(RESET, name)))
 
 
+def recent_failures(name: str) -> int:
+    """Attempts counted for this user name from browsers not remembered for it, in the current run (the same 15-minute
+    rule as _count), or 0. Read only. Includes an attempt still in progress from such a browser (ASVS 6.3.5)."""
+    key_hash, now = _key_hash(ACCOUNT, name), _now()
+    with SessionLocal() as db:
+        row = db.execute(select(LoginThrottle.failures, LoginThrottle.last_failure, LoginThrottle.locked_until)
+                         .where(*_this_key(ACCOUNT, key_hash))).first()
+    if row is None or (row.last_failure < now - WINDOW_SECONDS and row.locked_until < now - WINDOW_SECONDS):
+        return 0
+    return row.failures
+
+
 def _count(attempt: Attempt) -> Attempt:
     kind, key_hash = attempt.kind, attempt.key_hash
     now = _now()

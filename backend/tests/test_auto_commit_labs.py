@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 
 from app.db import SessionLocal
+from app.errors import GENERIC_ERROR, UserFacingError
 from app.models import AuditEntry
 
 from .helpers import ADMIN, SENIOR, text_pdf, user
@@ -232,7 +233,8 @@ def test_a_failed_auto_commit_leaves_the_upload_intact(client, monkeypatch):
 
     monkeypatch.setattr("app.routes.documents._commit_and_evaluate", boom)
     doc = lab_upload(client, CRITICAL)
-    assert doc["auto_committed"] is False and "rules engine unavailable" in doc["auto_commit_error"]
+    # an internal error's text (a database error can carry SQL and key values) is not shown: the fixed message is (AUD-21)
+    assert doc["auto_committed"] is False and doc["auto_commit_error"] == GENERIC_ERROR
     assert doc["ocr_status"] == "reviewed" and doc["labs"] == [] and len(doc["extracted"]["fields"]) == 2
     assert events_of(client, doc["id"]) == []
     assert balance(client) == start - 1
@@ -240,6 +242,15 @@ def test_a_failed_auto_commit_leaves_the_upload_intact(client, monkeypatch):
     assert len(failed) == 1 and failed[0]["actor_name"] == "system (auto)"
     monkeypatch.undo()
     assert client.post(f"/api/documents/{doc['id']}/commit", headers=DOCTOR).status_code == 200
+
+
+def test_a_failed_auto_commit_shows_text_written_for_the_user(client, monkeypatch):
+    def refused(*args, **kwargs):
+        raise UserFacingError("The encounter is closed: confirm these results on the open admission")
+
+    monkeypatch.setattr("app.routes.documents._commit_and_evaluate", refused)
+    doc = lab_upload(client, CRITICAL)
+    assert doc["auto_commit_error"] == "The encounter is closed: confirm these results on the open admission"
 
 
 def test_a_half_written_auto_commit_is_rolled_back(client, monkeypatch):
