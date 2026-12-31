@@ -58,12 +58,20 @@ def lines():
     security_events.log.removeHandler(handler)
 
 
+@pytest.fixture()
+def own_minute(monkeypatch):
+    """One fixed minute that no other test reads in. The test clock restarts at the same time for every test and the
+    trail keeps one row per minute, so a read by an earlier test would otherwise hide the row a test counts."""
+    minute = utcnow() - timedelta(days=1)
+    monkeypatch.setattr("app.db.utcnow", lambda: minute)  # read_trail.record looks it up for each read
+
+
 def reads(who: str, patient: str = RAVI) -> list[PatientRead]:
     with SessionLocal() as db:
         return list(db.scalars(select(PatientRead).where(PatientRead.user_id == who, PatientRead.patient_id == patient)))
 
 
-def test_opening_a_patient_record_adds_one_row_per_route_and_minute(client):
+def test_opening_a_patient_record_adds_one_row_per_route_and_minute(client, own_minute):
     before = {(r.route, r.read_at) for r in reads(NURSE)}
     for _ in range(3):
         assert client.get(TIMELINE, headers=user(NURSE)).status_code == 200
@@ -76,7 +84,7 @@ def test_opening_a_patient_record_adds_one_row_per_route_and_minute(client):
 
 
 @pytest.mark.parametrize("who", [ADMIN, SENIOR, JUNIOR, NURSE])
-def test_every_role_is_on_the_trail_and_the_header_patient_counts(client, who):
+def test_every_role_is_on_the_trail_and_the_header_patient_counts(client, own_minute, who):
     before = len(reads(who))
     assert client.get("/api/alerts", headers={**user(who), "X-Patient-Id": RAVI}).status_code == 200
     assert len(reads(who)) == before + 1
