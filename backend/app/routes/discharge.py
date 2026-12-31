@@ -99,7 +99,7 @@ def discharge_print(draft_id: str, db: Session = Depends(get_db)):
 
 # --------------------------------------------------------------------------
 # Discharge summary report, hospital format: generated from the signed record by a doctor
-# (Admin, Senior or Junior), stored as a document on the timeline, viewable by everyone.
+# (Senior or Junior: discharge_report), stored as a document on the timeline, viewable by everyone.
 # --------------------------------------------------------------------------
 from sqlalchemy import select  # noqa: E402
 

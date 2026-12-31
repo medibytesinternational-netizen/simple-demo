@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from ..db import utcnow
 from ..models import Alert, Encounter, Patient, TimelineEvent
 from .claims import HOLD_VERBS, NEGATION_BEFORE_RE, _sentences
-from .lab_values import certainly_below, reading
+from .lab_values import certainly_below, lab_flag, reading
 from .timeline import add_audit, new_id
 
 # Deterministic rules only. Nothing in this module calls a model.
@@ -409,3 +409,78 @@ def evaluate_rules(db: Session, patient: Patient, encounter: Encounter, state: d
         )
     db.flush()
     return changed
+
+
+# ---------------------------------------------------------------- unconfirmed results (AZ-04, D-AZ-08 option B)
+UNCONFIRMED_PREFIX = "unconfirmed:"  # not "rule:": evaluate_rules never auto-resolves these
+UNCONFIRMED_LABEL = "UNCONFIRMED result"
+
+
+def evaluate_unconfirmed_labs(db: Session, patient: Patient, encounter: Encounter, state: dict[str, Any],
+                              document, fields: list[dict[str, Any]]) -> list[Alert]:
+    """Run the safety rules at once on lab values no doctor has confirmed (a Nurse's upload, D-AZ-08 option B).
+
+    The values never reach the timeline. The rules run on a copy of the state with them added; only findings
+    those values cause are raised, as separate alerts titled UNCONFIRMED, keyed by the document so a repeat run
+    updates instead of duplicating. A finding already open on confirmed results is not raised twice.
+    """
+    source = f"unconfirmed result from {document.filename}"
+    pending = [
+        {
+            "event_id": source,
+            "name": field.get("name"),
+            "value": field.get("value"),
+            "unit": field.get("unit", ""),
+            "reference_range": str(field.get("reference_range", "")),
+            "flag": lab_flag(field.get("value"), field.get("reference_range", "")),
+            "review_status": "unreviewed",
+            "collected_at": field.get("collected_at", ""),
+        }
+        for field in fields
+        if field.get("name")
+    ]
+    names = {str(lab["name"]).lower() for lab in pending}
+    trial = {
+        **state,
+        "latest_labs": [lab for lab in state.get("latest_labs", []) if str(lab["name"]).lower() not in names] + pending,
+        "unreviewed_labs": [lab for lab in state.get("unreviewed_labs", []) if str(lab["name"]).lower() not in names] + pending,
+    }
+    raised: list[Alert] = []
+    produced: set[str] = set()
+    for finding in _findings(db, patient, encounter, trial):
+        if source not in finding.evidence:
+            continue  # not caused by the unconfirmed values
+        confirmed = _find_row(db, patient, finding.key)
+        if confirmed is not None and confirmed.status == "open":
+            continue  # already alerted on confirmed results
+        alert = _apply(db, patient, encounter, Finding(
+            finding.rule_id,
+            f"{UNCONFIRMED_PREFIX}{document.id}:{finding.key}",
+            finding.severity,
+            f"{UNCONFIRMED_LABEL}: {finding.title}",
+            f"{finding.explanation} Read from {document.filename} and not confirmed by a doctor: "
+            "confirm or reject the values in Documents.",
+            finding.action,
+            [item for item in finding.evidence if item != source],
+        ), produced)
+        if alert:
+            raised.append(alert)
+    db.flush()
+    return raised
+
+
+def close_unconfirmed(db: Session, document, resolution: str, actor: str) -> list[str]:
+    """Resolve the UNCONFIRMED alerts of one document (its values were confirmed or rejected). Audited."""
+    rows = db.scalars(select(Alert).where(
+        Alert.patient_id == document.patient_id,
+        Alert.dedupe_key.like(f"{UNCONFIRMED_PREFIX}{document.id}:%"),
+        Alert.status.in_(("open", "acknowledged")),
+    )).all()
+    for alert in rows:
+        before = alert.status
+        alert.status, alert.resolution, alert.resolved_at = "resolved", resolution, utcnow()
+        add_audit(db, "alert_resolved", "alert", alert.id, document.patient_id, actor_name=actor,
+                  before={"status": before}, after={"status": "resolved", "resolution": resolution},
+                  meta={"document_id": document.id})
+    db.flush()
+    return [alert.id for alert in rows]

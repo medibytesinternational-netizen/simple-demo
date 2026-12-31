@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -17,11 +18,11 @@ from starlette.middleware.sessions import SessionMiddleware
 from . import background, clock
 from .api import router
 from .routes import MODULE_ROUTERS
-from .errors import UserFacingError
+from .errors import GENERIC_ERROR, UserFacingError
 from .request_limits import BodyLimitMiddleware
-from .security_headers import security_headers
+from .security_headers import API_CACHE_CONTROL, security_headers
 from . import local_demo
-from .config import settings, startup_problems
+from .config import security_notices, settings, startup_problems
 from .db import SessionLocal, init_db
 from .seed import ensure_seed, latest_recorded_time
 from .services import auth, identity
@@ -51,18 +52,6 @@ async def lifespan(app: FastAPI):
 # The interactive API documentation lists every route and field; it is for development only (AUD-19).
 _DOCS = {} if settings.medibytes_env != "production" else {"docs_url": None, "redoc_url": None, "openapi_url": None}
 app = FastAPI(title="MediBytes ARD Demo", version="1.0.0", lifespan=lifespan, **_DOCS)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:4173",
-        "http://127.0.0.1:4173",
-    ],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 app.include_router(router)
 
 
@@ -70,7 +59,7 @@ app.include_router(router)
 async def request_context_middleware(request: Request, call_next):
     """Give the request a random id and remember its method and path for the audit trail. It wraps every route,
     sign-in and sign-out included."""
-    token = identity.set_request_context(request.method, request.url.path)
+    token = identity.set_request_context(request.method, request.url.path, request.scope)
     try:
         return await call_next(request)
     finally:
@@ -89,9 +78,10 @@ async def identity_middleware(request: Request, call_next):
     """
     patient_id = request.headers.get("x-patient-id")
     system_id = request.headers.get(identity.SYSTEM_ACTOR_HEADER)
-    user_id = await run_in_threadpool(_session_user, request.session) if request.session else None
+    active = request.headers.get(BACKGROUND_HEADER) != "1"
+    user_id = await run_in_threadpool(_session_user, request.session, active) if request.session else None
     signed_in = user_id is not None
-    if request.session and not signed_in:
+    if "sid" in request.session and not signed_in:
         request.session.clear()  # unknown, expired, revoked or for another hospital: the cookie is removed
     if signed_in and user_id not in identity.DIRECTORY:
         request.session.clear()  # deactivated or removed since sign-in
@@ -123,9 +113,15 @@ async def identity_middleware(request: Request, call_next):
     return response
 
 
-def _session_user(session: dict) -> str | None:
+def _session_user(session: dict, active: bool) -> str | None:
     with SessionLocal() as db:
-        return auth.session_user_id(db, session)
+        return auth.session_user_id(db, session, active)
+
+
+# Sent by the app's own pages on a request made while nobody has used the page for a minute (a background refresh).
+# Such a request is checked like any other but does not keep the session from going idle. It can only withhold
+# activity, never add it, so trusting the browser's word here cannot extend a session.
+BACKGROUND_HEADER = "X-MediBytes-Background"
 
 
 CSRF_HEADER = "X-Requested-With"
@@ -137,7 +133,11 @@ def _csrf_ok(request: Request) -> bool:
     return request.method in SAFE_METHODS or request.headers.get(CSRF_HEADER) == CSRF_VALUE
 
 
-PUBLIC_API_PATHS = {"/api/health", "/api/auth/login", "/api/auth/logout", "/api/auth/demo"}
+# /auth/login/mfa finishes a sign-in whose password was right (the pending step is in the signed cookie, see
+# routes/auth.py), as do the two /auth/login/passkey steps (Phase 3 D); /auth/reset sets a password with an
+# Admin-issued code. None has a signed-in user yet.
+PUBLIC_API_PATHS = {"/api/health", "/api/auth/login", "/api/auth/login/mfa", "/api/auth/logout", "/api/auth/demo",
+                    "/api/auth/reset", "/api/auth/login/passkey/options", "/api/auth/login/passkey"}
 
 
 def _needs_actor(request: Request) -> bool:
@@ -166,11 +166,30 @@ def _is_system_route(request: Request) -> bool:
     return any(pattern.match(request.url.path) for pattern in _system_route_paths)
 
 
+class AccessLogPrivacy(logging.Filter):
+    """The web server's access log keeps method, path and status only: no client address (no IP is stored), no query
+    string, and every identifier after /patients/, /recent-patients/ or /break-glass/ masked, so it never says who
+    opened which patient (test_closure_privacy_logging checks every route with a {patient_id})."""
+
+    _ID_AFTER = re.compile(r"(/(?:patients|recent-patients|break-glass)/)(?!new\b)[^/]+")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) == 5:  # uvicorn: client, method, path with query, HTTP version, status
+            path = self._ID_AFTER.sub(r"\1{id}", str(args[2]).split("?", 1)[0])
+            record.args = ("-", args[1], path, args[3], args[4])
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(AccessLogPrivacy())
+
 # Fail closed on an unsafe configuration: unknown environment, test mode outside the tests, or
 # production without its secrets. Checked at import, so the server never starts with it.
 _problems = startup_problems(settings, under_pytest="pytest" in sys.modules)
 if _problems:
     raise RuntimeError("Refusing to start:\n- " + "\n- ".join(_problems))
+for _notice in security_notices(settings):
+    logging.getLogger("medibytes.startup").warning(_notice)
 if settings.outside_ai_notice():
     logging.getLogger("medibytes.startup").warning(settings.outside_ai_notice())
 if settings.local_demo_login:  # said once at start-up, so nobody wonders why the one-click sign-in is (not) there
@@ -183,10 +202,11 @@ if settings.local_demo_login:  # said once at start-up, so nobody wonders why th
 app.add_middleware(
     SessionMiddleware,
     secret_key=auth.SIGNING_KEY,
-    session_cookie="mb_session",
+    session_cookie=auth.SESSION_COOKIE,
+    path="/",  # required by the __Host- prefix in production; no domain is ever set
     max_age=settings.session_max_age_seconds,
     same_site="strict",
-    https_only=settings.medibytes_env == "production",
+    https_only=auth.SECURE_COOKIES,
 )
 
 
@@ -198,14 +218,33 @@ _SECURITY_HEADERS = security_headers(production=settings.medibytes_env == "produ
 
 @app.middleware("http")
 async def security_headers_middleware(request: Request, call_next):
-    """Outermost, so refusals (401, 403, 400) and static files carry the headers too."""
+    """Outside everything but CORS, so refusals (401, 403, 400) and static files carry the headers too."""
     response = await call_next(request)
     for name, value in _SECURITY_HEADERS.items():
         response.headers[name] = value
+    if request.url.path.startswith("/api/"):
+        # Every API answer may hold patient data: never kept in the browser or a proxy cache. The app's own files
+        # (outside /api/) keep normal caching.
+        response.headers["Cache-Control"] = API_CACHE_CONTROL
     return response
 
 
-GENERIC_ERROR = "The request could not be processed. Check what was entered and try again."
+# Added last so it is outermost: refusals from the layers inside it (401, 403, 413) carry the CORS headers too,
+# and the browser shows the real error instead of a CORS failure.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:4173",
+        "http://127.0.0.1:4173",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
 _log = logging.getLogger("medibytes.errors")
 
 

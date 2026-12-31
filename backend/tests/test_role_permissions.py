@@ -26,9 +26,11 @@ EXPECTED = {
     "buy_credits": {A},
     "view_audit": {A},
     "reset_workspace": {A},
+    "manage_accounts": {A},
+    "review_care_team": {A},
     "view_dashboard": {A, S},
     "view_insights": {A},
-    "progress_report": {A, S, J, N},
+    "progress_report": {S, J, N},  # Admin removed (D-AZ-12)
     "consent": {S, J},
     "clinical_draft": {S, J},
     "edit_draft": {S, J},
@@ -48,7 +50,7 @@ EXPECTED = {
     "resolve_discrepancy": {S, J},
     "review_lab": {S, J},
     "record_reading": {J, N},
-    "upload_document": {A, S, J, N},
+    "upload_document": {S, J, N},  # Admin removed (D-AZ-12)
     "confirm_document": {S, J},
     "send_request": {S, J},
     "records_request": {A, S},
@@ -95,6 +97,7 @@ PROBES = {
     "work_task": ("post", "/api/tasks/tsk_missing/acknowledge", None),
     "transcribe_voice": ("get", "/api/notes/transcriptions", None),
     "refer": ("get", "/api/referrals/form", None),
+    "review_care_team": ("get", "/api/care-team/review", None),
 }
 
 
@@ -143,8 +146,10 @@ def _insert_draft(feature: str, content: dict) -> str:
     return draft_id
 
 
-def _steps(client, draft_id: str, staff: str) -> set[str]:
+def _steps(client, draft_id: str, staff: str) -> set[str] | None:
     response = client.get(f"/api/drafts/{draft_id}", headers=user(staff))
+    if response.status_code == 404:
+        return None  # not even readable (billing drafts for anyone but the Admin)
     assert response.status_code == 200, response.text
     return set(response.json()["allowed_steps"])
 
@@ -156,9 +161,11 @@ def _steps(client, draft_id: str, staff: str) -> set[str]:
         ("F2", {}, {A: set(), S: {"edit", "approve", "reject"}, J: {"edit"}, N: set()}),
         # Discharge: signing needs sign_discharge (senior); junior drafts and edits.
         ("F9", {}, {A: set(), S: {"edit", "approve", "reject"}, J: {"edit"}, N: set()}),
-        # Billing drafts are Admin's only.
-        ("F12", {}, {A: {"edit", "approve", "reject"}, S: set(), J: set(), N: set()}),
-        ("F13", {}, {A: {"edit", "approve", "reject"}, S: set(), J: set(), N: set()}),
+        # Billing drafts are Admin's only: the clinical roles cannot even read them (404, like an unknown id).
+        ("F12", {}, {A: {"edit", "approve", "reject"}, S: None, J: None, N: None}),
+        ("F13", {}, {A: {"edit", "approve", "reject"}, S: None, J: None, N: None}),
+        # A referral: only who may refer (senior), as on the referral form's own routes.
+        ("F11", {"format": "referral_v2"}, {A: set(), S: {"edit", "approve", "reject"}, J: set(), N: set()}),
         # A doctor's progress row: the junior writes it, the senior approves it.
         ("F4", {"format": "progress_v2", "role": "doctor"}, {A: set(), S: {"edit", "approve", "reject"}, J: {"edit"}, N: set()}),
         # The nurse table: the nurse writes and signs it; the senior keeps clinical approval rights.
@@ -175,12 +182,24 @@ def test_approving_is_refused_by_type_on_the_server(client):
     clinical = _insert_draft("F2", {})
     discharge = _insert_draft("F9", {})
     billing = _insert_draft("F12", {})
-    for draft_id, refused in ((clinical, (ADMIN, JUNIOR, NURSE)), (discharge, (ADMIN, JUNIOR, NURSE)), (billing, (SENIOR, JUNIOR, NURSE))):
+    # A billing draft answers clinicians like an unknown id (404), as it does when read.
+    for draft_id, refused, status in ((clinical, (ADMIN, JUNIOR, NURSE), 403), (discharge, (ADMIN, JUNIOR, NURSE), 403),
+                                      (billing, (SENIOR, JUNIOR, NURSE), 404)):
         for staff in refused:
-            assert client.post(f"/api/drafts/{draft_id}/approve", json={}, headers=user(staff)).status_code == 403
-            assert client.post(f"/api/drafts/{draft_id}/reject", json={"reason": "Not this one, wrong patient"}, headers=user(staff)).status_code == 403
+            assert client.post(f"/api/drafts/{draft_id}/approve", json={}, headers=user(staff)).status_code == status
+            assert client.post(f"/api/drafts/{draft_id}/reject", json={"reason": "Not this one, wrong patient"}, headers=user(staff)).status_code == status
     assert client.patch(f"/api/drafts/{clinical}", json={"content": {}}, headers=user(ADMIN)).status_code == 403
-    assert client.patch(f"/api/drafts/{billing}", json={"content": {}}, headers=user(SENIOR)).status_code == 403
+    assert client.patch(f"/api/drafts/{billing}", json={"content": {}}, headers=user(SENIOR)).status_code == 404
+    assert client.post(f"/api/drafts/{billing}/revise", headers=user(SENIOR)).status_code == 404
+
+
+def test_billing_drafts_are_not_in_the_seniors_draft_count(client):
+    def count(staff):
+        return client.get("/api/hospital/dashboard", headers=user(staff)).json()["summary"]["pending_drafts"]
+
+    before = count(SENIOR), count(ADMIN)
+    _insert_draft("F12", {})
+    assert (count(SENIOR), count(ADMIN)) == (before[0], before[1] + 1)
 
 
 def test_a_generated_admission_note_is_signed_by_the_senior_not_the_admin(client):

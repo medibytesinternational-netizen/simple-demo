@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from .helpers import PRODUCTION_SECURITY_ENV
+
 BACKEND = Path(__file__).resolve().parent.parent
 ROOT = BACKEND.parent
 
@@ -35,7 +37,8 @@ def _probe(tmp_path, **env_values):
 
 
 def test_production_serves_no_api_documentation(tmp_path):
-    seen = _probe(tmp_path, MEDIBYTES_ENV="production", SESSION_SECRET="s" * 40, SYSTEM_LINK_SECRET="t" * 40, DEMO_SQLITE_OK="1")
+    seen = _probe(tmp_path, MEDIBYTES_ENV="production", SESSION_SECRET="s" * 40, SYSTEM_LINK_SECRET="t" * 40, DEMO_SQLITE_OK="1",
+                  **PRODUCTION_SECURITY_ENV)
     assert seen["urls"] == [None, None, None]
     assert seen["is_docs"] == [False, False, False]  # the page may answer (the app's own front page), but not with the docs
 

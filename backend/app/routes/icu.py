@@ -24,6 +24,7 @@ from ..services.drafts import (
     draft_to_dict,
 )
 from ..services.identity import acting_name, acting_user, require
+from ..services import policy
 from ..services.llm import generate_draft
 from ..services.timeline import (
     add_audit,
@@ -63,8 +64,10 @@ def _resolve_encounter(db: Session, encounter_id: str | None, default_icu: bool)
     patient = get_patient(db)
     if encounter_id:
         encounter = db.get(Encounter, encounter_id)
-        if not encounter or encounter.patient_id != patient.id:
+        if not encounter:
             raise HTTPException(404, "Encounter not found for this patient")
+        if encounter.patient_id != patient.id:
+            raise policy.refuse(policy.OTHER_PATIENT_RECORD, "Encounter not found for this patient", status=404)
         return encounter
     if default_icu:
         icu = db.get(Encounter, "enc_icu_1")

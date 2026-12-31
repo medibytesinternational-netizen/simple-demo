@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from ..errors import UserFacingError
 from .identity import TASK_ASSIGNEES, acting_name, can, current_patient_id
+from . import policy
 from ..db import utcnow
 from ..models import (
     Draft,
@@ -18,6 +19,7 @@ from ..models import (
     Task,
     TimelineEvent,
 )
+from ..repositories.base import in_this_hospital
 from ..schemas import FEATURE_MODELS
 from .row_lock import lock_row
 from .approval import AFTER_COMMIT, AFTER_EVENT, PAYLOAD_BUILDERS, VALIDATORS, ApprovalContext
@@ -79,6 +81,50 @@ def _collect_evidence(content: Any) -> list[str]:
 
     walk(content)
     return list(dict.fromkeys(found))
+
+
+REFERENCED_EVENT_MISSING = "Referenced event not found"
+REJECTED_IS_FINAL = "This draft was rejected and is final. Generate a new draft to make a correction."
+
+
+def refuse_if_rejected(draft: Draft, step: str) -> None:
+    """A rejection is final (AZ-03, D-AZ-P4-2): 409, recorded as a refusal, never a normal audit entry."""
+    if draft.status == "rejected":
+        raise policy.refuse(policy.DRAFT_STEP, REJECTED_IS_FINAL, action=step, status=409)
+
+
+def _own_events(db: Session, patient_id: str, ids: list[str]) -> set[str]:
+    """Which of these event ids belong to the patient: one query."""
+    if not ids:
+        return set()
+    return set(db.scalars(select(TimelineEvent.id).where(
+        TimelineEvent.id.in_(ids), TimelineEvent.patient_id == patient_id, *in_this_hospital(TimelineEvent))))
+
+
+def require_own_events(db: Session, patient_id: str, ids: list[str]) -> None:
+    """A browser write may reference only the patient's own events (authorization AZ-18). An unknown id and another
+    patient's id get the same answer, so the refusal never tells whether an event exists."""
+    ids = list(dict.fromkeys(ids))
+    if ids and len(_own_events(db, patient_id, ids)) != len(ids):
+        policy.record(policy.OTHER_PATIENT_RECORD, status=400)  # answered as a UserFacingError (400)
+        raise UserFacingError(REFERENCED_EVENT_MISSING)
+
+
+def _only_events(value: Any, keep: set[str]) -> Any:
+    """``value`` with every evt_ reference outside ``keep`` removed (the keys _collect_evidence reads)."""
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if key in {"source_event_ids", "evidence_event_ids"} and isinstance(item, list):
+                out[key] = [e for e in item if not str(e).startswith("evt_") or str(e) in keep]
+            elif key == "source_event_id" and isinstance(item, str) and item.startswith("evt_"):
+                out[key] = item if item in keep else ""
+            else:
+                out[key] = _only_events(item, keep)
+        return out
+    if isinstance(value, list):
+        return [_only_events(item, keep) for item in value]
+    return value
 
 
 def _flatten_text(value: Any) -> list[str]:
@@ -173,7 +219,7 @@ def _admission_content(
             text = re.sub(r"^(food|drug|other)\s*:\s*", "", str(raw), flags=re.I).strip()
             if not text or re.match(r"(?i)no known", text):
                 continue
-            parts = re.split(r"\s+[—-]\s+", text, maxsplit=1)
+            parts = re.split(r"\s[—-]\s", text, maxsplit=1)
             substance, reaction = parts[0].strip(), (parts[1].strip() if len(parts) > 1 else "")
             if substance.lower() in seen:
                 continue
@@ -211,17 +257,11 @@ def create_draft(
         role = content.get("role") if content.get("role") in ("doctor", "nurse") else default_role()
         content = {**content, "role": role, "header": header(patient, encounter)}
     if feature == "F11" and content.get("format") == "referral_v2":
-        from .referral_form import URGENCY, header
+        from .referral_form import header, routing_fields
 
-        text = lambda value: str((value or {}).get("text") or "").strip() if isinstance(value, dict) else ""
-        referral_type = content.get("referral_type") or ""
-        content = {
-            **content,
-            "header": header(patient, encounter),
-            "urgency": URGENCY.get(referral_type, "routine"),
-            "specialty": text(content.get("department")),
-            "specialist": text(content.get("unit_chief")),
-        }
+        content = {**content, "header": header(patient, encounter), **routing_fields(content)}
+    # Generated content may name events that do not exist or are another patient's: quietly left out (AZ-18).
+    content = _only_events(content, _own_events(db, patient.id, _collect_evidence(content)))
     draft = Draft(
         id=new_id("drf"),
         feature=feature,
@@ -275,10 +315,13 @@ def _keep_progress_table(draft: Draft, content: dict[str, Any]) -> dict[str, Any
     Who may edit or approve it is decided from the draft as saved (may_act_on_draft): nurses sign the nurse table,
     the doctors' table needs a Senior. An edit or an approval replaces the saved content, so the `role` and `format`
     it sends must not be able to move the note to another table (a nurse signing into the doctors' table, which
-    also raises investigation requests) or out of the progress-note rules."""
+    also raises investigation requests) or out of the progress-note rules. Only the fields the signer is shown are
+    kept: a hidden plan would otherwise be signed unseen and print on the discharge report."""
     saved = draft.content or {}
     if draft.feature == "F4" and saved.get("format") == "progress_v2":
-        return {**content, "format": "progress_v2", "role": _progress_table(saved)}
+        from .progress import table_fields
+
+        return {**table_fields(content), "format": "progress_v2", "role": _progress_table(saved)}
     return content
 
 
@@ -288,12 +331,15 @@ def update_draft(
     content: dict[str, Any],
     editor: str | None = None,
 ) -> Draft:
+    lock_row(db, draft)  # AZ-13: a simultaneous approve or reject finishes first; the status is read after it
     if draft.status == "approved":
         raise UserFacingError("Approved drafts cannot be edited")
+    refuse_if_rejected(draft, "edit")
     model_cls = FEATURE_MODELS.get(draft.feature)
     if model_cls:
         content = model_cls.model_validate(content).model_dump(mode="json")
     content = _keep_progress_table(draft, content)
+    require_own_events(db, draft.patient_id, _collect_evidence(content))  # browser-sent references (AZ-18)
     before = {"status": draft.status, "content": draft.content}
     draft.content = content
     draft.status = "human_edited"
@@ -368,8 +414,10 @@ def revise_draft(db: Session, draft: Draft) -> Draft:
 def reject_draft(db: Session, draft: Draft, reason: str, actor: str | None = None) -> Draft:
     if len(reason.strip()) < 10:
         raise UserFacingError("A rejection reason of at least 10 characters is required")
+    lock_row(db, draft)  # AZ-13: as approve_draft, so a simultaneous approve and reject cannot both win
     if draft.status == "approved":
         raise UserFacingError("Approved drafts cannot be rejected")
+    refuse_if_rejected(draft, "reject")
     draft.status = "rejected"
     draft.rejected_reason = reason.strip()
     draft.updated_at = utcnow()
@@ -403,19 +451,14 @@ def _collect_segment_ids(value: Any) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def _validate_citations(db: Session, content: dict[str, Any], draft: Draft | None = None) -> None:
-    cited = _collect_evidence(content)
-    if cited:
-        existing = set(
-            db.scalars(select(TimelineEvent.id).where(TimelineEvent.id.in_(cited))).all()
-        )
-        missing = [item for item in cited if item not in existing]
-        if missing:
-            raise UserFacingError(f"Unknown evidence event ids: {', '.join(missing[:5])}")
+def _validate_citations(db: Session, content: dict[str, Any], draft: Draft) -> None:
+    # Only the draft patient's own events, with one answer for unknown and foreign ids (AZ-18): content sent with an
+    # approval is a browser write like an edit.
+    require_own_events(db, draft.patient_id, _collect_evidence(content))
 
     # A segment id must exist in the transcript the draft was made from. Drafts that were not
     # made from a transcript (no created_from_event_ids) have none to check against.
-    sources = list(draft.created_from_event_ids or []) if draft else []
+    sources = list(draft.created_from_event_ids or [])
     segment_ids = _collect_segment_ids(content)
     if not sources or not segment_ids:
         return
@@ -441,6 +484,8 @@ def approve_draft(
         return event
     if draft.status == "rejected":
         raise UserFacingError("Rejected drafts cannot be approved")
+    if draft.rejected_reason:  # rejected, then edited before AZ-03 made rejection final: still never signed (409)
+        raise policy.refuse(policy.DRAFT_STEP, REJECTED_IS_FINAL, action="approve", status=409)
 
     # Who signs is the acting user, never a name sent by the client; the sign time is the server clock.
     approver = acting_name()
@@ -453,8 +498,11 @@ def approve_draft(
         if model_cls:
             content = model_cls.model_validate(content).model_dump(mode="json")
         draft.content = _keep_progress_table(draft, content)
+    else:
+        draft.content = _keep_progress_table(draft, draft.content or {})  # saved before the rule, or edited since
     payload = draft.content or {}
     _validate_citations(db, payload, draft)
+    draft.evidence_event_ids = _collect_evidence(payload)  # the audit names what was signed, not an older edit
     patient = db.get(Patient, draft.patient_id)
     encounter = db.get(Encounter, draft.encounter_id) if draft.encounter_id else None
     if not patient or not encounter:
@@ -568,6 +616,7 @@ def accept_tasks(
     if draft.feature != "F3":
         raise UserFacingError("Only round drafts produce proposed tasks")
     if draft.patient_id != current_patient_id():
+        policy.record(policy.OTHER_PATIENT_RECORD, status=400)  # answered as a UserFacingError (400)
         raise UserFacingError("Draft not found")
     if draft.status != "approved":
         raise UserFacingError("Approve the ward-round report before assigning its tasks")
@@ -635,6 +684,7 @@ def accept_tasks(
 
 # Claim and leakage reviews are billing work that Admin signs off, not clinical notes.
 REVENUE_DRAFTS = {"F12", "F13"}
+REVENUE_EVENTS = {"billing", *(FEATURE_EVENT_TYPES[feature] for feature in REVENUE_DRAFTS)}  # their timeline entries, and the bill
 DRAFT_STEPS = {"edit": "edit_draft", "approve": "approve_draft", "reject": "reject_draft"}
 
 
@@ -643,6 +693,10 @@ def may_act_on_draft(draft: Draft, step: str) -> bool:
     content = draft.content or {}
     if draft.feature in REVENUE_DRAFTS:
         return can("revenue_work")
+    if draft.feature == "F11":
+        # Referral drafts follow refer on every route, as /referrals/form does (D-AZ-12, clinical lead approved):
+        # no side door to edit what the Senior signs.
+        return can("refer")
     if draft.feature == "F9" and step == "approve":
         return can("sign_discharge")
     if draft.feature == "F4" and content.get("format") == "progress_v2":

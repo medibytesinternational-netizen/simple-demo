@@ -34,29 +34,44 @@ def _decode_key(text: str) -> bytes | None:
     return raw if len(raw) == 32 else None
 
 
-def load_keys(config) -> tuple[str, dict[str, bytes]]:
-    """(current key id, every readable key by id). Raises StorageError when the configuration is unusable."""
+def load_key_set(current_text: str, current_id: str, previous_text: str, env_name: str) -> tuple[str, dict[str, bytes]]:
+    """(current key id, every readable key by id) for one master key kept in the environment as ``env_name`` (base64
+    of 32 bytes), with ``{env_name}_ID`` and old keys in ``{env_name_prefix}_PREVIOUS_KEYS`` ("id:base64,...").
+    Raises StorageError, naming the variables but never a value, when the configuration is unusable."""
+    previous_name = env_name.removesuffix("_KEY") + "_PREVIOUS_KEYS"
     keys: dict[str, bytes] = {}
-    for entry in filter(None, (p.strip() for p in config.file_encryption_previous_keys.split(","))):
+    for entry in filter(None, (p.strip() for p in previous_text.split(","))):
         key_id, _, text = entry.partition(":")
         key = _decode_key(text)
         if not key_id or key is None:
-            raise StorageError("FILE_ENCRYPTION_PREVIOUS_KEYS is not 'id:base64key' (32-byte keys) entries")
+            raise StorageError(f"{previous_name} is not 'id:base64key' (32-byte keys) entries")
         keys[key_id] = key
-    current = _decode_key(config.file_encryption_key)
-    if not config.file_encryption_key_id or current is None:
-        raise StorageError("FILE_ENCRYPTION_KEY must be set to base64 of 32 random bytes")
-    keys[config.file_encryption_key_id] = current
-    return config.file_encryption_key_id, keys
+    current = _decode_key(current_text)
+    if not current_id or current is None:
+        raise StorageError(f"{env_name} must be set to base64 of 32 random bytes")
+    keys[current_id] = current
+    return current_id, keys
+
+
+def load_keys(config) -> tuple[str, dict[str, bytes]]:
+    """(current key id, every readable key by id). Raises StorageError when the configuration is unusable."""
+    return load_key_set(config.file_encryption_key, config.file_encryption_key_id,
+                        config.file_encryption_previous_keys, "FILE_ENCRYPTION_KEY")
+
+
+def key_problems(current_text: str, current_id: str, previous_text: str, env_name: str) -> list[str]:
+    """Startup problems for one master key (names only, never values)."""
+    try:
+        load_key_set(current_text, current_id, previous_text, env_name)
+    except StorageError as exc:
+        return [str(exc)]
+    return []
 
 
 def config_problems(config) -> list[str]:
     """Startup problems for an object-storage backend (names only, never values)."""
-    try:
-        load_keys(config)
-    except StorageError as exc:
-        return [str(exc)]
-    return []
+    return key_problems(config.file_encryption_key, config.file_encryption_key_id,
+                        config.file_encryption_previous_keys, "FILE_ENCRYPTION_KEY")
 
 
 def generate_key() -> str:

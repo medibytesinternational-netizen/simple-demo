@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import logging
+import math
 import re
 from datetime import date
 from typing import Any
@@ -161,7 +162,7 @@ _LAB_LINE = re.compile(
 _RX_LINE = re.compile(
     r"""^\s*(?P<drug>[A-Za-z][A-Za-z\-]*(?:\s+[A-Za-z][A-Za-z\-]*){0,2}?)\s+
     (?P<dose>\d+(?:\.\d+)?\s*(?:mg|mcg|µg|ug|g|ml|units?|iu|%)(?:/\w+)?)
-    (?:\s+(?P<freq>\S.*?))?\s*$""",
+    (?:\s+(?P<freq>\S(?:.*\S)?))?\s*$""",
     re.X | re.I,
 )
 _LABEL_LINE = re.compile(r"^\s*(" + "|".join(LABELS) + r")\s*:\s*(.*)$", re.I)
@@ -196,7 +197,7 @@ def _pdf_text(data: bytes | None) -> str:
 
 def collected_date(text: str, fallback: str) -> str:
     """ISO date from a 'Collected: 12 Oct 2026' line, else the fallback (the upload date)."""
-    match = re.search(r"Collected\s*(?:on|date)?\s*[:\-]?\s*(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})", text, re.I)
+    match = re.search(r"Collected\s*(?:(?:on|date)\s*)?(?:[:\-]\s*)?(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})", text, re.I)
     if match:
         month = _MONTHS.get(match.group(2)[:3].lower())
         if month:
@@ -297,11 +298,11 @@ def parse_report(doc_type: str, pages: list[str], fallback_date: str) -> dict[st
 
 
 def _live_extract(document: Document, data: bytes | None, is_image: bool) -> dict[str, Any] | None:
-    from openai import OpenAI
+    from .llm import _client
 
     doc_type = document.doc_type or "lab_report"
     label = doc_type.replace("_", " ")
-    client = OpenAI(api_key=settings.openai_api_key)
+    client = _client()  # the configured provider, the one the outside-AI record names
     user_content: str | list[dict[str, Any]]
     if is_image:
         if not data:
@@ -322,7 +323,7 @@ def _live_extract(document: Document, data: bytes | None, is_image: bool) -> dic
         "discharge_summary": "one field per Diagnosis/Conclusion statement: name = the label, value = the text",
     }.get(doc_type, "one field per laboratory result")
     response = client.chat.completions.create(
-        model=settings.openai_model,
+        model=settings.active_model,
         temperature=0,
         response_format={"type": "json_object"},
         messages=[
@@ -340,7 +341,22 @@ def _live_extract(document: Document, data: bytes | None, is_image: bool) -> dic
         timeout=60,
     )
     data = json.loads(response.choices[0].message.content or "{}")
-    return data if data.get("fields") else None
+    fields = data.get("fields") if isinstance(data, dict) else None
+    if not isinstance(fields, list) or not fields:
+        return None
+    data["fields"] = [field for field in fields if isinstance(field, dict)]
+    for field in data["fields"]:
+        field["confidence"] = _confidence(field.get("confidence"))
+    return data if data["fields"] else None
+
+
+def _confidence(value: Any) -> float:
+    """The model's confidence as 0..1. Anything unreadable ("high", null) is 0, so a person checks that value."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return 0.0 if math.isnan(number) else min(1.0, max(0.0, number))  # NaN is unreadable too
 
 
 def run_ocr(db: Session, document: Document) -> dict[str, Any]:
@@ -401,7 +417,7 @@ def run_ocr(db: Session, document: Document) -> dict[str, Any]:
         document.id,
         document.patient_id,
         actor_type="model" if used_model else "system",
-        actor_name=settings.openai_model if used_model else "Text-layer reader",
+        actor_name=settings.active_model if used_model else "Text-layer reader",
         after={"fields": len(fields), "needs_confirmation": low_confidence, "needs_manual_entry": not fields},
         meta={
             "mode": mode,

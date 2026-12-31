@@ -11,7 +11,7 @@ export function Abbr({ code, children }: { code?: string; children: ReactNode })
   const key = String(code ?? (typeof children === "string" ? children : "")).toUpperCase();
   const meaning = MEANING[key];
   if (!meaning) return <>{children}</>;
-  return <abbr className="abbr" tabIndex={0} title={meaning} aria-label={`${typeof children === "string" ? children : key}, ${meaning}`}>{children}</abbr>;
+  return <abbr className="abbr" title={meaning} aria-label={`${typeof children === "string" ? children : key}, ${meaning}`}>{children}</abbr>;
 }
 
 /** Wraps only whole-word frequency codes (OD, BD, TDS, QDS, PRN, STAT); every other character is kept as it is. */

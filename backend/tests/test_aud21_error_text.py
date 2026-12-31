@@ -77,7 +77,7 @@ def test_a_route_that_re_raises_a_service_error_does_not_pass_on_an_unexpected_o
 # Files whose plain ValueErrors are internal (start-up, command line, parsing of our own data); every other
 # module raises UserFacingError for text meant for the user. A new `raise ValueError(` elsewhere fails this test.
 INTERNAL_FILES = {
-    "audit_verify.py", "db.py", "db_migrations.py", "db_roles.py", "migrate_files.py", "prompts/__init__.py",
+    "audit_verify.py", "build_password_list.py", "db.py", "db_migrations.py", "db_roles.py", "migrate_files.py", "prompts/__init__.py",
     "services/file_store.py", "services/ocr.py", "services/llm.py", "services/note_structure.py",
     "services/report_templates.py", "services/cached/__init__.py", "services/medibytes_note.py",
 }

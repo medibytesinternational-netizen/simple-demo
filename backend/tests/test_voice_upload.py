@@ -14,7 +14,7 @@ from app.db import SessionLocal
 from app.models import AuditEntry, Encounter, Patient
 from app.services.medibytes_note import format_note_sections
 
-from .helpers import SENIOR, FakeMediBytesHTTP, discharge, text_pdf, user
+from .helpers import ADMIN, SENIOR, FakeMediBytesHTTP, discharge, text_pdf, user
 
 # Recording consultations, consent and drafting are clinical work: the senior doctor.
 DOCTOR = user(SENIOR)
@@ -89,7 +89,7 @@ def _balance(client):
 
 
 def _ledger(client):
-    return client.get("/api/credits", headers=DOCTOR).json()["ledger"]
+    return client.get("/api/credits", headers=user(ADMIN)).json()["ledger"]  # the ledger is the Admin's
 
 
 def _audit(action):

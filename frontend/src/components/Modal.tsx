@@ -19,7 +19,7 @@ export function Modal({
   const titleId = useId();
   return (
     <>
-      <div className="modal-backdrop" onClick={onClose} />
+      <button type="button" className="modal-backdrop" tabIndex={-1} aria-label="Close" onClick={onClose} />
       <div ref={ref} className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}
         style={width ? { width: `min(${width}px, 92vw)` } : undefined}>
         <div className="modal-head">

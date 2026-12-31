@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from ..services.identity import require
 from ..services.identity import acting_name, current_patient_id
+from ..services import policy
 from ..db import get_db, utcnow
 from ..models import (
     Document,
@@ -106,11 +107,14 @@ def export_document_request(request_id: str, db: Session = Depends(get_db)):
 @router.post("/document-requests/{request_id}/match", dependencies=[Depends(require("records_request"))])
 def match_document_request(request_id: str, body: MatchRequest, db: Session = Depends(get_db)):
     request = db.get(DocumentRequest, request_id)
-    if request is not None and request.patient_id != current_patient_id():
+    other_patient = request is not None and request.patient_id != current_patient_id()
+    if other_patient:
         request = None  # another patient's request answers like one that does not exist
     document = db.get(Document, body.document_id)
     # Another patient's document answers like one that does not exist, so its id is never confirmed.
     if not request or not document or document.patient_id != request.patient_id:
+        if other_patient or (request and document):
+            raise policy.refuse(policy.OTHER_PATIENT_RECORD, "Request or document not found", status=404)
         raise HTTPException(404, "Request or document not found")
     if request.request_type == "pre_auth" and document.doc_type != "pre_auth":
         kind = str(document.doc_type or "unknown").replace("_", " ")

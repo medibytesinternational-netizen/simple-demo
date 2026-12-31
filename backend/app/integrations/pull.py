@@ -33,9 +33,10 @@ class PullError(RuntimeError):
     pass
 
 
-def _origin(url: str) -> tuple[str, int | None]:
+def _origin(url: str) -> tuple[str, str, int | None]:
+    """Scheme included: the token must not follow a link from https to http."""
     parts = urlsplit(url)
-    return (parts.hostname or "").lower(), parts.port
+    return parts.scheme.lower(), (parts.hostname or "").lower(), parts.port
 
 
 def http_get_json(url: str) -> dict[str, Any]:
@@ -86,13 +87,13 @@ def pull(db: Session, base: str, mrn: str, system: str | None = None, fetch: Fet
     system = system or urlsplit(base).hostname or "hospital"
     search = f"Patient?identifier={quote(mrn)}"
     try:
-        patients = [r for r in _search(base, search, fetch) if r.get("resourceType") == "Patient"]
+        # Only a patient who carries the number asked for: a server that ignores the search would otherwise have
+        # someone else's results filed under it.
+        patients = [r for r in _search(base, search, fetch) if r.get("resourceType") == "Patient"
+                    and any(i.get("value") == mrn for i in r.get("identifier") or [])]
         if not patients:
             return _failed(db, system, "the hospital system has no patient with that number", search)
         patient = patients[0]
-        # The search key is the MRN we were asked for; make sure the bundled Patient carries it.
-        if not any(i.get("value") == mrn for i in patient.get("identifier") or []):
-            patient = {**patient, "identifier": [*(patient.get("identifier") or []), {"value": mrn}]}
         entries = [{"resource": patient}]
         pid = quote(str(patient.get("id", "")))
         for kind in ("Observation", "MedicationRequest"):

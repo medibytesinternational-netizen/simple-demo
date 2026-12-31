@@ -5,5 +5,8 @@ internal detail. Only this subclass is shown to the user as written; any other V
 and is logged by class name only (see main.py)."""
 
 
+GENERIC_ERROR = "The request could not be processed. Check what was entered and try again."
+
+
 class UserFacingError(ValueError):
     """The message is meant to be read by the user: what is wrong and what to do."""

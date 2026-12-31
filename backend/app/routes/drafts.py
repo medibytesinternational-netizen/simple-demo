@@ -1,25 +1,30 @@
 from __future__ import annotations
 
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
-from ..services.identity import acting_name, acting_user, current_patient_id, require
+from ..services.identity import acting_name, acting_user, can, current_patient_id, require
+from ..services import auth, policy
 from ..db import get_db, utcnow
 from ..models import (
     Draft,
 )
 from ..services.drafts import (
+    REVENUE_DRAFTS,
     accept_tasks,
     approve_draft,
     draft_to_dict,
     may_act_on_draft,
+    refuse_if_rejected,
     reject_draft,
+    require_own_events,
     revise_draft,
     update_draft,
 )
+from ..services.row_lock import lock_row
 from ..services.rules import evaluate_rules
 from ..services.timeline import (
     add_audit,
@@ -40,8 +45,10 @@ router = APIRouter()
 
 
 def _require_step(draft: Draft, step: str) -> None:
+    if draft.feature in REVENUE_DRAFTS and not can("revenue_work"):
+        raise HTTPException(404, "Draft not found")  # as when read: a billing draft is not confirmed to exist
     if not may_act_on_draft(draft, step):
-        raise HTTPException(403, f"{acting_user().name} may not {step} this draft")
+        raise policy.refuse(policy.DRAFT_STEP, f"{acting_user().name} may not {step} this draft", action=step)
 
 
 # --------------------------------------------------------------------------
@@ -60,6 +67,8 @@ def drafts(
         stmt = stmt.where(Draft.feature == feature)
     if encounter_id:
         stmt = stmt.where(Draft.encounter_id == encounter_id)
+    if not can("revenue_work"):  # billing drafts (claim, leakage) are the Admin's, like every /revenue route
+        stmt = stmt.where(Draft.feature.not_in(REVENUE_DRAFTS))
     rows = list(db.scalars(stmt))
     return {"drafts": [draft_to_dict(draft) for draft in rows]}
 
@@ -67,6 +76,9 @@ def drafts(
 @router.get("/drafts/{draft_id}")
 def draft_detail(draft_id: str, db: Session = Depends(get_db)):
     draft = owned_record(db, Draft, draft_id, "Draft")
+    if draft.feature in REVENUE_DRAFTS and not can("revenue_work"):
+        # Answered like an unknown id, as for another patient's draft; recorded as a refusal.
+        raise policy.refuse(policy.ROLE, "Draft not found", action="revenue_work", status=404)
     return draft_to_dict(draft)
 
 
@@ -84,7 +96,9 @@ def draft_verify_allergy(draft_id: str, body: VerifyAllergyRequest, db: Session 
     draft = owned_record(db, Draft, draft_id, "Draft")
     if draft.feature not in {"F2", "F10"}:
         raise HTTPException(400, "Allergy verification applies to the F2 admission assessment and F10 requests")
-    if draft.status in {"approved", "rejected"}:
+    lock_row(db, draft)  # AZ-13: the status checked below is the one after any simultaneous approve or reject
+    refuse_if_rejected(draft, "verify_allergy")  # 409 (AZ-03); an approved draft keeps its 400 below
+    if draft.status == "approved":
         raise HTTPException(400, "This draft is no longer open for verification")
     content = dict(draft.content or {})
     allergies = [dict(item) for item in content.get("allergies_to_verify", [])]
@@ -99,6 +113,7 @@ def draft_verify_allergy(draft_id: str, body: VerifyAllergyRequest, db: Session 
     match["verified_by"] = actor
     match["verified_at"] = utcnow().isoformat()
     if body.source_event_id:
+        require_own_events(db, draft.patient_id, [body.source_event_id])  # AZ-18: never another patient's event
         match["source_event_id"] = body.source_event_id
     content["allergies_to_verify"] = allergies
     draft.content = content
@@ -123,9 +138,11 @@ def draft_verify_allergy(draft_id: str, body: VerifyAllergyRequest, db: Session 
 
 
 @router.post("/drafts/{draft_id}/approve")
-def draft_approve(draft_id: str, body: ApproveRequest, db: Session = Depends(get_db)):
+def draft_approve(draft_id: str, body: ApproveRequest, request: Request, db: Session = Depends(get_db)):
     draft = owned_record(db, Draft, draft_id, "Draft")
     _require_step(draft, "approve")
+    if draft.feature == "F9":  # signing the discharge summary (D-AZ-14; off unless REAUTH_CLINICAL_SIGNING=on)
+        auth.require_password_for_clinical_signing(request)
     # The signer is the acting user and the time is the server's; body.approved_by is never used.
     event = approve_draft(db, draft, body.content, override=body.override)
     patient, encounter, state = _state(db, draft.encounter_id)

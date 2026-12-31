@@ -7,7 +7,7 @@ import { ADMIT_HEADER_FIELDS, ADMIT_HEARD_SECTIONS, isAdmitV2 } from "../feature
 const openForEdit = new Set<string>();
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { get, patch, post } from "../api";
-import type { Claim, Draft, Meta } from "../types";
+import type { Claim, Draft } from "../types";
 import { EvidenceChip } from "./Evidence";
 import { Modal } from "./Modal";
 import { Icon } from "./icons";
@@ -44,7 +44,6 @@ export function DraftReview({ draft }: { draft: Draft }) {
   const [f4Exam, setF4Exam] = useState("");
   const [f4Plan, setF4Plan] = useState("");
 
-  const meta = useQuery<Meta>({ queryKey: ["meta"], queryFn: () => get<Meta>("/meta") });
   const tasks = useMemo<any[]>(() => draft.content?.proposed_tasks || [], [draft.content]);
   const assignedTasks = useQuery<{ tasks: Array<{ title: string; accepted_from_draft_id?: string | null }> }>({
     queryKey: ["tasks"],
@@ -83,7 +82,7 @@ export function DraftReview({ draft }: { draft: Draft }) {
         content = { ...draft.content, proposed_tasks: taskEdits };
       }
       if (content && JSON.stringify(content) !== JSON.stringify(draft.content)) {
-        await patch(`/drafts/${draft.id}`, { content, editor: meta.data?.user.name });
+        await patch(`/drafts/${draft.id}`, { content });
         content = undefined;
       }
       // The server records the signer as the acting user and the time from its own clock.
@@ -108,7 +107,7 @@ export function DraftReview({ draft }: { draft: Draft }) {
   });
 
   const reject = useMutation({
-    mutationFn: () => post<any>(`/drafts/${draft.id}/reject`, { reason, actor: meta.data?.user.name }),
+    mutationFn: () => post<any>(`/drafts/${draft.id}/reject`, { reason }),
     onSuccess: () => {
       setRejectOpen(false);
       setReason("");
@@ -121,7 +120,7 @@ export function DraftReview({ draft }: { draft: Draft }) {
   const saveEdit = useMutation({
     mutationFn: async () => {
       const parsed = JSON.parse(editText);
-      return patch<any>(`/drafts/${draft.id}`, { content: parsed, editor: meta.data?.user.name });
+      return patch<any>(`/drafts/${draft.id}`, { content: parsed });
     },
     onSuccess: () => {
       setEditMode(false);
@@ -152,7 +151,7 @@ export function DraftReview({ draft }: { draft: Draft }) {
       content.not_documented = (content.not_documented || []).filter(
         (item: unknown) => !/exam|plan/i.test(String(item)),
       );
-      return patch<any>(`/drafts/${draft.id}`, { content, editor: meta.data?.user.name });
+      return patch<any>(`/drafts/${draft.id}`, { content });
     },
     onSuccess: () => {
       setError("");
@@ -162,7 +161,7 @@ export function DraftReview({ draft }: { draft: Draft }) {
   });
 
   const accept = useMutation({
-    mutationFn: () => post<any>(`/drafts/${draft.id}/accept-tasks`, { indices: selectedTasks, actor: meta.data?.user.name }),
+    mutationFn: () => post<any>(`/drafts/${draft.id}/accept-tasks`, { indices: selectedTasks }),
     onSuccess: () => {
       setError("");
       invalidate();
@@ -174,7 +173,6 @@ export function DraftReview({ draft }: { draft: Draft }) {
     mutationFn: (substance: string) =>
       post<any>(`/drafts/${draft.id}/verify-allergy`, {
         substance,
-        actor: meta.data?.user.name,
       }),
     onSuccess: () => {
       setError("");
@@ -194,7 +192,6 @@ export function DraftReview({ draft }: { draft: Draft }) {
       post<any>(`/patients/${draft.patient_id}/consents?encounter_id=${draft.encounter_id || ""}`, {
         consent_type: "consultation_capture",
         granted: true,
-        actor: meta.data?.user.name,
         note: "Patient agrees to consultation capture for this episode.",
       }),
     onSuccess: () => {
@@ -594,8 +591,9 @@ export function DraftReview({ draft }: { draft: Draft }) {
             </>
           }
         >
-          <label className="field-label">Reason (required, at least 10 characters)</label>
+          <label className="field-label" htmlFor="draft-reject-reason">Reason (required, at least 10 characters)</label>
           <textarea
+            id="draft-reject-reason"
             className="textarea small"
             placeholder="Explain why this draft is being rejected. The reason is audited."
             value={reason}

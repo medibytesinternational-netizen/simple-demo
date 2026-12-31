@@ -100,7 +100,8 @@ def test_task_status_follows_the_transition_table(client, old, new):
     task_id = _insert(old, tid=f"tsk_f15_matrix_{old}_{new}")
     # Accepting proposed work is the senior doctor's; every other move is the assignee's (the nurse).
     actor = SENIOR if (old, new) == ("proposed", "accepted") else NURSE
-    response = client.patch(f"/api/tasks/{task_id}", json={"status": new}, headers=user(actor))
+    body = {"status": new, "reason": "Transition table check"}  # cancelling needs a reason (D-AZ-10); others ignore it
+    response = client.patch(f"/api/tasks/{task_id}", json=body, headers=user(actor))
     if new in ALLOWED[old]:
         assert response.status_code == 200, response.text
         assert response.json()["status"] == new
@@ -318,7 +319,7 @@ def test_cancelled_task_can_be_reopened_and_open_task_cannot(client):
     url = f"/api/tasks/{tid}/reopen"
     client.headers["X-User-Id"] = NURSE  # the assignee
     assert client.post(url, json={"reason": "Not finished at all"}).status_code == 409
-    assert client.patch(f"/api/tasks/{tid}", json={"status": "cancelled"}).status_code == 200
+    assert client.patch(f"/api/tasks/{tid}", json={"status": "cancelled", "reason": "Duplicate of another task"}).status_code == 200  # D-AZ-10
     ok = client.post(url, json={"reason": "Cancelled by mistake"})
     assert ok.status_code == 200
     assert ok.json()["status"] == "accepted"

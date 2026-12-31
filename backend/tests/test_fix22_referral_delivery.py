@@ -70,7 +70,7 @@ def test_without_an_integration_the_referral_is_queued_not_sent(client, unconfig
     assert shown["status"] == "queued"
     assert shown["sent_at"] is None
     assert _message().status == "not_configured"
-    status = client.get("/api/integrations/status").json()
+    status = client.get("/api/integrations/status", headers={"X-User-Id": "u_meera"}).json()  # Admin only (D-AZ-12)
     assert status["configured"] is False and status["not_configured"] == 1
     assert "not sent" in status["banner"]
     assert run_delivery()["sent"] == 0

@@ -13,7 +13,7 @@ from starlette.requests import Request
 from app import main
 
 # First versions with no known advisory (pip-audit, 2026-12-16).
-MINIMUM = {"pypdf": "6.21.4", "starlette": "1.3.1", "python-multipart": "0.0.31", "python-dotenv": "1.2.2"}
+MINIMUM = {"pypdf": "7.2.0", "starlette": "1.3.1", "python-multipart": "0.0.31", "python-dotenv": "1.2.2"}
 REQUIREMENTS = Path(__file__).resolve().parents[1] / "requirements.txt"
 
 

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { activeEncounterId, ApiError, getTranscription, transcribeAudio, type MediBytesNote, type TranscriptionJob } from "../api";
+import { activeEncounterId, ApiError, getTranscription, newAudioId, transcribeAudio, type MediBytesNote, type TranscriptionJob } from "../api";
 import type { Draft } from "../types";
+import { setRecordingInProgress } from "../activity";
 
 const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
 const AUDIO_EXTENSIONS = ["mp3", "wav", "m4a", "flac", "ogg", "webm"];
@@ -29,13 +30,6 @@ function looksLikeAudio(file: File): boolean {
   const dot = name.lastIndexOf(".");
   if (dot >= 0) return AUDIO_EXTENSIONS.includes(name.slice(dot + 1).toLowerCase());
   return (file.type || "").toLowerCase().startsWith("audio/");
-}
-
-function newAudioId() {
-  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
-  const bytes = new Uint8Array(16);
-  globalThis.crypto.getRandomValues(bytes);
-  return Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("");
 }
 
 function wait(ms: number) {
@@ -77,6 +71,7 @@ export function VoiceInput({
         recorder.onstop = null;
         recorder.stop();
       }
+      setRecordingInProgress(false);
       streamRef.current?.getTracks().forEach((track) => track.stop());
     };
   }, []);
@@ -157,11 +152,13 @@ export function VoiceInput({
         if (event.data.size) chunksRef.current.push(event.data);
       };
       recorder.onstop = () => {
+        setRecordingInProgress(false);
         stream.getTracks().forEach((track) => track.stop());
         const blob = new Blob(chunksRef.current, { type: recorder.mimeType || "audio/webm" });
         void transcribe(blob, "consultation.webm", "record");
       };
       recorder.start();
+      setRecordingInProgress(true);
       recorderRef.current = recorder;
       streamRef.current = stream;
       setRecording(true);

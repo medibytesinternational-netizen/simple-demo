@@ -1,4 +1,7 @@
-"""AUD-20: flooding the throttle with junk user names must not push a lock in force out of its table."""
+"""AUD-20: flooding the throttle with junk user names must not push a lock in force out of its table.
+
+Since Phase 2 the counts live in the login_throttle table (one row per name or device, never evicted), so the
+protection holds by construction; these tests keep proving it, and that what is stored is not the typed name."""
 
 from __future__ import annotations
 
@@ -7,6 +10,8 @@ import dataclasses
 import pytest
 
 from app.config import settings
+from app.db import SessionLocal
+from app.models import LoginThrottle
 from app.services import login_limits as ll
 
 
@@ -18,11 +23,10 @@ class Clock:
 
 
 @pytest.fixture()
-def throttle(monkeypatch):
+def throttle(monkeypatch, client):  # client: the app has created its tables
     clock = Clock()
     monkeypatch.setattr(ll, "_now", clock)
     monkeypatch.setattr(ll, "settings", dataclasses.replace(settings, login_max_failures_per_account=3, login_max_failures_per_device=3, login_cooldown_seconds=60))
-    monkeypatch.setattr(ll, "MAX_TRACKED", 6)
     ll.reset()
     yield clock
     ll.reset()
@@ -52,24 +56,29 @@ def test_a_lock_survives_a_flood_of_junk_names(throttle):
         ll.start("u_meera", None)
 
 
-def test_the_table_stays_bounded_under_a_flood(throttle):
-    _flood(500)
-    assert len(ll._untrusted._entries) <= 6
-
-
-def test_when_every_entry_is_locked_the_table_is_still_bounded(throttle):
+def test_every_lock_is_kept_however_many_are_in_force(throttle):
     for i in range(20):
         _lock(f"locked-{i}")
-    assert len(ll._untrusted._entries) <= 6
-    assert ll._untrusted.retry_after("locked-19", ll._now()) > 0  # the newest lock is kept
+    for i in range(20):
+        with pytest.raises(ll.Throttled):
+            ll.check(f"locked-{i}", None)
 
 
-def test_a_lock_that_has_ended_can_be_dropped_again(throttle):
+def test_a_lock_that_has_ended_lets_the_name_try_again(throttle):
     _lock("u_meera")
     throttle.now += 3600  # the cooldown is long over
     _flood(50)
-    assert ll._untrusted.retry_after("u_meera", ll._now()) == 0
-    assert len(ll._untrusted._entries) <= 6
+    ll.check("u_meera", None)
+    ll.start("u_meera", None)
+
+
+def test_the_table_holds_keyed_hashes_never_the_names_typed(throttle):
+    _flood(5)
+    _lock("u_meera")
+    with SessionLocal() as db:
+        rows = db.query(LoginThrottle).all()
+    assert len(rows) == 6 and {row.kind for row in rows} == {"account"}
+    assert all(len(row.key_hash) == 32 and b"junk" not in row.key_hash and b"meera" not in row.key_hash for row in rows)
 
 
 def test_trusted_browsers_have_the_same_protection(throttle):
@@ -82,7 +91,6 @@ def test_trusted_browsers_have_the_same_protection(throttle):
         ll.start("someone", f"nonce-junk-{i}")
     with pytest.raises(ll.Throttled):
         ll.check("u_meera", "nonce-1")
-    assert len(ll._devices._entries) <= 6
 
 
 def test_the_cooldown_and_limit_are_unchanged(throttle):

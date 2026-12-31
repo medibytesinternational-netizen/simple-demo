@@ -1,5 +1,4 @@
-import { useState } from "react";
-import { useId } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { reasonOk } from "./rules";
 import { MIN_REASON } from "./types";
 import type { ReasonMode } from "./types";
@@ -23,16 +22,19 @@ export function ReasonForm({
   const [reason, setReason] = useState("");
   const copy = COPY[mode];
   const inputId = useId();
+  // The form opens when the user presses Escalate or Reopen, so focus follows them into it.
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => { input.current?.focus(); }, []);
   const typed = reason.trim().length;
   return (
     <div className="reason-form" role="group" aria-label={copy.label}>
       <div className="form-field reason-field">
         <label className="field-label" htmlFor={inputId}>{copy.label}</label>
         <input
+          ref={input}
           id={inputId}
           className="input"
           value={reason}
-          autoFocus
           placeholder={`At least ${MIN_REASON} characters`}
           aria-describedby={`${inputId}-hint`}
           onChange={(event) => setReason(event.target.value)}

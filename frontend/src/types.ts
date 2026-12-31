@@ -8,8 +8,9 @@ export type Claim = {
 
 export type Meta = {
   product: string;
-  patient: Patient;
-  encounter: Encounter;
+  // null in clinical mode when no patient is selected (AZ-12): never the demo patient.
+  patient: Patient | null;
+  encounter: Encounter | null;
   demo_now: string;
   server_now: string;
   llm_mode: "live" | "cached";
@@ -349,17 +350,17 @@ export type DashboardData = {
     tasks_total: number;
     tasks_overdue: number;
     documents_pending: number;
-    claim_gaps: number;
+    claim_gaps?: number; // billing: Admin only
     llm_calls: number;
     avg_latency_ms: number;
   };
   illustrative: {
     clinician_minutes_saved: number;
-    revenue_at_risk: number;
-    leakage_identified: number;
+    revenue_at_risk?: number; // billing: Admin only
+    leakage_identified?: number;
     note: string;
   };
-  claim: {
+  claim?: { // billing: Admin only
     status: string;
     missing_documents: string[];
     total_amount: number;
@@ -385,7 +386,7 @@ export type HospitalDashboard = {
     pending_documents: number;
     open_referrals: number;
     pending_investigations: number;
-    claim_gaps: number;
+    claim_gaps?: number; // billing: Admin only
     discharge_reviews: number;
   };
   patients: Array<{
@@ -409,10 +410,10 @@ export type HospitalDashboard = {
     pending_documents: number;
     open_referrals: number;
     pending_investigations: number;
-    claim_gaps: number;
+    claim_gaps?: number; // billing: Admin only
     flags: string[];
   }>;
-  claim: {
+  claim?: { // billing: Admin only
     status: string;
     missing_documents: string[];
     total_amount: number;
@@ -423,8 +424,8 @@ export type HospitalDashboard = {
   };
   illustrative: {
     clinician_minutes_saved: number;
-    revenue_at_risk: number;
-    leakage_identified: number;
+    revenue_at_risk?: number; // billing: Admin only
+    leakage_identified?: number;
     note: string;
   };
   recent_audit: AuditEntry[];
@@ -471,5 +472,5 @@ export type Credits = {
   used: number;
   packs: number[];
   schedule: Record<string, number>;
-  ledger: CreditLedgerEntry[];
+  ledger?: CreditLedgerEntry[]; // Admin only: names who used which feature
 };

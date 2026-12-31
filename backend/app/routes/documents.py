@@ -12,9 +12,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
-from ..errors import UserFacingError
+from ..errors import GENERIC_ERROR, UserFacingError
 from ..services import credits, file_store, uploads
-from ..services.identity import acting_name, current_patient_id, require
+from ..services import policy
+from ..services.identity import acting_name, can, current_patient_id, require
 from ..db import get_db, utcnow
 from ..models import (
     Document,
@@ -23,7 +24,8 @@ from ..models import (
 from ..services.lab_values import lab_flag
 from ..services.note_document import GENERATED_KIND
 from ..services.ocr import DOC_TYPES, new_document, run_ocr, sample_svg
-from ..services.rules import evaluate_rules
+from ..services.row_lock import lock_row
+from ..services.rules import close_unconfirmed, evaluate_rules, evaluate_unconfirmed_labs
 from ..services.timeline import (
     add_audit,
     add_event,
@@ -40,6 +42,9 @@ log = logging.getLogger(__name__)
 
 # Actor recorded when a clean lab report is saved by the upload handler rather than by a person.
 AUTO_ACTOR = "system (auto)"
+# extracted["result_status"] of a Nurse's clean lab report: processed, alerts raised, no doctor yet (D-AZ-08 b).
+UNCONFIRMED = "unconfirmed"
+MIN_REASON = 10
 
 # PRD credit schedule: reading a lab report or prescription is "report reading";
 # radiology and discharge reports are "report analysis".
@@ -61,8 +66,10 @@ class ManualFieldRequest(BaseModel):
 
 def _get_document(db: Session, document_id: str) -> Document:
     document = db.get(Document, document_id)
-    if not document or document.patient_id != current_patient_id():
+    if not document:
         raise HTTPException(404, "Document not found")
+    if document.patient_id != current_patient_id():
+        raise policy.refuse(policy.OTHER_PATIENT_RECORD, "Document not found", status=404)
     return document
 
 
@@ -109,7 +116,8 @@ def document_upload(
         raise HTTPException(400, "File too large (max 12 MB)")
     # PDF, JPEG, PNG or WEBP by name and by content; the stored type is the one read from the bytes.
     mime = uploads.document_type(file.filename, contents)
-    credits.charge(db, CREDIT_OPERATION[doc_type], feature="F8")
+    # Checked now, charged after the outside call: the balance row is never held locked during it (as in F9).
+    credits.ensure_enough(db, CREDIT_OPERATION[doc_type])
     safe = re.sub(r"[^A-Za-z0-9_.-]", "_", file.filename or "upload.png")
     key = file_store.put(db, f"{uuid.uuid4().hex[:10]}_{safe}", contents, mime)
     document = new_document(
@@ -123,6 +131,7 @@ def document_upload(
         doc_type=doc_type,
     )
     run_ocr(db, document)
+    credits.charge(db, CREDIT_OPERATION[doc_type], feature="F8")
     # Persist the document, the OCR audit entry and the credit charge first. If the auto-commit below
     # fails, this is the state the document is left in (reviewed, nothing on the timeline).
     db.commit()
@@ -132,16 +141,25 @@ def document_upload(
         "labs": [],
         "events": [],
         "new_alerts": [],
+        "results_status": None,  # "unconfirmed" for a Nurse's clean lab report (D-AZ-08 option B)
     }
-    if document.doc_type == "lab_report" and document.ocr_status == "reviewed":
+    if document.doc_type == "lab_report" and document.ocr_status == "reviewed" and not can("confirm_document"):
+        # A Nurse's clean lab report (AZ-04, D-AZ-08 option B): processed and checked now, confirmed by a doctor.
+        alerts = _process_unconfirmed(db, document)
+        db.commit()
+        outcome.update(results_status=UNCONFIRMED,
+                       new_alerts=[{"id": a.id, "rule_id": a.rule_id, "title": a.title} for a in alerts])
+    elif document.doc_type == "lab_report" and document.ocr_status == "reviewed":
         document_id, patient_id = document.id, document.patient_id
         try:
             events, alerts = _commit_and_evaluate(db, document, AUTO_ACTOR, auto=True)
             db.commit()
         except Exception as exc:  # the upload itself must still succeed
             db.rollback()
-            log.warning("Auto-commit of document %s failed: %s", document_id, exc)
-            message = str(getattr(exc, "detail", None) or exc) or exc.__class__.__name__
+            log.warning("Auto-commit of document %s failed: %s", document_id, exc.__class__.__name__)
+            # only text written for the user goes back: a database error can carry SQL and key values (AUD-21)
+            written = getattr(exc, "detail", None) or (str(exc) if isinstance(exc, UserFacingError) else None)
+            message = str(written) if written else GENERIC_ERROR
             outcome["auto_commit_error"] = message
             add_audit(
                 db,
@@ -216,7 +234,8 @@ def document_confirm_field(document_id: str, body: ConfirmFieldRequest, db: Sess
     fields[body.index]["confirmed"] = True
     document.extracted = {**extracted, "fields": [dict(field) for field in fields]}
     flag_modified(document, "extracted")
-    if all(float(field.get("confidence", 1)) >= 0.8 for field in fields):
+    # A Nurse's UNCONFIRMED results stay in the doctors' queue until saved or rejected, not after one field (AZ-04).
+    if all(float(field.get("confidence", 1)) >= 0.8 for field in fields) and extracted.get("result_status") != UNCONFIRMED:
         document.ocr_status = "reviewed"
     add_audit(
         db,
@@ -261,7 +280,9 @@ def document_add_field(document_id: str, body: ManualFieldRequest, db: Session =
     document.extracted = {**extracted, "document_type": document.doc_type, "fields": fields}
     flag_modified(document, "extracted")
     document.ocr_status = (
-        "reviewed" if all(float(field.get("confidence", 1)) >= 0.8 for field in fields) else "needs_confirmation"
+        "reviewed"
+        if all(float(field.get("confidence", 1)) >= 0.8 for field in fields) and extracted.get("result_status") != UNCONFIRMED
+        else "needs_confirmation"  # UNCONFIRMED results stay in the doctors' queue (AZ-04)
     )
     add_audit(
         db,
@@ -276,12 +297,87 @@ def document_add_field(document_id: str, body: ManualFieldRequest, db: Session =
     return _doc_dict(document)
 
 
+def _process_unconfirmed(db: Session, document: Document) -> list[Any]:
+    """Keep the values off the timeline, mark them UNCONFIRMED, run the safety rules on them, queue for a doctor.
+
+    Runs once per document: a repeat (retry, double submit) finds result_status set and raises nothing new.
+    """
+    lock_row(db, document)
+    extracted = dict(document.extracted or {})
+    if extracted.get("result_status") == UNCONFIRMED:
+        return []
+    fields = extracted.get("fields", [])
+    patient, encounter, state = _state(db, document.encounter_id)
+    alerts = evaluate_unconfirmed_labs(db, patient, encounter, state, document, fields)
+    document.extracted = {**extracted, "result_status": UNCONFIRMED}
+    flag_modified(document, "extracted")
+    document.ocr_status = "needs_confirmation"  # in every doctor's review queue until confirmed or rejected
+    add_audit(
+        db,
+        "document_processed_unconfirmed",
+        "document",
+        document.id,
+        document.patient_id,
+        actor_type="system",
+        actor_name=AUTO_ACTOR,
+        after={"fields": [field.get("name") for field in fields], "alert_ids": [alert.id for alert in alerts],
+               "result_status": UNCONFIRMED},
+        meta={"trigger": "upload", "uploaded_by": document.uploaded_by},
+    )
+    return alerts
+
+
+class RejectValuesRequest(BaseModel):
+    reason: str = Field(max_length=500)
+
+
+@router.post("/documents/{document_id}/reject-values", dependencies=[Depends(require("confirm_document"))])
+def document_reject_values(document_id: str, body: RejectValuesRequest, db: Session = Depends(get_db)):
+    """A doctor rejects a Nurse's UNCONFIRMED lab values (AZ-04; 409 for any other document). They leave the fields (kept in rejected_fields and the audit entry),
+    so they can never be committed; the correct values are typed from the original, then saved as usual."""
+    document = _get_document(db, document_id)
+    lock_row(db, document)
+    if document.ocr_status == "confirmed":
+        raise HTTPException(409, "This document is already on the timeline")
+    if (document.extracted or {}).get("result_status") != UNCONFIRMED:
+        raise HTTPException(409, "Only UNCONFIRMED lab results from a nurse's upload can be rejected here")
+    reason = body.reason.strip()
+    if len(reason) < MIN_REASON:
+        raise UserFacingError(f"Give a reason of at least {MIN_REASON} characters")
+    extracted = dict(document.extracted or {})
+    fields = [dict(field) for field in extracted.get("fields", [])]
+    if not fields:
+        raise UserFacingError("There are no extracted values to reject")
+    actor = acting_name()
+    rejected = [*extracted.get("rejected_fields", []),
+                {"fields": fields, "rejected_by": actor, "rejected_at": utcnow().isoformat(), "reason": reason}]
+    document.extracted = {**extracted, "fields": [], "rejected_fields": rejected, "result_status": "rejected"}
+    flag_modified(document, "extracted")
+    document.ocr_status = "needs_manual_entry"
+    closed = close_unconfirmed(db, document, f"Extracted values rejected by {actor}: {reason}", actor)
+    add_audit(
+        db,
+        "document_values_rejected",
+        "document",
+        document.id,
+        document.patient_id,
+        actor_name=actor,
+        before={"fields": [{"name": f.get("name"), "value": f.get("value"), "unit": f.get("unit", "")} for f in fields],
+                "result_status": extracted.get("result_status")},
+        after={"reason": reason, "alerts_resolved": closed, "result_status": "rejected"},
+        meta={"uploaded_by": document.uploaded_by},
+    )
+    db.commit()
+    return _doc_dict(document)
+
+
 def _commit_document(db: Session, document: Document, actor: str, *, auto: bool = False) -> list[TimelineEvent]:
     """Write the confirmed fields to the timeline as the event type that matches the document.
 
     ``auto`` is the upload handler saving a clean lab report: the author and audit actor are the
     system, not a person, and a single ``document_auto_committed`` entry replaces ``document_confirmed``.
     """
+    lock_row(db, document)  # a double-click or retry waits here, then sees "confirmed" and gets the 409
     if document.ocr_status == "confirmed":
         raise HTTPException(409, "This document is already on the timeline")
     fields = (document.extracted or {}).get("fields", [])
@@ -402,6 +498,12 @@ def _commit_and_evaluate(
 ) -> tuple[list[TimelineEvent], list[Any]]:
     """The one commit path: write the events, then re-run the safety rules. The caller commits the session."""
     events = _commit_document(db, document, actor, auto=auto)
+    if (document.extracted or {}).get("result_status") == UNCONFIRMED:
+        # A doctor confirmed a Nurse's upload: the record now holds the results, and the rules below re-run on
+        # them, so the UNCONFIRMED alerts close (the confirmed ones replace them; never both open).
+        document.extracted = {**document.extracted, "result_status": "confirmed"}
+        flag_modified(document, "extracted")
+        close_unconfirmed(db, document, f"Results confirmed by {actor}; the alerts on the confirmed record replace this one.", actor)
     patient, encounter, state = _state(db, document.encounter_id)
     return events, evaluate_rules(db, patient, encounter, state)
 

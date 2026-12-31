@@ -87,6 +87,46 @@ def audit_problems(connection: Connection) -> list[str]:
     return problems
 
 
+# SELECT and INSERT only, for every login: the MFA deadline is fixed (D-AZ-05) and the read trail is append-only (D-AZ-09).
+FIXED_TABLES = ("security_rollout", "patient_reads")
+
+
+def rollout_problems(connection: Connection) -> list[str]:
+    """Why a FIXED_TABLES table is not fixed for this login: it can UPDATE, DELETE or TRUNCATE one (the MFA deadline,
+    the read trail), or the trigger that refuses changes to security_rollout is missing or switched off. A table its
+    migration has not made yet is skipped."""
+    problems = [f"the application login can {privilege} {table}: it may only SELECT and INSERT"
+                for table in FIXED_TABLES
+                if connection.execute(text("SELECT to_regclass(:t)"), {"t": f"public.{table}"}).scalar() is not None
+                for privilege in ("UPDATE", "DELETE", "TRUNCATE")
+                if connection.execute(text("SELECT has_table_privilege(current_user, :t, :p)"),
+                                      {"t": table, "p": privilege}).scalar_one()]
+    if connection.execute(text("SELECT to_regclass('public.security_rollout')")).scalar() is None:
+        return problems
+    triggers = set(connection.execute(text(
+        "SELECT tgname FROM pg_trigger WHERE tgrelid = 'security_rollout'::regclass AND NOT tgisinternal AND tgenabled IN ('O', 'A')"
+    )).scalars())
+    if not {"trg_security_rollout_fixed", "trg_security_rollout_no_truncate"} <= triggers:
+        problems.append("the security_rollout triggers are missing or disabled (run migration 0020)")
+    return problems
+
+
+def grant_problems(connection: Connection) -> list[str]:
+    """Tenant tables the login cannot use as provision_app_role grants: SELECT and INSERT everywhere, UPDATE except on
+    audit_entries. A table added by a migration is not granted until the login is provisioned again, and then every
+    write to it fails (for user_notices: every credential change), so production refuses to start instead."""
+    missing = []
+    for (table,) in connection.execute(text(_TENANT_TABLES + " ORDER BY c.relname")).all():
+        needed = ("SELECT", "INSERT") if table == "audit_entries" or table in FIXED_TABLES else ("SELECT", "INSERT", "UPDATE")
+        lacking = [p for p in needed
+                   if not connection.execute(text("SELECT has_table_privilege(current_user, :t, :p)"),
+                                             {"t": table, "p": p}).scalar_one()]
+        if lacking:
+            missing.append(f"table {table}: the application login lacks {', '.join(lacking)} "
+                           "(run python -m app.provision_db_role again after the migration)")
+    return missing
+
+
 def login_can_delete(db) -> bool:
     """Whether the session's login may DELETE from the clinical tables, which the demo reset and purge need.
     On SQLite: whether the database is marked 'demo' (db._ensure_sqlite_audit_guard), as its audit trigger refuses otherwise."""
@@ -118,7 +158,8 @@ def provision_app_role(connection: Connection, role: str, password: str, *, allo
     """Create or reset the application login and grant it what the app needs, as the owner login.
 
     It gets SELECT/INSERT/UPDATE (and DELETE only with allow_delete) on the tenant tables, except audit_entries:
-    SELECT and INSERT only (and DELETE with allow_delete, never UPDATE). It gets SELECT on
+    SELECT and INSERT only (and DELETE with allow_delete, never UPDATE), and FIXED_TABLES: SELECT and INSERT only,
+    even with allow_delete. It gets SELECT on
     the shared reference tables, the tenant list and the views. It gets nothing on alembic_version.
     """
     if not ROLE_NAME.match(role):
@@ -146,7 +187,8 @@ def provision_app_role(connection: Connection, role: str, password: str, *, allo
         for table, _kind in cursor.fetchall():
             if table == "alembic_version":
                 continue
-            grant = audit_privileges if table == "audit_entries" else privileges if table in tenant_tables else "SELECT"
+            grant = ("SELECT, INSERT" if table in FIXED_TABLES else audit_privileges if table == "audit_entries"
+                     else privileges if table in tenant_tables else "SELECT")
             cursor.execute(sql.SQL("GRANT {} ON {} TO {}").format(sql.SQL(grant), sql.Identifier(table), name))
     finally:
         cursor.close()

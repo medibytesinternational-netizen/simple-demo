@@ -69,6 +69,13 @@ def _object_files(cfg) -> list[str]:
     return object_store.FilesystemStore(cfg.filesystem_root).keys() if cfg.filesystem_root.exists() else []
 
 
+def _flip_last_bit(path) -> None:
+    """Damage an object for certain. Writing 0x00 over the last byte changed nothing when the random GCM tag already
+    ended in 0x00 (1 run in 256), so the download rightly succeeded and the test failed."""
+    data = path.read_bytes()
+    path.write_bytes(data[:-1] + bytes([data[-1] ^ 0x01]))
+
+
 def _forget(*keys: str) -> None:
     with SessionLocal() as db:
         file_store.delete(db, *keys)
@@ -303,7 +310,7 @@ def test_upload_and_download_through_the_routes_with_object_storage(client, obje
 
     stored = _object_files(objects)[0]  # a tampered object is a server error, never the file
     path = objects.filesystem_root / stored
-    path.write_bytes(path.read_bytes()[:-1] + b"\x00")
+    _flip_last_bit(path)
     assert client.get(f"/api/documents/{doc_id}/image", headers=_as(pid)).status_code == 500
 
 
@@ -435,7 +442,7 @@ def test_migration_refuses_a_database_copy_that_fails_its_checksum_and_a_corrupt
 
         (stored,) = [_meta(keys[1])["object_key"]]  # corrupt the verified copy: switching must refuse it
         path = cfg.filesystem_root / stored
-        path.write_bytes(path.read_bytes()[:-1] + b"\x00")
+        _flip_last_bit(path)
         switched = migrate_files.run("switch", prefix="p7/")
         assert switched["done"] == {} and [f["key"] for f in switched["failed"]] == [keys[1]]
         assert _meta(keys[1])["storage"] == "db" and _get(keys[1]) == bytes([2]) * 3000  # still read from the database

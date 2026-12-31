@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-import re
 from typing import Any, Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from ..errors import UserFacingError
 from ..db import utcnow
 from ..models import (
     AuditEntry,
@@ -17,12 +15,10 @@ from ..models import (
     InvestigationRequest,
     Referral,
     Task,
-    TimelineEvent,
 )
 from ..services.identity import current_patient_id
+from ..services import policy
 from ..services.timeline import (
-    add_audit,
-    add_event,
     get_encounter,
     get_patient,
     get_state,
@@ -74,15 +70,19 @@ class TaskCreateRequest(BaseModel):
     owner: str | None = None
     category: Literal["general", "lab", "ct", "mri", "xray", "ultrasound", "ecg"] = "general"
     assignee_role: Literal["senior_doctor", "junior_doctor", "nurse"] | None = None
+    # AZ-10: a registered staff member; their name and role come from the staff directory, not the request.
+    assignee_user_id: str | None = None
 
 
 class TaskUpdateRequest(BaseModel):
     status: Literal["proposed", "accepted", "acknowledged", "in_progress", "completed", "cancelled"]
     actor: str | None = None
+    reason: str = ""  # required (10+ characters) to cancel: D-AZ-10
 
 
 class TaskAssignRequest(BaseModel):
     assigned_to: str = ""
+    assignee_user_id: str | None = None  # AZ-10, as in TaskCreateRequest
     actor: str | None = None
 
 
@@ -141,8 +141,10 @@ def owned_record(db: Session, model, record_id: str, label: str):
     not establish who may see which patient (see README, Patient-level checks).
     """
     record = db.get(model, record_id)
-    if record is None or record.patient_id != current_patient_id():
+    if record is None:
         raise HTTPException(404, f"{label} not found")
+    if record.patient_id != current_patient_id():  # same answer, but recorded: another patient's record was asked for
+        raise policy.refuse(policy.OTHER_PATIENT_RECORD, f"{label} not found", status=404)
     return record
 
 
@@ -154,8 +156,10 @@ def _patient_encounter(db: Session, encounter_id: str | None = None):
     if not encounter_id:
         return patient, get_encounter(db)
     encounter = db.get(Encounter, encounter_id)
-    if encounter is None or encounter.patient_id != patient.id:
+    if encounter is None:
         raise HTTPException(404, "Consultation not found for the selected patient")
+    if encounter.patient_id != patient.id:
+        raise policy.refuse(policy.OTHER_PATIENT_RECORD, "Consultation not found for the selected patient", status=404)
     return patient, encounter
 
 
@@ -211,6 +215,7 @@ def _task_dict(task: Task) -> dict[str, Any]:
         "is_overdue": is_overdue,
         "category": task.category or "general",
         "assignee_role": task.assignee_role,
+        "assigned_user_id": task.assigned_user_id,
         "queue_rank": task.queue_rank or 0,
         "completion_event_id": task.completion_event_id,
     }
@@ -290,80 +295,3 @@ def _audit_dict(entry: AuditEntry) -> dict[str, Any]:
         "meta": entry.meta or {},
         "created_at": entry.created_at.isoformat(),
     }
-
-
-def _document_to_labs(db: Session, document: Document, actor: str) -> list[TimelineEvent]:
-    fields = (document.extracted or {}).get("fields", [])
-    pending = [field for field in fields if float(field.get("confidence", 1)) < 0.8]
-    if pending:
-        raise UserFacingError(
-            "Confirm low-confidence fields before committing: "
-            + ", ".join(str(field.get("name")) for field in pending)
-        )
-    created = []
-    for field in fields:
-        value = field.get("value")
-        flag = "unknown"
-        reference = str(field.get("reference_range", ""))
-        match = re.findall(r"\d+(?:\.\d+)?", reference)
-        try:
-            numeric = float(value)
-            if len(match) >= 2:
-                low, high = float(match[0]), float(match[1])
-                if numeric < low:
-                    flag = "low"
-                elif numeric > high:
-                    flag = "high"
-                else:
-                    flag = "normal"
-        except (TypeError, ValueError):
-            pass
-        event = add_event(
-            db,
-            patient_id=document.patient_id,
-            encounter_id=document.encounter_id,
-            type="lab_result",
-            title=f"{field.get('name')} — {value} {field.get('unit', '')}".strip(),
-            body_text=(
-                f"{field.get('name')}: {value} {field.get('unit', '')} "
-                f"(reference {reference}); confirmed from {document.filename}."
-            ),
-            payload={
-                "name": field.get("name"),
-                "value": value,
-                "unit": field.get("unit", ""),
-                "reference_range": reference,
-                "flag": flag,
-                "review_status": "reviewed",
-                "collected_at": field.get("collected_at", ""),
-                "document_id": document.id,
-                "confidence": 1.0,
-            },
-            source="F8",
-            author_type="human",
-            author_name=actor,
-            document_id=document.id,
-        )
-        created.append(event)
-    document.ocr_status = "confirmed"
-    document.confirmed_by = actor
-    document.confirmed_at = utcnow()
-    add_audit(
-        db,
-        "document_confirmed",
-        "document",
-        document.id,
-        document.patient_id,
-        actor_name=actor,
-        after={"labs_created": [event.id for event in created]},
-    )
-    for event in created:
-        add_audit(
-            db,
-            "timeline_committed",
-            "timeline_event",
-            event.id,
-            document.patient_id,
-            after={"type": event.type, "title": event.title, "source": "F8"},
-        )
-    return created

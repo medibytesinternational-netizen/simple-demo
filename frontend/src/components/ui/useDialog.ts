@@ -25,7 +25,7 @@ export function useDialog<T extends HTMLElement>(onClose: () => void, options: {
         return;
       }
       if (e.key !== "Tab") return;
-      const items = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((el) => el.offsetParent !== null);
+      const items = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((el) => el.offsetParent !== null && el.tabIndex >= 0);
       if (!items.length) return;
       const head = items[0];
       const tail = items[items.length - 1];

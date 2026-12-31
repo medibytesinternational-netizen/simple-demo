@@ -28,7 +28,7 @@ export function useTable<T>(rows: T[] | undefined, options: TableOptions<T>, lab
 
   const choices = useMemo(() => {
     const out: Record<string, string[]> = {};
-    for (const f of filters) out[f.key] = [...new Set(all.map((r) => f.get(r)).filter((v): v is string => !!v))].sort();
+    for (const f of filters) out[f.key] = [...new Set(all.map((r) => f.get(r)).filter((v): v is string => !!v))].sort(compare);
     return out;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [all]);

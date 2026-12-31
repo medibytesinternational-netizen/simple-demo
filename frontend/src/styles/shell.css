@@ -90,8 +90,6 @@
 .hx-side-patient .hx-nav-item svg { color: var(--hx-teal); }
 .hx-side-patient .hx-nav-item.active { background: var(--hx-teal); border-color: var(--hx-teal); }
 .hx-side-patient .hx-nav-item.active svg { color: #fff; }
-.hx-open-patient { background: #fff; border-color: var(--hx-teal-line); color: var(--hx-teal-ink); font-weight: 600; }
-.hx-open-patient svg { color: var(--hx-teal); }
 
 .hx-collapse {
   flex: none; display: flex; align-items: center; gap: 9px; padding: 8px 16px; font-size: 12px; color: var(--muted);
@@ -104,7 +102,6 @@
 .hx-side.collapsed .hx-side-scroll { padding: 8px 6px; }
 .hx-side.collapsed .hx-nav-label, .hx-side.collapsed .hx-nav-title, .hx-side.collapsed .hx-side-patient-name { display: none; }
 .hx-side.collapsed .hx-nav-item { justify-content: center; padding: 4px; position: relative; }
-.hx-side.collapsed .hx-open-patient > svg:last-child { display: none; }
 .hx-side.collapsed .hx-count { position: absolute; top: 0; right: 0; min-width: 14px; padding: 0 3px; line-height: 13px; font-size: 9.5px; }
 .hx-side.collapsed .hx-side-patient .hx-nav-group, .hx-side.collapsed .hx-side-patient-head { padding: 0 2px; }
 .hx-side.collapsed .hx-collapse { justify-content: center; padding: 8px 0; }

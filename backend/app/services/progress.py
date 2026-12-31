@@ -21,6 +21,14 @@ from ..models import Encounter, Patient, TimelineEvent
 from .identity import ROLE_LABELS, acting_user
 
 PROGRESS_FORMAT = "progress_v2"
+# Everything a daily progress note may hold; the screen the signer reads shows the notes.
+TABLE_FIELDS = ("format", "role", "header", "notes", "not_documented", "needs_review")
+
+
+def table_fields(content: dict[str, Any]) -> dict[str, Any]:
+    return {key: content[key] for key in TABLE_FIELDS if key in content}
+
+
 ROLES = ("doctor", "nurse")
 EVENT_TYPE = {"doctor": "progress_note", "nurse": "nurse_progress_note"}
 TITLE = {"doctor": "Doctor's progress note", "nurse": "Nurse's progress note"}

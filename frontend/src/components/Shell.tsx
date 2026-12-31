@@ -6,15 +6,18 @@ import { useCan } from "../session";
 import type { AppState, Credits, Meta } from "../types";
 import { EvidenceDrawer } from "./Evidence";
 import { Modal } from "./Modal";
+import { AccountDialog, ReauthPrompt, SecurityNotices } from "./AccountSecurity";
 import { Launchpad } from "./Launchpad";
-import { NotForRole, PatientBar, Sidebar, TopBar } from "./Chrome";
+import { NoPatientSelected, NotForRole, PatientBar, Sidebar, TopBar } from "./Chrome";
 import { Toaster } from "./Toaster";
 import { ShortcutHelp, useShortcuts } from "./shortcuts";
 import { rememberPatient } from "./recents";
+import { RECENTS_QUERY_KEY } from "./useRecents";
 import { Tour, tourSeen } from "./Tour";
-import { findActive, isPatientRoute } from "./modules";
+import { ALL_ITEMS, findActive, isPatientRoute } from "./modules";
 import { ROLES, STAFF, canSee, previewStaff, type AppRole } from "./roles";
 import { DEMO_MODE, PREVIEW_LABEL } from "../demo/config";
+import { NotFoundPage } from "../pages/NotFound";
 
 // This file stays ASCII-only: a backend test reads it with the platform default encoding.
 const SEP = String.fromCharCode(183);
@@ -41,6 +44,7 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
   const location = useLocation();
   const tab = new URLSearchParams(location.search).get("tab");
   const [resetOpen, setResetOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -52,7 +56,7 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
   const demoRoles = useQuery({ queryKey: ["local-demo-roles"], queryFn: localDemoRoles, staleTime: Infinity, enabled: !DEMO_MODE }).data;
 
   const meta = useQuery<Meta>({ queryKey: ["meta"], queryFn: () => get<Meta>("/meta"), refetchInterval: 30000 });
-  const patientId = meta.data?.patient.id;
+  const patientId = meta.data?.patient?.id;
   const state = useQuery<AppState>({
     queryKey: ["state", patientId],
     queryFn: () => get<AppState>(`/patients/${patientId}/state`),
@@ -61,8 +65,8 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
   // Credits are not in the preview fixtures; the preview does not ask for them.
   const credits = useQuery<Credits>({ queryKey: ["credits"], queryFn: () => get<Credits>("/credits"), refetchInterval: 15000, enabled: !DEMO_MODE });
 
-  // A patient the server refuses (a stale or removed id) falls back to the default patient instead of
-  // leaving every page in error.
+  // A patient the server refuses (a stale or removed id) is forgotten instead of leaving every page in error:
+  // the demo then opens its default patient, and clinical mode shows "No patient selected" (AZ-12).
   useEffect(() => {
     if (meta.error instanceof ApiError && meta.error.status === 403 && session.patient()) {
       session.setPatient(null);
@@ -130,8 +134,19 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
   // Admin's Billing without a chosen patient is the hospital overview: no patient bar.
   const billingOverview = role === "admin" && location.pathname === "/revenue" && !new URLSearchParams(location.search).get("patient");
   const inPatient = isPatientRoute(location.pathname) && !billingOverview;
-  // UX-01: the patient on screen goes into this session's recent list (the ID only).
-  useEffect(() => { if (inPatient && patientId) rememberPatient(patientId); }, [inPatient, patientId]);
+  // Clinical mode with no patient open: /meta names none, and a patient page asks for one (AZ-12).
+  const noPatient = inPatient && !!meta.data && !meta.data.patient;
+  // UX-01: the patient on screen (as the server's /meta names it) goes to the top of this person's recent list.
+  // The server keeps the list per signed-in person and refuses a patient they may not open; the offline preview
+  // has no server and keeps it in this tab.
+  useEffect(() => {
+    if (!inPatient || !patientId) return;
+    if (DEMO_MODE) rememberPatient(patientId);
+    else void post(`/recent-patients/${encodeURIComponent(patientId)}`).then(() => queryClient.invalidateQueries({ queryKey: RECENTS_QUERY_KEY }), () => undefined);
+  }, [inPatient, patientId, queryClient]);
+  // A known page with a ?tab= it does not have is a 404, never the page's default tab (fail closed). A real page or
+  // tab this role may not open is not a 404: it gets the "Not available" panel below.
+  const unknownTab = !active && ALL_ITEMS.some((item) => item.to.split("?")[0] === location.pathname);
   const allowed = !active || canSee(role, active.id);
   const me = DEMO_MODE ? previewStaff(session.user()) : session.signedIn();
   const userId = me?.id ?? "";
@@ -146,6 +161,8 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
       return !v;
     });
   };
+
+  if (unknownTab) return <NotFoundPage />;
 
   return (
     <div className="app hx-app">
@@ -173,13 +190,14 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
           void demoSignIn(key).then(() => { queryClient.clear(); window.location.assign("/"); }, () => { window.location.assign("/"); });
         }}
         onSignOut={() => { void signOut().then(() => navigate("/")); }}
+        onAccount={DEMO_MODE ? undefined : () => setAccountOpen(true)}
       />
 
       <div className={`hx-body${collapsed ? " nav-collapsed" : ""}`}>
         <Sidebar
           role={role}
           counts={counts}
-          patientName={meta.data?.patient.name}
+          patientName={meta.data?.patient?.name}
           patientPlace={[meta.data?.encounter?.ward, meta.data?.encounter?.bed].filter(Boolean).join(" / ")}
           inPatient={inPatient}
           open={navOpen}
@@ -189,7 +207,7 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
         />
 
         <div className="app-main">
-          {inPatient && meta.data ? (
+          {inPatient && meta.data?.patient ? (
             <PatientBar crumb={{ listTo: canSee(role, "patients") ? "/patients" : undefined, page: active && active.to !== "/patient" ? active.label : undefined }} patient={{
               name: meta.data.patient.name,
               mrn: meta.data.patient.mrn,
@@ -203,7 +221,10 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
 
           <main className="content-scroll" id="main-content" tabIndex={-1}>
             <div className="content">
-              {allowed ? <Outlet /> : <NotForRole role={role} page={active!.label} />}
+              {DEMO_MODE ? null : <SecurityNotices />}
+              {!allowed ? <NotForRole role={role} page={active!.label} />
+                : noPatient ? <NoPatientSelected page={active?.label || "This page"} listTo={canSee(role, "patients") ? "/patients" : undefined} />
+                : <Outlet />}
             </div>
           </main>
         </div>
@@ -215,6 +236,8 @@ export function Shell({ initialRole }: { initialRole: AppRole }) {
       {searchOpen ? <Launchpad role={role} counts={counts} onClose={() => setSearchOpen(false)} /> : null}
       <EvidenceDrawer />
 
+      {DEMO_MODE ? null : <ReauthPrompt />}
+      {accountOpen ? <AccountDialog onClose={() => setAccountOpen(false)} /> : null}
       {resetOpen ? (
         <Modal
           title="Workspace"

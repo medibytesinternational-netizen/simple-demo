@@ -83,8 +83,9 @@ export function ShortcutHelp({ role, onClose }: { role: AppRole; onClose: () => 
     <tr key={text}><td className="sc-keys">{keys.map((k, i) => <span key={i}>{i ? " then " : ""}<kbd>{k}</kbd></span>)}</td><td>{text}</td></tr>
   );
   return (
-    <div className="sc-backdrop" onClick={onClose}>
-      <div ref={ref} className="sc-panel" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" tabIndex={-1} onClick={(e) => e.stopPropagation()}>
+    <div className="sc-backdrop">
+      <button type="button" className="sc-dismiss" tabIndex={-1} aria-label="Close" onClick={onClose} />
+      <div ref={ref} className="sc-panel" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" tabIndex={-1}>
         <div className="sc-head">
           <h2>Keyboard shortcuts</h2>
           <button type="button" className="btn btn-sm" onClick={onClose}>Close (Esc)</button>

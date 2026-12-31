@@ -205,11 +205,11 @@ export function DischargeDraftPage() {
         {tab === "unit" ? (
           <table className="table dc-grid">
             <tbody>
-              <tr><td>WARD</td><td>{val(enc?.ward)}</td></tr>
-              <tr><td>BED</td><td>{val(enc?.bed)}</td></tr>
-              <tr><td>ENCOUNTER TYPE</td><td>{val(enc?.kind?.toUpperCase())}</td></tr>
-              <tr><td>ATTENDING</td><td>{val(enc?.attending)}</td></tr>
-              <tr><td>ENCOUNTER STATUS</td><td>{val(enc?.status?.toUpperCase())}</td></tr>
+              <tr><th scope="row">WARD</th><td>{val(enc?.ward)}</td></tr>
+              <tr><th scope="row">BED</th><td>{val(enc?.bed)}</td></tr>
+              <tr><th scope="row">ENCOUNTER TYPE</th><td>{val(enc?.kind?.toUpperCase())}</td></tr>
+              <tr><th scope="row">ATTENDING</th><td>{val(enc?.attending)}</td></tr>
+              <tr><th scope="row">ENCOUNTER STATUS</th><td>{val(enc?.status?.toUpperCase())}</td></tr>
             </tbody>
           </table>
         ) : null}

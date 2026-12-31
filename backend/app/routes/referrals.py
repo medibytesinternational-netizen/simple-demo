@@ -27,6 +27,7 @@ from ..services.drafts import (
 )
 from ..services.llm import generate_draft
 from ..services import referral_form
+from ..services import policy
 from ..services.timeline import add_audit, add_event
 from .common import (
     ReferralCompleteRequest,
@@ -175,7 +176,9 @@ def latest_referral_form(db: Session = Depends(get_db)):
 def _open_form(db: Session, draft_id: str) -> Draft:
     patient, _, _ = _state(db)
     draft = db.get(Draft, draft_id)
-    if not draft or draft.patient_id != patient.id or (draft.content or {}).get("format") != referral_form.REFERRAL_FORMAT:
+    if draft and draft.patient_id != patient.id:
+        raise policy.refuse(policy.OTHER_PATIENT_RECORD, "Referral form not found", status=404)
+    if not draft or (draft.content or {}).get("format") != referral_form.REFERRAL_FORMAT:
         raise HTTPException(404, "Referral form not found")
     return draft
 
@@ -185,9 +188,7 @@ def edit_referral_form(draft_id: str, body: ReferralFormBody, db: Session = Depe
     draft = _open_form(db, draft_id)
     content = {**(draft.content or {}), **body.content, "format": referral_form.REFERRAL_FORMAT,
                "header": (draft.content or {}).get("header") or {}}
-    content["urgency"] = referral_form.URGENCY.get(content.get("referral_type") or "", "routine")
-    content["specialty"] = str((content.get("department") or {}).get("text") or "")
-    content["specialist"] = str((content.get("unit_chief") or {}).get("text") or "")
+    content.update(referral_form.routing_fields(content))
     content["not_documented"] = referral_form.missing(content)
     try:
         update_draft(db, draft, content)

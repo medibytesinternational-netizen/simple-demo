@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 from ..dates import parse_hospital_datetime
 from ..models import Encounter, InvestigationRequest, Patient, TimelineEvent
 from .identity import ROLE_LABELS, acting_user
-from .progress import PROGRESS_FORMAT, notes_text
+from .progress import PROGRESS_FORMAT, notes_text, table_fields
 
 REPORT_TYPE = "discharge_report"
 TITLE = "Discharge summary"
@@ -85,10 +85,17 @@ def _signed_by(event: TimelineEvent) -> str:
     return signed.get("name") or event.approved_by or event.author_name or ""
 
 
+def _payload(event: TimelineEvent) -> dict[str, Any]:
+    """What the event may put on the form. A daily progress note gives only its notes: one signed before the other
+    fields were refused may hold a plan or examination its signer never saw."""
+    p = event.payload or {}
+    return table_fields(p) if p.get("format") == PROGRESS_FORMAT else p
+
+
 def _latest(events: list[TimelineEvent], *keys: str) -> list[str]:
     """The most recent non-empty value for any of ``keys`` (events are newest first)."""
     for event in events:
-        p = event.payload or {}
+        p = _payload(event)
         for key in keys:
             values = _items(p.get(key))
             if values:
@@ -98,7 +105,7 @@ def _latest(events: list[TimelineEvent], *keys: str) -> list[str]:
 
 def _pain(events: list[TimelineEvent]) -> dict[str, Any]:
     for event in events:
-        p = event.payload or {}
+        p = _payload(event)
         label = str(p.get("label") or p.get("category") or "").lower()
         score = p.get("pain_score")
         if score is None and "pain" in label:
@@ -177,7 +184,7 @@ def build(db: Session, patient: Patient, encounter: Encounter, state: dict[str, 
         entry = {"text": line, "risk": _risk(drug)}
         (stopped if str(p.get("status") or "").lower() in ("stopped", "held", "discontinued") else added).append(entry)
     for e in notes:  # holds and stops decided on the round
-        for action in (e.payload or {}).get("plan_actions") or []:
+        for action in _payload(e).get("plan_actions") or []:
             if isinstance(action, dict) and action.get("action") in ("hold", "stop") and action.get("drug"):
                 text = f"{action['drug']} ({action['action']})"
                 if not any(s["text"].startswith(action["drug"]) for s in stopped):

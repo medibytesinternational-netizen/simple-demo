@@ -134,8 +134,9 @@ export function Launchpad({ role, counts, onClose }: { role: AppRole; counts: Re
         </button>
       </div>
 
-      <div className="launchpad-body" onClick={(e) => { if (e.target === e.currentTarget || (e.target as HTMLElement).classList.contains("launchpad-inner")) onClose(); }}>
+      <div className="launchpad-body">
         <div className="launchpad-inner">
+          <button type="button" className="launchpad-dismiss" tabIndex={-1} aria-label="Close search" onClick={onClose} />
           {!q && recents.length ? (
             <section aria-labelledby="lp-recents">
               <h2 className="lp-group-title" id="lp-recents">Recent patients</h2>

@@ -73,9 +73,10 @@ def test_ledger_and_charges_still_add_up(client):
 
 
 def test_an_unknown_pack_size_is_still_refused(client):
+    before = _numbers()
     response = client.post("/api/credits/packs", json={"size": 123}, headers=user(ADMIN))
     assert response.status_code == 400
-    assert _numbers() == _numbers()
+    assert _numbers() == before
 
 
 @pytest.mark.parametrize("who", [SENIOR])

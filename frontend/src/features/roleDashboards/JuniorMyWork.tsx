@@ -1,7 +1,6 @@
 import { Link } from "react-router-dom";
 import { useOpenChart } from "../../components/openChart";
-import { OpenOnMenu, StatusKey, StatusLabel } from "../../components/ux";
-import { Box, CountTile, NextLink, OpenButton, Rows, Updated, dueLabel, patientStatus, place, plural, useMyWork, usePatientsInCare } from "./parts";
+import { Box, CountTile, NextLink, OpenButton, Rows, Updated, dueLabel, place, plural, useMyWork } from "./parts";
 import { SortTh, TableToolbar, useTable } from "../../components/tableTools";
 import { sentenceCase } from "../../components/sentenceCase";
 import type { WorkPlace } from "./types";
@@ -26,7 +25,6 @@ type Prepare = { key: string; item: string; row: WorkPlace; does: string; signs:
 export function JuniorMyWork() {
   const openChart = useOpenChart();
   const work = useMyWork();
-  const patients = usePatientsInCare();
   const data = work.data;
   const tasks = data?.tasks || [];
   const alerts = data?.alerts || [];
@@ -41,14 +39,6 @@ export function JuniorMyWork() {
     sorts: { task: (t) => t.title, patient: (t) => t.patient_name, ward: (t) => place(t), due: (t) => t.due_at, status: (t) => t.status },
     needsFirst: (t) => (t.is_overdue ? 0 : 1),
   }, { task: "Task", patient: "Patient", ward: "Ward / Bed", due: "Due", status: "Status" });
-  const inCare = (patients.data?.patients || []).filter((p) => p.encounter_status === "active");
-  const urgency = (r: (typeof inCare)[number]) => r.critical_alerts * 100 + r.open_alerts * 10 + r.overdue_tasks;
-  const patientTable = useTable(inCare, {
-    search: (r) => `${r.name} ${r.mrn || ""} ${place(r)}`,
-    filters: [{ key: "status", label: "Status", get: (r) => patientStatus(r).text }],
-    sorts: { name: (r) => r.name, ward: (r) => place(r), status: (r) => patientStatus(r).text, alerts: (r) => r.open_alerts, overdue: (r) => r.overdue_tasks },
-    needsFirst: (r) => -urgency(r),
-  }, { name: "Patient", ward: "Ward / Bed", status: "Status", alerts: "Alerts", overdue: "Overdue" });
 
   // What a Junior prepares; approving and signing stay with the Senior (the server enforces it).
   const prepare: Prepare[] = data ? [
@@ -140,30 +130,6 @@ export function JuniorMyWork() {
         <p className="his-box-empty">Junior doctors draft, edit, review labs and confirm reports. Approving notes and signing discharges stay with the senior doctor (the server enforces this).</p>
       </Box>
 
-      <Box title="Patients in care" purpose="Every admitted patient, most urgent first. Open one to act, or use Open on... to go straight to a page.">
-        <Rows loading={patients.isLoading} error={patients.error} onRetry={() => void patients.refetch()} empty={<>No patients are in care. Patients appear here once admitted; see the <NextLink page="patients">Patient list</NextLink>.</>} count={inCare.length}>
-          <TableToolbar table={patientTable} label="patients" refresh={{ updatedAt: patients.dataUpdatedAt, onRefresh: () => void patients.refetch(), fetching: patients.isFetching }} />
-          <table className="table sticky-head">
-            <thead><tr><SortTh table={patientTable} col="name">Patient</SortTh><SortTh table={patientTable} col="ward">Ward / Bed</SortTh><SortTh table={patientTable} col="status">Status</SortTh><SortTh table={patientTable} col="alerts" numeric>Alerts</SortTh><SortTh table={patientTable} col="overdue" numeric>Overdue</SortTh><th /></tr></thead>
-            <tbody>
-              {patientTable.shown.map((row) => {
-                const status = patientStatus(row);
-                return (
-                  <tr key={row.patient_id}>
-                    <td>{row.name}</td>
-                    <td>{place(row)}</td>
-                    <td><StatusLabel tone={status.tone}>{status.text}</StatusLabel></td>
-                    <td className="right">{row.open_alerts}</td>
-                    <td className="right">{row.overdue_tasks}</td>
-                    <td className="right"><OpenButton label="Open patient" onClick={() => openChart(row.patient_id)} /><OpenOnMenu patientId={row.patient_id} patientName={row.name} /></td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-          <StatusKey tones={["critical", "warning", "info", "success"]} />
-        </Rows>
-      </Box>
     </div>
   );
 }

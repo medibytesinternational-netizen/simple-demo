@@ -10,6 +10,9 @@ import hashlib
 # The policy allows that exact handler by its hash, so no other inline script can run.
 PRINT_HANDLER = "window.print()"
 
+# On every /api/ response (main.security_headers_middleware): API answers may hold patient data.
+API_CACHE_CONTROL = "no-store"
+
 
 def _hash(source: str) -> str:
     return "'sha256-" + base64.b64encode(hashlib.sha256(source.encode()).digest()).decode() + "'"

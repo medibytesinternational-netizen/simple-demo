@@ -49,10 +49,23 @@ def test_go_key_pages_exist():
 
 
 def test_recents_are_ids_only_session_only_and_cleared_with_the_open_patient():
+    # The offline preview keeps them in this tab only; signed-in staff read their own list from the server.
     recents = read("components/recents.ts")
     assert "sessionStorage" in recents and "localStorage" not in recents
     api = read("api.ts")
-    assert "rememberPatient(id); else clearRecents()" in api
+    assert "if (id) { if (DEMO_MODE) rememberPatient(id); } else clearRecents();" in api
+    hook = read("components/useRecents.ts")
+    assert 'get("/recent-patients")' in hook and "enabled: !DEMO_MODE" in hook and "localStorage" not in hook
+    # Sidebar: every role, in place of the old "Open <patient>" link, keeps the heading with an empty note and closes the phone sidebar.
+    chrome = read("components/Chrome.tsx")
+    assert '!collapsed && location.pathname === "/dashboard" ? <RecentPatients showEmpty onOpen={onClose} /> : null' in chrome  # dashboard only
+    assert "hx-open-patient" not in chrome
+    # The open patient stays in the list (marked), so the newest view is always first; the sidebar shows 5.
+    sidebar = read("components/RecentPatients.tsx")
+    assert "ids.map((id) => directory.rows.find" in sidebar and "ids.filter(" not in sidebar and 'aria-current={r.id === open ? "true"' in sidebar
+    assert "export function useRecentIds(limit = 5)" in hook
+    shell = read("components/Shell.tsx")
+    assert "post(`/recent-patients/${encodeURIComponent(patientId)}`).then(() => queryClient.invalidateQueries({ queryKey: RECENTS_QUERY_KEY })" in shell
 
 
 def test_the_tour_calls_no_api_and_keeps_its_preference_in_the_browser():

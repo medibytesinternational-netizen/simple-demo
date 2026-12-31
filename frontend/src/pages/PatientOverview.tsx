@@ -44,11 +44,18 @@ export function vitalValue(payload: Record<string, unknown>, key: string) {
 
 const flagged = (lab: Lab) => lab.flag === "low" || lab.flag === "high";
 
+// The text without the full stops, semicolons and spaces at its end.
+function withoutEnding(text: string): string {
+  let end = text.length;
+  while (end > 0 && /[.;\s]/.test(text[end - 1])) end -= 1;
+  return text.slice(0, end);
+}
+
 // A note field may be a string, a claim {text}, or a list of either. Return the first readable line.
 function gist(value: unknown): string {
   if (value == null) return "";
   if (typeof value === "string") return value;
-  if (Array.isArray(value)) return value.map((v) => gist(v).replace(/[.;\s]+$/, "")).filter(Boolean).slice(0, 2).join("; ");
+  if (Array.isArray(value)) return value.map((v) => withoutEnding(gist(v))).filter(Boolean).slice(0, 2).join("; ");
   if (typeof value === "object" && "text" in (value as object)) return String((value as { text: unknown }).text ?? "");
   return "";
 }

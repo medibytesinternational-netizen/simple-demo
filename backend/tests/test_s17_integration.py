@@ -25,6 +25,8 @@ from app.models_ext.s17_integration import IntegrationSync, OutboundMessage
 from app.services.timeline import get_state
 
 from .helpers import SYSTEM as HMS  # the system actor: not a user, not selectable
+
+ADMIN = {"X-User-Id": "u_meera"}
 SYSTEM = "demo-hms"
 MR = {"coding": [{"system": "http://terminology.hl7.org/CodeSystem/v2-0203", "code": "MR"}]}
 
@@ -375,7 +377,7 @@ def test_allergy_and_problem_update_the_patient_without_duplicates(client):
 
 def test_ingest_records_a_sync_row_and_the_status_endpoint_reports_it(client, monkeypatch):
     monkeypatch.delenv("FHIR_BASE_URL", raising=False)
-    assert client.get("/api/integrations/status").json()["last_sync_at"] is None
+    assert client.get("/api/integrations/status", headers=ADMIN).json()["last_sync_at"] is None
     ingest(client, lab("o1", "Potassium", 4.0, "mmol/L"), {"resourceType": "Procedure", "id": "p"})
     db = SessionLocal()
     try:
@@ -384,7 +386,7 @@ def test_ingest_records_a_sync_row_and_the_status_endpoint_reports_it(client, mo
         stamp = rows[0].finished_at
     finally:
         db.close()
-    status = client.get("/api/integrations/status").json()
+    status = client.get("/api/integrations/status", headers=ADMIN).json()
     assert status["last_sync_status"] == "ok"
     assert status["last_sync_at"] == stamp.isoformat()
     assert f"Last synced {stamp:%H:%M}." in status["banner"]
@@ -459,7 +461,7 @@ def test_no_message_is_sent_without_a_2xx(client, mock):
     assert run_delivery(now=now + timedelta(seconds=40))["failed"] == 1
     failed = messages()[0]
     assert (failed.status, failed.sent_at, failed.last_error) == ("failed", None, "HTTP 404")
-    status = client.get("/api/integrations/status").json()
+    status = client.get("/api/integrations/status", headers=ADMIN).json()
     assert (status["failed"], status["queued"]) == (1, 0)
     assert "1 message failed to send." in status["banner"]
 
@@ -482,7 +484,7 @@ def test_without_a_base_url_the_message_is_not_configured_and_status_says_so(cli
     assert [m.status for m in messages()] == ["not_configured"]
     assert run_delivery() == {"sent": 0, "requeued": 0, "failed": 0, "not_configured": 0}
     assert messages()[0].status == "not_configured" and messages()[0].attempts == 0
-    status = client.get("/api/integrations/status").json()
+    status = client.get("/api/integrations/status", headers=ADMIN).json()
     assert (status["configured"], status["host"], status["not_configured"], status["queued"]) == (False, "", 1, 0)
     assert status["banner"] == "No hospital system is connected. 1 message held, not sent."
 
@@ -500,7 +502,7 @@ def test_status_shows_the_host_only_and_never_credentials(client, mock, monkeypa
     monkeypatch.setenv("FHIR_BASE_URL", f"http://nurse:s3cret@127.0.0.1:{mock.server_address[1]}/fhir?token=abc")
     monkeypatch.setenv("FHIR_AUTH_TOKEN", "tok-123")
     approve_referral(client)
-    body = client.get("/api/integrations/status").json()
+    body = client.get("/api/integrations/status", headers=ADMIN).json()
     assert body["configured"] is True
     assert body["host"] == f"127.0.0.1:{mock.server_address[1]}"
     text = json.dumps(body)
@@ -574,7 +576,7 @@ def test_the_pull_command_reports_an_unknown_patient_and_a_dead_server(client, m
     assert pull.main(["--base-url", mock.base, "--mrn", "MB-1001", "--system", SYSTEM]) == 1
     assert json.loads(capsys.readouterr().out)["errors"] == 1
     assert fhir_events() == []
-    status = client.get("/api/integrations/status").json()
+    status = client.get("/api/integrations/status", headers=ADMIN).json()
     assert status["last_sync_status"] == "failed"
     assert "Last sync failed at" in status["banner"]
     dead = mock.base
@@ -596,3 +598,39 @@ def test_a_next_page_link_to_another_server_is_not_followed(client, mock):
     finally:
         db.close()
     assert result["errors"] == 1 and "different server" in result["details"][0]["reason"]
+
+
+def _pull_from(base, fetch):
+    db = SessionLocal()
+    try:
+        result = pull.pull(db, base, "MB-1001", SYSTEM, fetch=fetch)
+        db.commit()
+        return result
+    finally:
+        db.close()
+
+
+def test_results_of_a_patient_with_another_number_are_not_filed(client, mock):
+    asked = []
+
+    def fetch(url):  # a server that ignores the identifier search
+        asked.append(url)
+        return {"entry": [{"resource": patient_resource("MB-9999") if "/Patient" in url else lab("o1", "Potassium", 6.9, "mmol/L")}]}
+
+    result = _pull_from(mock.base, fetch)
+    assert result["errors"] == 1 and "no patient with that number" in result["details"][0]["reason"]
+    assert fhir_events() == [] and len(asked) == 1
+
+
+def test_a_next_page_link_that_drops_https_is_not_followed(client, mock):
+    asked = []
+
+    def fetch(url):
+        asked.append(url)
+        if "/Patient" in url:
+            return {"entry": [{"resource": patient_resource()}]}
+        return {"entry": [], "link": [{"relation": "next", "url": "http://hms.example/Observation?page=2"}]}
+
+    result = _pull_from("https://hms.example", fetch)
+    assert result["errors"] == 1 and "different server" in result["details"][0]["reason"]
+    assert all(url.startswith("https://") for url in asked)

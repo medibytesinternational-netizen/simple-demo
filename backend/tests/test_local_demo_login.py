@@ -17,7 +17,7 @@ from app import local_demo, main as _main_module
 from app.config import settings, startup_problems
 from app.main import app
 from app.routes import auth as _auth_routes
-from app.services import auth, login_limits
+from app.services import auth, identity, login_limits
 
 from .helpers import ADMIN, JUNIOR, NURSE, SENIOR
 from .test_phase2_auth import CSRF, PASSWORD
@@ -114,7 +114,8 @@ def test_a_browser_cannot_become_another_role_by_naming_one(demo):
     assert page.get("/api/auth/me", headers={"X-User-Id": ADMIN}).json()["user"]["id"] == NURSE
     assert page.get("/api/auth/me?role=admin&user_id=" + ADMIN).json()["user"]["id"] == NURSE
     body = {"role": "nurse", "user_id": ADMIN, "user": ADMIN, "backend_role": "doctor"}
-    assert page.post("/api/auth/demo", json=body, headers=CSRF).json()["user"]["id"] == NURSE
+    assert page.post("/api/auth/demo", json=body, headers=CSRF).status_code == 422  # extra fields refused (ASVS 8.2.3)
+    assert page.get("/api/auth/me").json()["user"]["id"] == NURSE
     assert page.get("/api/audit", headers={"X-User-Id": ADMIN}).status_code == 403  # still only a nurse
 
 
@@ -245,7 +246,8 @@ def test_a_demo_session_gets_the_same_permissions_and_patient_404s_as_a_password
     body = next((v for k, v in bodies.items() if path.endswith(k)), {} if method == "POST" else None)
     page = demo()
     choose(page, KEYS[who])
-    response = page.request(method, path, json=body, headers=CSRF)
+    # Ravi open, as a browser sends it: clinical mode has no default patient (AZ-12), as in conftest's shared client.
+    response = page.request(method, path, json=body, headers={**CSRF, "X-Patient-Id": identity.DEFAULT_PATIENT_ID})
     assert response.status_code == foreign, (response.status_code, response.text)
     response = page.request(method, path, json=body, headers={**CSRF, **world.as_b})
     assert response.status_code == own, (response.status_code, response.text)
@@ -318,3 +320,6 @@ def test_a_deactivated_account_is_not_revived_by_the_demo(demo):
         with SessionLocal() as db:
             db.get(StaffUser, JUNIOR).is_active = True
             db.commit()
+        from app.services import identity
+
+        identity.load_database_users()  # clinical mode: the directory follows the users table (AZ-17)

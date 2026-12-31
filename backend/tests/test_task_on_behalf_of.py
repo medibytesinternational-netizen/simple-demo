@@ -201,7 +201,8 @@ def test_starting_or_cancelling_carries_on_behalf_of(client, new_status):
     task = _make(client)
     with acting_as(client, NURSE):
         assert client.post(f"/api/tasks/{task['id']}/acknowledge").status_code == 200
-        assert client.patch(f"/api/tasks/{task['id']}", json={"status": new_status}).status_code == 200
+        body = {"status": new_status, "reason": "No longer clinically needed"}  # a reason is needed to cancel (D-AZ-10)
+        assert client.patch(f"/api/tasks/{task['id']}", json=body).status_code == 200
     entry = _audit(task["id"], "task_status_changed")[0]
     _on_behalf(entry)
     assert "completed_by" not in entry.after
@@ -336,5 +337,5 @@ def test_open_record_button_is_disabled_for_a_record_that_is_not_browsable():
 def test_the_dashboard_row_type_declares_browsable_as_optional():
     source = _frontend("src", "types.ts")
     block = source[source.index("export type HospitalDashboard"):]
-    block = block[: block.index("claim: {")]
+    block = block[: block.index("claim?: {")]
     assert "browsable?: boolean;" in block

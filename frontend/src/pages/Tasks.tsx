@@ -27,7 +27,9 @@ const CATEGORIES: { key: string; label: string }[] = [
 ];
 const CATEGORY_LABEL = Object.fromEntries(CATEGORIES.map((c) => [c.key, c.label]));
 const ROLE_LABEL: Record<string, string> = Object.fromEntries(STAFF.map((s) => [s.role, s.label]));
-const ASSIGNABLE = STAFF.filter((s) => s.role !== "doctor");
+const TASK_ROLES = ["senior_doctor", "junior_doctor", "nurse"];
+/** AZ-10: staff the form may assign to, from this hospital's server-side directory (GET /api/task-assignees). */
+type Assignee = { id: string; name: string; role: string };
 
 const STATUS_LABEL: Record<string, string> = {
   proposed: "PROPOSED",
@@ -61,12 +63,17 @@ export function TasksPage() {
   const seesAll = canManage || !canWork;
   // Tasks with no clinical role (a pharmacist's name, say) are worked by the task manager, as on the server.
   const isOwn = (t: AppTask) =>
-    t.assignee_role === role || t.assigned_to === me || (canManage && !ASSIGNABLE.some((s) => s.role === t.assignee_role));
+    t.assignee_role === role || t.assigned_to === me || (canManage && !TASK_ROLES.includes(t.assignee_role || ""));
 
   // assignment form (task managers only)
   const [title, setTitle] = useState("");
   const [detail, setDetail] = useState("");
-  const [assignee, setAssignee] = useState(ASSIGNABLE[0].id);
+  const staffList = useQuery<{ staff: Assignee[] }>({
+    queryKey: ["task-assignees"], queryFn: () => get("/task-assignees"), enabled: canManage,
+  });
+  const assignable = staffList.data?.staff || [];
+  const [picked, setAssignee] = useState("");
+  const assignee = assignable.some((s) => s.id === picked) ? picked : assignable[0]?.id || "";
   const [category, setCategory] = useState("general");
   const [priority, setPriority] = useState<"routine" | "urgent" | "critical">("routine");
   const [dueHours, setDueHours] = useState(4);
@@ -88,12 +95,10 @@ export function TasksPage() {
 
   const create = useMutation({
     mutationFn: () => {
-      const staff = ASSIGNABLE.find((s) => s.id === assignee)!;
       return post("/tasks", {
         title: title.trim(),
         detail: detail.trim(),
-        owner: staff.name,
-        assignee_role: staff.role,
+        assignee_user_id: assignee, // AZ-10: the server takes the name and role from the staff directory
         category,
         priority,
         due_in_hours: dueHours,
@@ -199,7 +204,7 @@ export function TasksPage() {
             className="field-grid-3"
             onSubmit={(e) => {
               e.preventDefault();
-              if (title.trim().length >= 3) create.mutate();
+              if (title.trim().length >= 3 && assignee) create.mutate();
             }}
           >
             <label className="gf gf-wide">
@@ -210,7 +215,8 @@ export function TasksPage() {
             <label className="gf">
               <span className="gf-label">Assign to</span>
               <select className="select" value={assignee} onChange={(e) => setAssignee(e.target.value)}>
-                {ASSIGNABLE.map((s) => <option key={s.id} value={s.id}>{s.label}: {s.name}</option>)}
+                {assignable.length ? null : <option value="">{staffList.isError ? "Staff list unavailable" : "Loading staff..."}</option>}
+                {assignable.map((s) => <option key={s.id} value={s.id}>{ROLE_LABEL[s.role] || s.role}: {s.name}</option>)}
               </select>
             </label>
             <label className="gf gf-wide">
@@ -238,7 +244,7 @@ export function TasksPage() {
             </label>
             <div className="gf tk-submit">
               <span className="gf-label" />
-              <button type="submit" className="btn btn-primary" data-save disabled={busy || title.trim().length < 3}>
+              <button type="submit" className="btn btn-primary" data-save disabled={busy || title.trim().length < 3 || !assignee}>
                 {create.isPending ? "Assigning..." : "Assign task"}
               </button>
             </div>
@@ -304,7 +310,7 @@ export function TasksPage() {
                       <div className="tk-title">{t.title}</div>
                       {t.detail ? <div className="muted small">{t.detail}</div> : null}
                       {t.escalation_level ? (
-                        <span className="esc-chip" tabIndex={0} title={`Escalated (level ${t.escalation_level})${t.escalation_reason ? `: ${t.escalation_reason}` : ""}`}>
+                        <span className="esc-chip" title={`Escalated (level ${t.escalation_level})${t.escalation_reason ? `: ${t.escalation_reason}` : ""}`}>
                           Escalated {"\u00B7"} level {t.escalation_level}
                           <span className="sr-only">{t.escalation_reason ? `: ${t.escalation_reason}` : ""}</span>
                         </span>

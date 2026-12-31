@@ -44,6 +44,8 @@ with TestClient(app) as client:
         auth.set_password(db, "u_meera", password)
     client.headers["X-Requested-With"] = "MediBytes"
     assert client.post("/api/auth/login", json={"username": "u_meera", "password": password}).status_code == 200
+    # The reset is a high-risk Admin action: it needs the password re-entered in this session (Phase 2 rule).
+    assert client.post("/api/auth/reauth", json={"password": password}).status_code == 200
     assert client.post("/api/demo/reset?mode=rehearsal").status_code == 200
     claim = client.get("/api/revenue/claim-prep").json()
     meds = client.get("/api/medications").json()

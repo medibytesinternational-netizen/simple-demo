@@ -7,6 +7,9 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
+import pytest
+
+from app.config import settings
 from app.db import SessionLocal
 from app.models import Patient, TimelineEvent
 from tests.helpers import ASTHMA, generate_note, inject_event
@@ -221,6 +224,7 @@ def test_facets_ignore_the_filters(client):
     assert filtered["filters"]["types"] == ["vitals"]
 
 
+@pytest.mark.skipif(bool(settings.clinical_pg_schema), reason="timeline_events_status_check already forbids a draft event")
 def test_unapproved_and_rejected_events_never_appear(client):
     hidden = inject_event(type="progress_note", title="not signed", status="draft", occurred_at=BASE, source="human")
     assert hidden not in _ids(_timeline(client, limit=500))

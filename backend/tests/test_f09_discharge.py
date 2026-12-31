@@ -13,7 +13,7 @@ from sqlalchemy import select
 from app.db import SessionLocal
 from app.models import AuditEntry, Task, TimelineEvent
 
-from .helpers import SHORT_VISIT, discharge, inject_event, inject_lab, texts
+from .helpers import ADMIN, SHORT_VISIT, discharge, inject_event, inject_lab, texts, user
 
 REASON = "Reviewed with the team before discharge"
 
@@ -316,7 +316,7 @@ def test_open_tasks_are_escalated_at_discharge_with_the_reason(client):
 def test_generate_charges_five_credits_and_approval_does_not(client):
     start = client.get("/api/credits").json()["balance"]
     draft = _generate(client)
-    after_generate = client.get("/api/credits").json()
+    after_generate = client.get("/api/credits", headers=user(ADMIN)).json()  # the ledger is the Admin's
     assert after_generate["balance"] == start - 5
     assert after_generate["ledger"][0]["operation"] == "discharge_summary"
     assert after_generate["ledger"][0]["feature"] == "F9"

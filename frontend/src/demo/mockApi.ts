@@ -1,6 +1,7 @@
 // Answers /api reads from captured synthetic fixtures; refuses every write.
 // Loaded only in the UI-preview build, so the preview never contacts a backend.
 import fixtures from "./fixtures.json";
+import { STAFF } from "../components/roles";
 import { PREVIEW_WRITE_MESSAGE } from "./config";
 import { eventDetail, timeline, upgrade } from "./contract";
 
@@ -44,6 +45,8 @@ function find(path: string, bare: string, query: string): any {
   if (patient && data.__patients__?.[patient[1]]) return { patient: data.__patients__[patient[1]] };
   // The patient list reads the dashboard's patient rows.
   if (bare === "/hospital/patients") return { patients: data["/hospital/dashboard"]?.patients || [] };
+  // The preview has no server directory: its synthetic starter staff stand in (writes are refused anyway).
+  if (bare === "/task-assignees") return { staff: STAFF.filter((s) => s.role !== "doctor").map(({ id, name, role }) => ({ id, name, role })) };
   const audit = bare.match(/^\/audit$/);
   if (audit) return data["/audit?limit=80"];
   throw new PreviewError("This information is not available in the current patient records.", 404);

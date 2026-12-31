@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from sqlalchemy.orm.attributes import flag_modified
+
 from ...errors import UserFacingError
 from ...db import utcnow
 from ...models import Referral
@@ -13,11 +15,15 @@ from . import ApprovalContext, after_event, payload_builder, validator
 @validator("F11")
 def refuse_placeholder_question(ctx: ApprovalContext) -> None:
     if ctx.payload.get("format") == "referral_v2":
-        from ..referral_form import missing
+        from ..referral_form import missing, routing_fields
 
         gaps = missing(ctx.payload)
         if gaps:
             raise UserFacingError("Fill these before approving the referral: " + ", ".join(gaps) + ".")
+        # The hospital message reads these five, and the form shows none of them: they always follow the visible
+        # fields. Changed in place, before the timeline text and the event are built from the same content.
+        ctx.payload.update(routing_fields(ctx.payload), question=None, history=None)
+        flag_modified(ctx.draft, "content")
         return
     question = ctx.payload.get("question") or {}
     text = question.get("text", "") if isinstance(question, dict) else str(question)

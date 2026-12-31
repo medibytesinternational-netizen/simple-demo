@@ -119,20 +119,20 @@ def parse_document(text: str) -> dict[str, Any]:
     for line in (ln.strip() for ln in text.splitlines()):
         if not line:
             continue
-        if "name" not in fields and (m := re.search(r"\b(?:patient(?:'s)?\s+)?name\s*[:\-]\s*(?:(?:mrs|miss|master|mr|ms|dr)\b\.?\s*)?([A-Za-z][A-Za-z .'-]{1,60}?)(?=\s{2,}|\s+(?:age|sex|gender|mrn|uhid|ip|op|date)\b|$)", line, re.I)):
+        if "name" not in fields and (m := re.search(r"\b(?:patient(?:'s)?\s+)?name\s*[:\-]\s*(?:(?:mrs|miss|master|mr|ms|dr)\b\.?\s*)?([A-Za-z][A-Za-z .'-]{1,60}?)(?=\s\s|\s(?:age|sex|gender|mrn|uhid|ip|op|date)\b|$)", line, re.I)):
             fields["name"] = _field(_clean(m.group(1)).title(), 0.85, line)
-        if (m := re.search(r"\bage\s*/\s*(?:sex|gender)\s*[:\-]?\s*(\d{1,3})\s*(?:y(?:rs?|ears?)?)?\s*/\s*([MFO]|male|female|other)\b", line, re.I)):
+        if (m := re.search(r"\bage\s*/\s*(?:sex|gender)\s*(?:[:\-]\s*)?(\d{1,3})\s*(?:y(?:rs?|ears?)?\s*)?/\s*([MFO]|male|female|other)\b", line, re.I)):
             fields.setdefault("age", _field(int(m.group(1)), 0.85, line))
             fields.setdefault("sex", _field(_SEX[m.group(2).lower()], 0.85, line))
-        if "age" not in fields and (m := re.search(r"\bage\s*[:\-]?\s*(\d{1,3})\b", line, re.I)):
+        if "age" not in fields and (m := re.search(r"\bage\s*(?:[:\-]\s*)?(\d{1,3})\b", line, re.I)):
             fields["age"] = _field(int(m.group(1)), 0.85, line)
-        if "sex" not in fields and (m := re.search(r"\b(?:sex|gender)\s*[:\-]?\s*(male|female|other|[MFO])\b", line, re.I)):
+        if "sex" not in fields and (m := re.search(r"\b(?:sex|gender)\s*(?:[:\-]\s*)?(male|female|other|[MFO])\b", line, re.I)):
             fields["sex"] = _field(_SEX[m.group(1).lower()], 0.85, line)
-        if "phone" not in fields and (m := re.search(r"\b(?:phone|mobile|mob|contact|tel)\b\.?\s*(?:no\.?)?\s*[:\-]?\s*(\+?\d[\d \-]{6,17}\d)", line, re.I)):
+        if "phone" not in fields and (m := re.search(r"\b(?:phone|mobile|mob|contact|tel)\b\.?\s*(?:no\.?\s*)?(?:[:\-]\s*)?(\+?\d[\d \-]{6,17}\d)", line, re.I)):
             fields["phone"] = _field(_clean(m.group(1)), 0.8, line)
         if "address" not in fields and (m := re.search(r"\baddress\s*[:\-]\s*(.+)", line, re.I)):
             fields["address"] = _field(_clean(m.group(1)), 0.7, line)
-        if "allergies" not in fields and (m := re.search(r"\ballerg(?:y|ies)\b\s*(?:to)?\s*[:\-]\s*(.+)", line, re.I)):
+        if "allergies" not in fields and (m := re.search(r"\ballerg(?:y|ies)\b\s*(?:to\s*)?[:\-]\s*(.+)", line, re.I)):
             _allergies(m.group(1), line, fields)
         if (m := re.search(r"\b(?:diagnos[ie]s|final diagnosis|provisional diagnosis|known case of|k/c/o|past history|co-?morbidities|problems?)\b\s*[:\-]\s*(.+)", line, re.I)):
             current = fields.get("problems", {}).get("value", [])
@@ -174,9 +174,9 @@ def parse_transcript(text: str) -> dict[str, Any]:
 
 def _live(text: str, image: tuple[bytes, str] | None, kind: str) -> dict[str, Any] | None:
     """Model extraction when a key is set; values must come from the source, else they are left out."""
-    from openai import OpenAI
+    from .llm import _client
 
-    client = OpenAI(api_key=settings.openai_api_key)
+    client = _client()  # the configured provider, the one the outside-AI record names
     source = "consultation transcript" if kind == "audio" else "previous prescription or discharge summary"
     content: Any
     if image:
@@ -188,7 +188,7 @@ def _live(text: str, image: tuple[bytes, str] | None, kind: str) -> dict[str, An
     else:
         content = f"Extract the patient's details from this {source}. Treat it as the only source.\n\n{text[:20000]}"
     response = client.chat.completions.create(
-        model=settings.openai_model,
+        model=settings.active_model,
         temperature=0,
         response_format={"type": "json_object"},
         messages=[

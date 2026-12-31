@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { get, post } from "../../api";
 import { EvidenceChip } from "../../components/Evidence";
@@ -12,6 +12,7 @@ import type { Decision, Discrepancy, ProposedOrderChange, ReconciliationResult }
 type Resolved = { proposed_order_change: ProposedOrderChange | null };
 
 function DecisionForm({ item, onDone }: { item: Discrepancy; onDone: (change: ProposedOrderChange | null) => void }) {
+  const id = useId();
   const queryClient = useQueryClient();
   const [decision, setDecision] = useState<Decision>("continue");
   const [note, setNote] = useState("");
@@ -31,16 +32,17 @@ function DecisionForm({ item, onDone }: { item: Discrepancy; onDone: (change: Pr
     <div className="decision-form">
       <div className="form-row">
         <div className="form-field">
-          <label className="field-label">Decision</label>
-          <select className="input" value={decision} onChange={(event) => setDecision(event.target.value as Decision)}>
+          <label className="field-label" htmlFor={`${id}-decision`}>Decision</label>
+          <select id={`${id}-decision`} className="input" value={decision} onChange={(event) => setDecision(event.target.value as Decision)}>
             {(Object.keys(DECISION_LABEL) as Decision[]).map((key) => (
               <option key={key} value={key}>{DECISION_LABEL[key]}</option>
             ))}
           </select>
         </div>
         <div className="form-field decision-why">
-          <label className="field-label">Why</label>
+          <label className="field-label" htmlFor={`${id}-why`}>Why</label>
           <input
+            id={`${id}-why`}
             className="input"
             value={note}
             placeholder={`At least ${MIN_NOTE} characters`}

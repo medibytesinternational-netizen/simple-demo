@@ -17,7 +17,7 @@ export function Drawer({ title, sub, leading, onClose, wide, tabs, footer, child
   const titleId = useId();
   return (
     <>
-      <div className="drawer-backdrop" onClick={onClose} />
+      <button type="button" className="drawer-backdrop" tabIndex={-1} aria-label="Close" onClick={onClose} />
       <aside ref={ref} className={`drawer ${wide ? "drawer-wide" : ""}`} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}>
         <div className="drawer-head">
           <div className="flex items-center gap-3" style={{ minWidth: 0 }}>

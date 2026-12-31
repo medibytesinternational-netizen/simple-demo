@@ -114,9 +114,10 @@ def test_the_report_prints_the_hospital_format(client, monkeypatch):
     assert client.post("/api/progress-notes/report").status_code == 400
     doctor = _record(client, fake, texts=("Afebrile <b>since</b> morning",))
     nurse = _record(client, fake, headers=user(NURSE), texts=("Vitals stable",))
-    # Every role may print the table, the Admin included (read only).
-    for staff in (ADMIN, JUNIOR, NURSE):
+    # Every clinical role may print the table. The Admin may not: the report is an approved entry in the record (D-AZ-12).
+    for staff in (JUNIOR, NURSE):
         assert client.post("/api/progress-notes/report", headers=user(staff)).status_code == 200
+    assert client.post("/api/progress-notes/report", headers=user(ADMIN)).status_code == 403
     made = client.post("/api/progress-notes/report")
     assert made.status_code == 200, made.text
     page = client.get(f"/api/documents/{made.json()['document_id']}/file").text

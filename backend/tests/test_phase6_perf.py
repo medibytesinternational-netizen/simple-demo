@@ -163,7 +163,7 @@ def test_exhausted_pack_is_refused_the_same_way_and_not_charged(client):
 
 def test_discharge_ledger_entry_records_mode_and_call(client):
     assert client.post("/api/discharge/generate").status_code == 200
-    entry = client.get("/api/credits").json()["ledger"][0]
+    entry = client.get("/api/credits", headers=ADMIN).json()["ledger"][0]  # the ledger is the Admin's
     assert entry["operation"] == "discharge_summary" and entry["units"] == 5 and entry["feature"] == "F9"
     assert entry["mode"] and entry["llm_call_id"]
 

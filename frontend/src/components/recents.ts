@@ -1,5 +1,6 @@
-// UX-01: recently opened patients. Patient IDs only, this browser tab's session only (sessionStorage),
-// cleared whenever the open patient is cleared (sign-out, expired session, role switch).
+// UX-01: recently opened patients in the offline preview (no server): patient IDs only, this browser tab's
+// session only (sessionStorage), cleared whenever the open patient is cleared. Signed-in staff have their own list
+// on the server instead (useRecents.ts, routes/recent_patients.py).
 const KEY = "mb.recent.patients";
 const MAX = 5;
 const CHANGED = "mb:recents";

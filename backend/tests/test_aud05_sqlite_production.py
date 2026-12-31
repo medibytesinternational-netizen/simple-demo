@@ -12,6 +12,8 @@ import pytest
 
 from app.config import Settings, startup_problems
 
+from .helpers import PRODUCTION_SECURITY, PRODUCTION_SECURITY_ENV
+
 SECRETS = {"session_secret": "s" * 40, "system_link_secret": "t" * 40}
 PG = "postgresql+psycopg://medibytes_app:x@db/medibytes"
 OWNER = "postgresql+psycopg://medibytes_migrator:y@db/medibytes"
@@ -19,7 +21,7 @@ OWNER = "postgresql+psycopg://medibytes_migrator:y@db/medibytes"
 
 def _config(**changes) -> Settings:
     base = dict(medibytes_env="production", database_url="sqlite:///x.db", clinical_pg_schema=False,
-                migration_database_url="", demo_sqlite_ok=False, **SECRETS)
+                migration_database_url="", demo_sqlite_ok=False, **SECRETS, **PRODUCTION_SECURITY)
     return dataclasses.replace(Settings(), **{**base, **changes})
 
 
@@ -53,6 +55,27 @@ def test_postgresql_production_is_not_affected():
     assert _sqlite_problems(config) == []
 
 
+# ---------- Authorization AZ-14: production PostgreSQL only with the clinical schema (row-level security) ----------
+
+@pytest.mark.parametrize("url", [PG, "postgresql://medibytes_app:x@db/medibytes"])
+def test_production_postgresql_without_the_clinical_schema_is_refused(url):
+    problems = startup_problems(_config(database_url=url, clinical_pg_schema=False, migration_database_url=OWNER),
+                                under_pytest=False)
+    assert len(problems) == 1 and "CLINICAL_PG_SCHEMA=1" in problems[0] and "row-level security" in problems[0]
+    assert "medibytes_app" not in problems[0] and ":x@" not in problems[0]  # never the login or password
+
+
+def test_the_demo_opt_in_does_not_excuse_postgresql_without_the_clinical_schema():
+    config = _config(database_url=PG, clinical_pg_schema=False, migration_database_url=OWNER, demo_sqlite_ok=True)
+    assert any("CLINICAL_PG_SCHEMA=1" in p for p in startup_problems(config, under_pytest=False))  # no override
+
+
+@pytest.mark.parametrize("env", ["", "development"])
+def test_postgresql_without_the_clinical_schema_still_runs_outside_production(env):
+    config = _config(medibytes_env=env, database_url="postgresql+psycopg://u:p@localhost/m", clinical_pg_schema=False)
+    assert not any("CLINICAL_PG_SCHEMA" in p for p in startup_problems(config, under_pytest=False))
+
+
 def test_the_opt_in_is_off_unless_asked_for(monkeypatch):
     monkeypatch.delenv("DEMO_SQLITE_OK", raising=False)
     assert Settings().demo_sqlite_ok is False
@@ -64,7 +87,7 @@ def _start(tmp_path, **env_values):
     env = {k: v for k, v in os.environ.items() if k not in ("TEST_DATABASE_URL", "DEMO_SQLITE_OK")}
     env.update(DATABASE_URL=f"sqlite:///{tmp_path.as_posix()}/p.db", CLINICAL_PG_SCHEMA="0",
                MEDIBYTES_ENV="production", SESSION_SECRET="s" * 40, SYSTEM_LINK_SECRET="t" * 40,
-               UPLOADS_DIR=str(tmp_path / "uploads"))
+               UPLOADS_DIR=str(tmp_path / "uploads"), **PRODUCTION_SECURITY_ENV)
     env.update(env_values)
     return subprocess.run([sys.executable, "-c", "import app.main"], cwd=backend, env=env,
                           capture_output=True, text=True, timeout=120)
