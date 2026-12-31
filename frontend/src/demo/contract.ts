@@ -7,6 +7,9 @@ import { parseHospitalDateTime } from "../dates";
 
 type Json = Record<string, any>;
 
+/** The order Python's sorted() gives the backend's facets: plain character order, not the reader's language. */
+const byCode = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
 const TIMELINE_KEY = "/patients/pat_ravi/timeline?limit=250";
 const CLOSED_TASK_STATES = new Set(["completed", "cancelled"]);
 
@@ -89,12 +92,12 @@ export function timeline(data: Json, patientId: string, query: string): Json | u
     .sort((a, b) => when(b.occurred_at) - when(a.occurred_at))
     .slice(0, limit)
     .map((e) => enrichEvent(e, all));
-  const sources = Array.from(new Set(all.map((e) => e.source).filter(Boolean))).sort() as string[];
+  const sources = Array.from(new Set(all.map((e) => e.source).filter(Boolean))).sort(byCode) as string[];
   return {
     events,
     count: events.length,
     facets: {
-      types: Array.from(new Set(all.map((e) => e.type).filter(Boolean))).sort(),
+      types: Array.from(new Set(all.map((e) => e.type).filter(Boolean))).sort(byCode),
       sources: sources.map((s) => ({ source: s, label: sourceLabel(s) })),
     },
     filters: { types, source, before, after },
@@ -117,7 +120,7 @@ function reconciliation(value: Json): Json {
     decided_by: null,
     decided_at: null,
     earlier_decision: null,
-    drug: item.drug ?? String(item.home_med || "").split(/\s+(?=\d)/)[0],
+    drug: item.drug ?? String(item.home_med || "").split(/\s(?=\d)/)[0].trimEnd(),
     ...item,
   }));
   return {

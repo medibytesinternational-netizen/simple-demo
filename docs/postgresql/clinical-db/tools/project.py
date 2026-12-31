@@ -90,7 +90,7 @@ RELATIONS = [
 
 
 def norm(text):
-    return re.sub(r"[.;,:]+$", "", re.sub(r"\s+", " ", str(text).strip())).lower()
+    return re.sub(r"\s+", " ", str(text).strip()).rstrip(".;,:").lower()
 
 
 CONCEPT_BY_KEY = {(kind, norm(display)): cid for cid, kind, display in CONCEPTS}
@@ -289,7 +289,7 @@ def project_world(world, tenant, stats):
         # Stable id: same event, table and position give the same id, so a rebuild keeps fact ids.
         key = (event["id"], table)
         counter[key] = counter.get(key, -1) + 1
-        fact_id = "fct_" + hashlib.sha1(f"{event['id']}|{table}|{counter[key]}".encode()).hexdigest()[:32]
+        fact_id = "fct_" + hashlib.sha1(f"{event['id']}|{table}|{counter[key]}".encode(), usedforsecurity=False).hexdigest()[:32]
         base = {"tenant_id": tenant, "id": fact_id, "patient_id": event["patient_id"], "encounter_id": event["encounter_id"],
                 "source_event_id": event["id"], "provenance": "structured", "projector_version": VERSION,
                 "effective_at": ts(event["occurred_at"])}
@@ -297,7 +297,7 @@ def project_world(world, tenant, stats):
 
     def allergy_text(e, text, verification="unverified"):
         # "Penicillin - rash" or "Penicillin — rash": substance, then reaction.
-        substance, reaction = (re.split(r"\s+[-–—]\s+", str(text), maxsplit=1) + [""])[:2]
+        substance, reaction = (re.split(r"\s[-–—]\s", str(text), maxsplit=1) + [""])[:2]
         fact("allergy_facts", e, substance_text=substance.strip(), reaction=reaction.strip() or None, verification=verification,
              substance_concept_id=concept("substance", substance) or concept("drug", substance))
 
@@ -330,7 +330,7 @@ def project_world(world, tenant, stats):
                           "format": p.get("format") or "legacy", "signed_by_name": e.get("approved_by") or e["author_name"],
                           "signed_at": ts(e["occurred_at"]), "draft_id": draft_id if ok_draft else None})
             for section, ordinal, item, text in claim_items(p):
-                claim_id = "clm_" + hashlib.sha1(f"{e['id']}|{section}|{ordinal}".encode()).hexdigest()[:28]
+                claim_id = "clm_" + hashlib.sha1(f"{e['id']}|{section}|{ordinal}".encode(), usedforsecurity=False).hexdigest()[:28]
                 is_dict = isinstance(item, dict)
                 claims.append({"tenant_id": tenant, "id": claim_id, "note_event_id": e["id"], "patient_id": e["patient_id"],
                                "section": section, "ordinal": ordinal, "text": text,

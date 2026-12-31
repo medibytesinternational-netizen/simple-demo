@@ -591,8 +591,9 @@ export function DraftReview({ draft }: { draft: Draft }) {
             </>
           }
         >
-          <label className="field-label">Reason (required, at least 10 characters)</label>
+          <label className="field-label" htmlFor="draft-reject-reason">Reason (required, at least 10 characters)</label>
           <textarea
+            id="draft-reject-reason"
             className="textarea small"
             placeholder="Explain why this draft is being rejected. The reason is audited."
             value={reason}

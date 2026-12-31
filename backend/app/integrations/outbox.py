@@ -109,7 +109,8 @@ def _stamp() -> str:
 def _subject(patient) -> dict[str, Any]:
     return {
         "identifier": {
-            "type": {"coding": [{"system": "http://terminology.hl7.org/CodeSystem/v2-0203", "code": "MR"}]},
+            # The code system's official name, fixed by HL7. Nothing connects to it.
+            "type": {"coding": [{"system": "http://terminology.hl7.org/CodeSystem/v2-0203", "code": "MR"}]},  # NOSONAR
             "value": patient.mrn,
         },
         "display": patient.name,
@@ -118,7 +119,8 @@ def _subject(patient) -> dict[str, Any]:
 
 def _category(kind: str) -> list[dict[str, Any]]:
     code, display = CATEGORY_CODES[kind]
-    return [{"coding": [{"system": "http://snomed.info/sct", "code": code, "display": display}], "text": kind}]
+    # The code system's official name, fixed by SNOMED. Nothing connects to it.
+    return [{"coding": [{"system": "http://snomed.info/sct", "code": code, "display": display}], "text": kind}]  # NOSONAR
 
 
 def _claim_text(value: Any) -> str:

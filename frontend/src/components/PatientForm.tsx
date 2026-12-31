@@ -170,7 +170,7 @@ export function PatientForm({
   );
   const grid = (
       <div className="form-grid">
-        {field("name", "Full name", true, <input id="pf-name" className={`input ${errors.name ? "invalid" : ""}`} value={form.name} onChange={(e) => update("name", e.target.value)} autoFocus />)}
+        {field("name", "Full name", true, <input id="pf-name" className={`input ${errors.name ? "invalid" : ""}`} value={form.name} onChange={(e) => update("name", e.target.value)} />)}
         {field("sex", "Sex", true, (
           <select id="pf-sex" className={`select ${errors.sex ? "invalid" : ""}`} value={form.sex} onChange={(e) => update("sex", e.target.value)}>
             <option value="">Select…</option><option>Female</option><option>Male</option><option>Other</option>

@@ -344,8 +344,9 @@ export function NotesPage() {
 
             {tab.kind === "transcript" ? (
               <>
-                <label className="field-label">Conversation or dictation</label>
+                <label className="field-label" htmlFor="note-transcript">Conversation or dictation</label>
                 <textarea
+                  id="note-transcript"
                   className="textarea"
                   value={transcript}
                   onChange={(event) => {

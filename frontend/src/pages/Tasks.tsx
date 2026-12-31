@@ -304,7 +304,7 @@ export function TasksPage() {
                       <div className="tk-title">{t.title}</div>
                       {t.detail ? <div className="muted small">{t.detail}</div> : null}
                       {t.escalation_level ? (
-                        <span className="esc-chip" tabIndex={0} title={`Escalated (level ${t.escalation_level})${t.escalation_reason ? `: ${t.escalation_reason}` : ""}`}>
+                        <span className="esc-chip" title={`Escalated (level ${t.escalation_level})${t.escalation_reason ? `: ${t.escalation_reason}` : ""}`}>
                           Escalated {"\u00B7"} level {t.escalation_level}
                           <span className="sr-only">{t.escalation_reason ? `: ${t.escalation_reason}` : ""}</span>
                         </span>

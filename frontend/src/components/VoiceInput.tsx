@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { activeEncounterId, ApiError, getTranscription, transcribeAudio, type MediBytesNote, type TranscriptionJob } from "../api";
+import { activeEncounterId, ApiError, getTranscription, newAudioId, transcribeAudio, type MediBytesNote, type TranscriptionJob } from "../api";
 import type { Draft } from "../types";
 import { setRecordingInProgress } from "../activity";
 
@@ -30,13 +30,6 @@ function looksLikeAudio(file: File): boolean {
   const dot = name.lastIndexOf(".");
   if (dot >= 0) return AUDIO_EXTENSIONS.includes(name.slice(dot + 1).toLowerCase());
   return (file.type || "").toLowerCase().startsWith("audio/");
-}
-
-function newAudioId() {
-  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
-  const bytes = new Uint8Array(16);
-  globalThis.crypto.getRandomValues(bytes);
-  return Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("");
 }
 
 function wait(ms: number) {

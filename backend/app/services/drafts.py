@@ -219,7 +219,7 @@ def _admission_content(
             text = re.sub(r"^(food|drug|other)\s*:\s*", "", str(raw), flags=re.I).strip()
             if not text or re.match(r"(?i)no known", text):
                 continue
-            parts = re.split(r"\s+[—-]\s+", text, maxsplit=1)
+            parts = re.split(r"\s[—-]\s", text, maxsplit=1)
             substance, reaction = parts[0].strip(), (parts[1].strip() if len(parts) > 1 else "")
             if substance.lower() in seen:
                 continue

@@ -39,7 +39,8 @@ def _first_line_from(handle, position: int) -> bytes:
 
 def in_list(path: str, password: str) -> bool:
     """Whether the password's SHA-1 is in the sorted list file."""
-    target = hashlib.sha1(password.encode("utf-8")).hexdigest().upper().encode()
+    # SHA-1 is the list's own format: this looks a password up, it does not protect one.
+    target = hashlib.sha1(password.encode("utf-8"), usedforsecurity=False).hexdigest().upper().encode()
     with open(path, "rb") as handle:
         handle.seek(0, 2)
         low, high = 0, handle.tell()

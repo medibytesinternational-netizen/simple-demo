@@ -26,7 +26,7 @@ def plain_digests(lines: Iterable[str]) -> list[str]:
     for line in lines:
         password = normalise_password(line.rstrip("\r\n"))
         if MIN_PASSWORD_LENGTH <= len(password) <= MAX_PASSWORD_LENGTH:
-            keep.add(hashlib.sha1(password.encode("utf-8")).hexdigest().upper())
+            keep.add(hashlib.sha1(password.encode("utf-8"), usedforsecurity=False).hexdigest().upper())
     return sorted(keep)
 
 

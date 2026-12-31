@@ -1,6 +1,6 @@
 import { Frequency } from "../../components/Abbr";
 import { TableToolbar, useTable } from "../../components/tableTools";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { get, post } from "../../api";
 import { formatHospitalDateTime } from "../../dates";
@@ -13,6 +13,7 @@ import type { ActiveMedicine, Administration, DoseStatus, NewAlert, OrderAction 
 const FIELDS = ["dose", "route", "frequency", "indication"] as const;
 
 function OrderForm() {
+  const id = useId();
   const queryClient = useQueryClient();
   const [action, setAction] = useState<OrderAction>("start");
   const [drug, setDrug] = useState("");
@@ -39,22 +40,23 @@ function OrderForm() {
     <Panel title="Order a medicine" sub="Only a doctor can order. Ordering is not giving: a nurse records each dose." padded>
       <div className="form-row">
         <div className="form-field">
-          <label className="field-label">Action</label>
-          <select className="input" value={action} onChange={(event) => setAction(event.target.value as OrderAction)}>
+          <label className="field-label" htmlFor={`${id}-action`}>Action</label>
+          <select id={`${id}-action`} className="input" value={action} onChange={(event) => setAction(event.target.value as OrderAction)}>
             <option value="start">Start</option>
             <option value="change">Change</option>
             <option value="stop">Stop</option>
           </select>
         </div>
         <div className="form-field">
-          <label className="field-label">Medicine</label>
-          <input className="input" value={drug} onChange={(event) => setDrug(event.target.value)} />
+          <label className="field-label" htmlFor={`${id}-drug`}>Medicine</label>
+          <input id={`${id}-drug`} className="input" value={drug} onChange={(event) => setDrug(event.target.value)} />
         </div>
         {action !== "stop"
           ? FIELDS.map((field) => (
               <div className="form-field" key={field}>
-                <label className="field-label">{field[0].toUpperCase() + field.slice(1)}</label>
+                <label className="field-label" htmlFor={`${id}-${field}`}>{field[0].toUpperCase() + field.slice(1)}</label>
                 <input
+                  id={`${id}-${field}`}
                   className="input"
                   value={values[field] || ""}
                   onChange={(event) => setValues({ ...values, [field]: event.target.value })}
@@ -65,8 +67,9 @@ function OrderForm() {
       </div>
       <div className="form-row mt-3">
         <div className="form-field order-reason">
-          <label className="field-label">Reason</label>
+          <label className="field-label" htmlFor={`${id}-reason`}>Reason</label>
           <input
+            id={`${id}-reason`}
             className="input"
             value={reason}
             placeholder={`At least ${MIN_NOTE} characters`}

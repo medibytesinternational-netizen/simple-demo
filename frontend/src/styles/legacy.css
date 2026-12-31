@@ -180,6 +180,10 @@ body { font-size: var(--fs-md); line-height: 1.4; }
 .dc-tabbody .table { width: 100%; border: 0; }
 .dc-grid td:first-child { font-weight: 700; color: var(--his-navy); white-space: nowrap; }
 .dc-grid td { vertical-align: top; }
+.dc-grid tbody th { background: transparent; border-bottom: 1px solid #e3ecf8; border-right: 1px solid #edf2fa; font-size: var(--fs-sm); color: var(--his-navy); vertical-align: top; }
+.dc-grid tbody tr:nth-child(even) th { background: var(--his-zebra); }
+.dc-grid tbody tr:hover th { background: #e9f1fd; }
+.dc-grid tbody tr:last-child th { border-bottom: 0; }
 .dc-pad { padding: 12px; }
 @media (max-width: 900px) { .field-grid-3 .gf-wide { grid-column: auto; } .dc-form-top { grid-template-columns: 1fr; gap: 8px; } .dc-form-title { text-align: left; } .dc-form-tools { justify-self: start; } }
 

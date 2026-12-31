@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Panel } from "./ui/primitives";
 import {
   demoSignIn, finishSignIn, finishSignInWithPasskey, localDemoRoles, passkeysSupported, resetPasswordWithCode, session, signIn,
@@ -26,6 +26,13 @@ export function SignIn({ onSignedIn }: { onSignedIn: (user: SignedInUser) => voi
   // shown under the password form, which is always there.
   const [demoRoles, setDemoRoles] = useState<DemoRole[] | null | undefined>(undefined);
   useEffect(() => { void localDemoRoles().then(setDemoRoles); }, []);
+  // Each step replaces the form the user was in, so its first field takes focus. Not on page load.
+  const shownStep = useRef(step.kind);
+  useEffect(() => {
+    if (shownStep.current === step.kind) return;
+    shownStep.current = step.kind;
+    document.querySelector<HTMLInputElement>("#main-content input")?.focus();
+  }, [step.kind]);
 
   const chooseRole = async (key: string) => {
     setBusy(true);
@@ -108,7 +115,7 @@ export function SignIn({ onSignedIn }: { onSignedIn: (user: SignedInUser) => voi
     <div>
       <label className="field-label" htmlFor="signin-code">{label}</label>
       <input id="signin-code" className="input" value={code} onChange={(e) => setCode(e.target.value)}
-        autoComplete="one-time-code" inputMode="text" autoFocus required maxLength={64} />
+        autoComplete="one-time-code" inputMode="text" required maxLength={64} />
     </div>
   );
 
@@ -189,7 +196,7 @@ export function SignIn({ onSignedIn }: { onSignedIn: (user: SignedInUser) => voi
           <div>
             <label className="field-label" htmlFor="signin-user">User name or email</label>
             <input id="signin-user" className="input" value={username} onChange={(e) => setUsername(e.target.value)}
-              autoComplete="username" autoFocus required />
+              autoComplete="username" required />
           </div>
           <div>
             <label className="field-label" htmlFor="signin-password">Password</label>

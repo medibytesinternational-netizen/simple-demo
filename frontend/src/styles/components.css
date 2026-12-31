@@ -374,7 +374,7 @@ a.summary-item:hover { background: var(--surface-2); color: var(--text); }
 .disclosure > .disclosure-body { padding: 0 14px 14px; font-size: var(--fs-sm); color: var(--text-2); line-height: 1.55; }
 
 /* ---------- overlays ---------- */
-.drawer-backdrop, .modal-backdrop { position: fixed; inset: 0; background: var(--scrim); z-index: 80; animation: fade-in var(--dur-2) var(--ease-out); }
+.drawer-backdrop, .modal-backdrop { position: fixed; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; cursor: default; background: var(--scrim); z-index: 80; animation: fade-in var(--dur-2) var(--ease-out); }
 .drawer {
   position: fixed; right: var(--frame-gap); top: var(--frame-gap); bottom: var(--frame-gap); width: min(460px, calc(100vw - 2 * var(--frame-gap)));
   background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-xl); z-index: 81;

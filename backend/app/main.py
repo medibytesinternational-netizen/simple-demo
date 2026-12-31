@@ -51,18 +51,6 @@ async def lifespan(app: FastAPI):
 # The interactive API documentation lists every route and field; it is for development only (AUD-19).
 _DOCS = {} if settings.medibytes_env != "production" else {"docs_url": None, "redoc_url": None, "openapi_url": None}
 app = FastAPI(title="MediBytes ARD Demo", version="1.0.0", lifespan=lifespan, **_DOCS)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:4173",
-        "http://127.0.0.1:4173",
-    ],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 app.include_router(router)
 
 
@@ -212,7 +200,7 @@ _SECURITY_HEADERS = security_headers(production=settings.medibytes_env == "produ
 
 @app.middleware("http")
 async def security_headers_middleware(request: Request, call_next):
-    """Outermost, so refusals (401, 403, 400) and static files carry the headers too."""
+    """Outside everything but CORS, so refusals (401, 403, 400) and static files carry the headers too."""
     response = await call_next(request)
     for name, value in _SECURITY_HEADERS.items():
         response.headers[name] = value
@@ -221,6 +209,22 @@ async def security_headers_middleware(request: Request, call_next):
         # (outside /api/) keep normal caching.
         response.headers["Cache-Control"] = API_CACHE_CONTROL
     return response
+
+
+# Added last so it is outermost: refusals from the layers inside it (401, 403, 413) carry the CORS headers too,
+# and the browser shows the real error instead of a CORS failure.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:4173",
+        "http://127.0.0.1:4173",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 GENERIC_ERROR = "The request could not be processed. Check what was entered and try again."

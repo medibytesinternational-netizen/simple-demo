@@ -67,7 +67,8 @@ class AlreadyEnrolled(MfaError):
 
 def totp(seed: bytes, step: int) -> str:
     """The code for one 30-second step (RFC 4226 dynamic truncation)."""
-    digest = hmac.new(seed, struct.pack(">Q", step), hashlib.sha1).digest()
+    # HMAC-SHA-1 is what RFC 6238 and authenticator apps use; SHA-1's collision weakness does not affect HMAC.
+    digest = hmac.new(seed, struct.pack(">Q", step), hashlib.sha1).digest()  # NOSONAR
     offset = digest[-1] & 0x0F
     number = struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF
     return str(number % 10 ** DIGITS).zfill(DIGITS)

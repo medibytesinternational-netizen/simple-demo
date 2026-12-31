@@ -193,7 +193,7 @@ const toText = (buffer: ArrayBuffer | null): string | null => {
   if (!buffer) return null;
   let plain = "";
   new Uint8Array(buffer).forEach((b) => { plain += String.fromCharCode(b); });
-  return btoa(plain).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return btoa(plain).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
 };
 const withIds = (list: any[] | undefined) => (list ?? []).map((c) => ({ ...c, id: toBytes(c.id) }));
 
@@ -504,6 +504,14 @@ export async function waitForTranscription(audioId: string, encounterId: string)
   throw new Error("MediBytes is still processing this recording. It remains attached to the consultation; check again shortly.");
 }
 
+/** An unguessable id for a recording. randomUUID needs a secure page; getRandomValues works everywhere. */
+export function newAudioId() {
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("");
+}
+
 /** Submit and wait for the feature-specific reviewable draft. */
 export async function generateVoiceDraft(
   blob: Blob,
@@ -512,7 +520,7 @@ export async function generateVoiceDraft(
   role = "",
 ): Promise<Draft> {
   const encounterId = await activeEncounterId();
-  const audioId = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const audioId = newAudioId();
   const submitted = await transcribeAudio(blob, filename, encounterId, audioId, feature, role);
   const completed = await waitForTranscription(submitted.audio_id, encounterId);
   if (!completed.draft) throw new Error("MediBytes completed the recording without a reviewable draft.");

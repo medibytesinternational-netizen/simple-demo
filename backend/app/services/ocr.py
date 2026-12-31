@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import logging
+import math
 import re
 from datetime import date
 from typing import Any
@@ -161,7 +162,7 @@ _LAB_LINE = re.compile(
 _RX_LINE = re.compile(
     r"""^\s*(?P<drug>[A-Za-z][A-Za-z\-]*(?:\s+[A-Za-z][A-Za-z\-]*){0,2}?)\s+
     (?P<dose>\d+(?:\.\d+)?\s*(?:mg|mcg|µg|ug|g|ml|units?|iu|%)(?:/\w+)?)
-    (?:\s+(?P<freq>\S.*?))?\s*$""",
+    (?:\s+(?P<freq>\S(?:.*\S)?))?\s*$""",
     re.X | re.I,
 )
 _LABEL_LINE = re.compile(r"^\s*(" + "|".join(LABELS) + r")\s*:\s*(.*)$", re.I)
@@ -196,7 +197,7 @@ def _pdf_text(data: bytes | None) -> str:
 
 def collected_date(text: str, fallback: str) -> str:
     """ISO date from a 'Collected: 12 Oct 2026' line, else the fallback (the upload date)."""
-    match = re.search(r"Collected\s*(?:on|date)?\s*[:\-]?\s*(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})", text, re.I)
+    match = re.search(r"Collected\s*(?:(?:on|date)\s*)?(?:[:\-]\s*)?(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})", text, re.I)
     if match:
         month = _MONTHS.get(match.group(2)[:3].lower())
         if month:
@@ -355,7 +356,7 @@ def _confidence(value: Any) -> float:
         number = float(value)
     except (TypeError, ValueError):
         return 0.0
-    return min(1.0, max(0.0, number)) if number == number else 0.0  # NaN is unreadable too
+    return 0.0 if math.isnan(number) else min(1.0, max(0.0, number))  # NaN is unreadable too
 
 
 def run_ocr(db: Session, document: Document) -> dict[str, Any]:
